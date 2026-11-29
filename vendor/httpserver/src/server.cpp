@@ -2701,7 +2701,7 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
             if (isstop) break;
 
             // 批量合并发送：一次 writev 最多发出 12 帧，减少 async_write 调度开销
-            constexpr unsigned int BATCH_MAX = 12;
+            constexpr unsigned int BATCH_MAX = 6;
 
             for (;;)
             {
@@ -2798,7 +2798,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                                                              std::shared_ptr<http2parse> parser)
 {
 #ifdef BENCHMARK
-    constexpr std::size_t BATCH_MAX = 64;
+    constexpr std::size_t BATCH_MAX = 32;
 #else
     constexpr std::size_t BATCH_MAX = 12;
 #endif
