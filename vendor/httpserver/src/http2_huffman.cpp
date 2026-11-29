@@ -13,6 +13,8 @@ namespace http
 
         ch = 0;
         ending = 1;
+        const unsigned char initial_state = *state;
+        size_t consumed_bits = 0;
 
         end = src + len;
 
@@ -28,12 +30,12 @@ namespace http
         {
             ch = *src++;
 
-            if (http_huffman_decode_bits(state, &ending, ch >> 4, outstr) != HUFFMAN_OK)
+            if (http_huffman_decode_bits(state, &ending, ch >> 4, outstr, &consumed_bits) != HUFFMAN_OK)
             {
                 return HUFFMAN_ERROR;
             }
 
-            if (http_huffman_decode_bits(state, &ending, ch & 0xf, outstr) != HUFFMAN_OK)
+            if (http_huffman_decode_bits(state, &ending, ch & 0xf, outstr, &consumed_bits) != HUFFMAN_OK)
             {
                 return HUFFMAN_ERROR;
             }
@@ -45,14 +47,27 @@ namespace http
             {
                 return HUFFMAN_ERROR;
             }
-
+            // RFC 7541 §5.2：EOS 前缀最多 7 位。完整字符串从初始状态开始解码时，
+            // 用输入总位数减去已输出符号的码长即可得到尾部填充位数。
+            if (initial_state == 0)
+            {
+                if (len > (static_cast<size_t>(-1) - consumed_bits) / 8)
+                {
+                    return HUFFMAN_ERROR;
+                }
+                const size_t input_bits = len * 8;
+                if (consumed_bits > input_bits || input_bits - consumed_bits > 7)
+                {
+                    return HUFFMAN_ERROR;
+                }
+            }
             *state = 0;
         }
 
         return HUFFMAN_OK;
     }
 
-    int http_huffman_decode_bits(unsigned char *state, unsigned char *ending, unsigned int bits, std::string &outstr)
+    int http_huffman_decode_bits(unsigned char *state, unsigned char *ending, unsigned int bits, std::string &outstr, size_t *consumed_bits)
     {
         http_huffman_decode_code_t code;
 
@@ -66,6 +81,10 @@ namespace http
         if (code.emit)
         {
             outstr.push_back(code.sym);
+            if (consumed_bits != nullptr)
+            {
+                *consumed_bits += huffman_encode_table[code.sym].nbits;
+            }
         }
 
         *ending = code.ending;

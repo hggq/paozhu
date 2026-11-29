@@ -299,4 +299,26 @@ TEST_CASE(rpc_query_view_tracks_owned_url_across_request_line_chunks)
     REQUIRE(peer->querystring.empty());
 }
 
+TEST_CASE(http1_response_date_is_generated_once_per_header)
+{
+    http::httppeer peer;
+    auto count_date = [](const std::string &header)
+    {
+        std::size_t count = 0;
+        for (std::size_t pos = 0; (pos = header.find("\r\nDate: ", pos)) != std::string::npos; pos += 7)
+        {
+            ++count;
+        }
+        return count;
+    };
+
+    const std::string first = peer.make_http1_header();
+    REQUIRE_EQ(count_date(first), std::size_t{1});
+    REQUIRE(peer.send_header.empty());
+
+    const std::string second = peer.make_http1_header();
+    REQUIRE_EQ(count_date(second), std::size_t{1});
+    REQUIRE(peer.send_header.empty());
+}
+
 TEST_MAIN()

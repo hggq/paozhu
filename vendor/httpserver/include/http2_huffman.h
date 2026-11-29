@@ -26,7 +26,7 @@ namespace http
         unsigned int code;
     } huffman_static_encode_t;
 
-    int http_huffman_decode_bits(unsigned char *state, unsigned char *ending, unsigned int bits, std::string &dst);
+    int http_huffman_decode_bits(unsigned char *state, unsigned char *ending, unsigned int bits, std::string &dst, size_t *consumed_bits = nullptr);
     int http_huffman_decode(unsigned char *state, unsigned char *src, size_t len, std::string &outstr, unsigned int last);
     int http_huffman_encode(unsigned char *src, unsigned int len, std::string &outstr);
 

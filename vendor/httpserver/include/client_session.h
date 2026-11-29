@@ -154,7 +154,7 @@ class client_session : public std::enable_shared_from_this<client_session>
     void stop();
     void cancel();
     void half_stop();
-    asio::awaitable<std::string> async_stop();
+    asio::awaitable<std::string> async_stop(bool graceful = false);
     // GOAWAY 先刷新已入队响应，再入控制帧链表；入链后等待它写出或达到 2 秒预算。
     // 调用方随后会 cancel()，因此这里必须等 GOAWAY 真正上线。
     asio::awaitable<void> async_send_goway(unsigned int last_stream_id = 0, unsigned int error_code = 0);

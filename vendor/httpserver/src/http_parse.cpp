@@ -363,6 +363,14 @@ static bool boundary_normalize(std::string &out, std::string_view raw)
 
 void httpparse::methodprocess(std::string_view contentline)
 {
+    for (unsigned char c : contentline)
+    {
+        if (c < 0x20 || c == 0x7f)
+        {
+            error = 40059;
+            return;
+        }
+    }
     peer->begin_request_headers();
     const std::size_t method_end = contentline.find(' ');
     const std::size_t method_size = method_end == std::string_view::npos
@@ -518,7 +526,11 @@ void httpparse::methodprocess(std::string_view contentline)
             peer->state.version   = 0x10;
             peer->state.keepalive = false;
         }
-        // 其它（无版本 token / HTTP/1.9 / 非法）：保持 headstate_t 默认 keepalive=false
+        else
+        {
+            error = 40059;
+            return;
+        }
     }
     peer->keepalive = peer->state.keepalive;
     for (; ioffset < contentline.size(); ioffset++)
@@ -886,6 +898,15 @@ void httpparse::process_header_line(std::string_view line_str)
             value.remove_suffix(1);
         return value;
     };
+
+    for (unsigned char c : header_value)
+    {
+        if (c < 0x20 || c == 0x7f)
+        {
+            error = 40003;
+            return;
+        }
+    }
 
     peer->add_request_header(header_key, header_value);
 
@@ -3924,6 +3945,11 @@ void httpparse::read_http_chunked_block(const unsigned char *buffer, unsigned in
             }
             if (chunk_in_ext)
             {
+                if (c < 0x20 || c == 0x7f)
+                {
+                    error = 40229;
+                    break;
+                }
                 ++p;
                 break;
             }
@@ -4061,7 +4087,7 @@ void httpparse::read_http_chunked_block(const unsigned char *buffer, unsigned in
                 error = 40232;
                 break;
             }
-            if (c < 0x20 && c != '\t')
+            if (c < 0x20 || c == 0x7f)
             {
                 error = 40232;
                 break;

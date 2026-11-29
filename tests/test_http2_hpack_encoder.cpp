@@ -861,6 +861,47 @@ int main()
         CHECK(next.size() == 1 && (unsigned char)next[0] == (0x80 | 62), "T22 server still index 62");
     }
 
+    // ---- T23: 生产 Huffman 解码器向量与 EOS 填充边界 ----
+    {
+        struct Vector
+        {
+            const char *bytes;
+            size_t size;
+            const char *text;
+        };
+        const Vector vectors[] = {
+            {"\xf1\xe3\xc2\xe5\xf2\x3a\x6b\xa0\xab\x90\xf4\xff", 12, "www.example.com"},
+            {"\xa8\xeb\x10\x64\x9c\xbf", 6, "no-cache"},
+            {"\x25\xa8\x49\xe9\x5b\xa9\x7d\x7f", 8, "custom-key"},
+            {"\x25\xa8\x49\xe9\x5b\xb8\xe8\xb4\xbf", 9, "custom-value"},
+        };
+        for (const auto &item : vectors)
+        {
+            std::string out;
+            unsigned char state = 0, ending = 1;
+            CHECK(http_huffman_decode(&state, (unsigned char *)item.bytes, item.size, out, ending) == 0,
+                  "T23 RFC vector decode status");
+            if (out != item.text)
+            {
+                std::printf("T23 expected=%s actual=%s\n", item.text, hex(out).c_str());
+            }
+            CHECK(out == item.text, "T23 RFC vector decoded text");
+        }
+        const char *invalid[] = {"\xff", "\x07\xff", "\xff\xff\xff\xff"};
+        const size_t sizes[]  = {1, 2, 4};
+        for (size_t i = 0; i < 3; ++i)
+        {
+            std::string out;
+            unsigned char state = 0, ending = 1;
+            const int result = http_huffman_decode(&state, (unsigned char *)invalid[i], sizes[i], out, ending);
+            if (result != HUFFMAN_ERROR)
+            {
+                std::printf("T23 invalid vector %zu result=%d output=%s\n", i, result, hex(out).c_str());
+            }
+            CHECK(result == HUFFMAN_ERROR, "T23 padding longer than seven bits rejected");
+        }
+    }
+
     std::printf("PASS %d  FAIL %d\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

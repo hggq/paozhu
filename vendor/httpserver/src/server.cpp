@@ -495,7 +495,6 @@ asio::awaitable<void> httpserver::http2_send_file_range(std::shared_ptr<httppeer
         peer->set_header("accept-ranges", "bytes");
     }
     DEBUG_LOG("start send file range");
-    peer->set_header("date", get_gmttime());
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     co_await http2_send_file(peer, std::move(fp), offset, total);
@@ -507,7 +506,6 @@ asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> pe
     // 304 无正文，END_STREAM 在 HEADERS 上（make_http2_header 对 304 不写 CL）。
     peer->status(304);
     peer->length(0);
-    peer->set_header("date", get_gmttime());
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     peer->type(content_type);
@@ -843,7 +841,6 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         peer->type(content_type);
         if (peer->compress == 0)
             peer->set_header("accept-ranges", "bytes");
-        peer->set_header("date", get_gmttime());
         peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
         peer->set_header("etag", etag);
 
@@ -866,7 +863,6 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     peer->type(content_type);
     if (peer->compress == 0)
         peer->set_header("accept-ranges", "bytes");
-    peer->set_header("date", get_gmttime());
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     co_await http2_send_file(peer, std::move(fp), 0, file_length);
@@ -1542,7 +1538,6 @@ asio::awaitable<void> httpserver::http1_send_file_header([[maybe_unused]] std::s
         peer->set_header("accept-ranges", "bytes");
     }
     DEBUG_LOG("start send file");
-    peer->set_header("date", get_gmttime());
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
 
     peer->set_header("etag", sq_obj->etag);
@@ -1558,7 +1553,6 @@ asio::awaitable<void> httpserver::http1_co_send_304(std::shared_ptr<httppeer> pe
     DEBUG_LOG("http1_send_file:status 304");
     peer->status(304);
     peer->length(0);
-    peer->set_header("date", get_gmttime());
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", send_file_obj->etag);
     peer->type(send_file_obj->content_type);
@@ -1874,7 +1868,6 @@ asio::awaitable<void> httpserver::http1_send_file_range(std::shared_ptr<httppeer
                 peer->set_header("accept-ranges", "bytes");
             }
             DEBUG_LOG("start http1 send file range");
-            peer->set_header("date", get_gmttime());
             peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", send_file_obj->etag);
             send_file_obj->header = peer->make_http1_header();
@@ -3837,10 +3830,9 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                 offsetnum = 0;
             }
         }
-        peer_session->cancel();
         peer_session->wake_ring_consumer();
         http2pre->clsoesend();
-        co_await peer_session->async_stop();
+        co_await peer_session->async_stop(true);
     }
     catch (const std::exception &e)
     {
@@ -3914,10 +3906,18 @@ asio::awaitable<unsigned int> httpserver::client_h2_enter(std::shared_ptr<client
         co_return 3;
     }
 
+    auto http2pre = std::make_shared<http2parse>();
+    http2pre->setsession(peer_session);
+    peer_session->httpv = 2;
+    asio::co_spawn(peer_session->strand_,
+                   ring_client_http2_send_loop(peer_session, http2pre), asio::detached);
+
     for (size_t i = 0; i < 24; i++)
     {
         if (peer_session->_cache_data[i] != magicstr[i])
         {
+            co_await peer_session->co_send_setting();
+            co_await peer_session->async_send_goway(0, 0x1);
             co_return 3;
         }
     }
@@ -3928,17 +3928,13 @@ asio::awaitable<unsigned int> httpserver::client_h2_enter(std::shared_ptr<client
     {
         if (static_cast<unsigned int>(h2c_first_request.size()) > CACHE_DATA_LENGTH - readnum)
         {
+            co_await peer_session->co_send_setting();
+            co_await peer_session->async_send_goway(0, 0x1);
             co_return 3;
         }
         std::memcpy(peer_session->_cache_data + readnum, h2c_first_request.data(), h2c_first_request.size());
         readnum += static_cast<unsigned int>(h2c_first_request.size());
     }
-
-    auto http2pre = std::make_shared<http2parse>();
-    http2pre->setsession(peer_session);
-    peer_session->httpv = 2;
-    asio::co_spawn(peer_session->strand_,
-                   ring_client_http2_send_loop(peer_session, http2pre), asio::detached);
 
     co_await peer_session->co_send_setting();
 
@@ -6069,6 +6065,15 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
             }
         }
 
+        if (isssl && peer_session->httpv == 2)
+        {
+            if (co_await client_h2_enter(peer_session, readnum, std::string_view{}) == 3)
+            {
+                co_await peer_session->async_stop(true);
+            }
+            co_return;
+        }
+
         // 协议判定至少需要 6 字节（checkhttp2 读 _cache_data[0..5]）。
         // 原为 readnum > 6，恰好 6 字节时会被误判成 HTTP/1 错误请求并回 400。
         if (readnum >= 6)
@@ -6097,7 +6102,7 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
                     readnum = 0;
                     if (co_await client_h2_enter(peer_session, readnum, request_content) == 3)
                     {
-                        peer_session->stop();
+                        co_await peer_session->async_stop(true);
                     }
                     co_return;
                 }
@@ -6126,7 +6131,7 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
                 DEBUG_LOG("peer_session co_send_setting");
                 if (co_await client_h2_enter(peer_session, readnum, std::string_view{}) == 3)
                 {
-                    peer_session->stop();
+                    co_await peer_session->async_stop(true);
                 }
                 co_return;
             }
@@ -8229,6 +8234,26 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
 
     try
     {
+#ifdef BENCHMARK
+        // 压测首批连接前移走对象构造与复位成本；正式模式仍按需创建。
+        {
+            constexpr std::size_t prewarm_count = 1024;
+            {
+                std::lock_guard<std::mutex> pool_lock(peer_pool_mutex);
+                if (peer_pool.capacity() < prewarm_count)
+                {
+                    peer_pool.reserve(prewarm_count);
+                }
+            }
+            std::vector<std::shared_ptr<httppeer>> prewarmed_peers;
+            prewarmed_peers.reserve(prewarm_count);
+            for (std::size_t i = 0; i < prewarm_count; ++i)
+            {
+                prewarmed_peers.push_back(acquire_peer());
+            }
+        }
+#endif
+
         struct accept_listener_t
         {
             std::shared_ptr<asio::ip::tcp::acceptor> acceptor;

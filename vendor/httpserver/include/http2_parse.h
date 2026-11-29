@@ -76,6 +76,7 @@ struct HTTP2_HEADER_FRAME_T
     // 本块是某条已在收请求体的流上的第二个头块，即 trailers（RFC 9113 §8.1）。
     // 它只解 HPACK（动态表必须跟着对端走）并给请求体收尾，不建请求对象。
     bool is_trailers             = false;
+    bool priority_self_dependency = false;
     unsigned int stream_dependency = 0;
     unsigned char priority_weight  = 0;
     std::string content;
@@ -315,8 +316,10 @@ class http2parse
     // 错误码必须是 COMPRESSION_ERROR(0x9)；头字段本身的违例（RFC 7540 §8.1.2）不走这里，仍是 PROTOCOL_ERROR。
     void hpack_fail(unsigned int code)
     {
-        error         = code;
-        h2_error_code = 0x9;
+        error           = code;
+        h2_error_code   = 0x9;
+        error_is_conn   = true;
+        error_stream_id = 0;
     }
     // RST_STREAM 后回收该流的全部状态，避免 http_data/http_post_data/窗口记账随请求数无限增长，
     // 也防止流还在 stream_list 队列时被 spawn 成孤儿。send_rst 仅由服务端流级错误置位；
@@ -400,9 +403,8 @@ class http2parse
     //   conn_recv_window_num  连接级剩余额度，目标是 CONST_HTTP2_LOCAL_INITIAL_WINDOW
     //   httppeer::h2recv        每流剩余额度与待补量，初值为 CONST_HTTP2_LOCAL_INITIAL_WINDOW
     unsigned int conn_recv_window_num = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
-    // 连接级窗口是否已从 RFC 初值 65535 抬到目标水位。连接级窗口只能用
-    // stream id = 0 的 WINDOW_UPDATE 抬升，且必须「只做一次」：每来一个请求就重发
-    // 会让对端连接窗口顶穿 2^31-1，对端必须按 FLOW_CONTROL_ERROR 断连。
+    // 连接级窗口是否已从 RFC 初值 65535 抬到目标水位；延迟到首次消费 DATA 时抬升。
+    // 连接级窗口只能用 stream id = 0 的 WINDOW_UPDATE 改变，且只抬升一次。
     bool conn_recv_window_raised = false;
 
     // 客户端已使用过的最大流 id。RFC 9113 §5.1.1 要求客户端新开的流 id 必须

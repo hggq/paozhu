@@ -6,7 +6,7 @@
  *
  * 直接驱动真实 httpparse::process()，不起服务、不改产品源。覆盖四类：
  *   1) 单包：正常帧（单/多 chunk、chunk-ext、trailer、空 body、multipart、
- *      TE/Expect 的 OWS 与大小写、CL 回归）与畸形拒绝（40229/40230/40231/
+ *      TE/Expect 大小写、CL 回归）与畸形拒绝（40229/40230/40231/
  *      40232/40089/40098/40233/403 相关入口）；
  *   2) 分段：把报文拆成多段依次喂入，等价于多次 read_some，验证 CR/LF、chunk
  *      数据、终止块、trailer 跨包时状态机不丢字节；
@@ -303,15 +303,15 @@ int main()
     cases.push_back({"ok_multi_chunk",
                      head(URLENC) + "3\r\nalp\r\n2\r\nha\r\n2\r\n=1\r\n0\r\n\r\n",
                      0, true, true, 7, "1", -1, 1});
-    cases.push_back({"ok_TE_ows",
+    cases.push_back({"err_TE_htab",
                      chunked(URLENC, "alpha=1", "", "Transfer-Encoding:  chunked \t\r\n"),
-                     0, true, true, 7, "1", -1, 1});
+                     40003, false, false});
     cases.push_back({"ok_TE_uppercase",
                      chunked(URLENC, "alpha=1", "", "TRANSFER-ENCODING: Chunked\r\n"),
                      0, true, true, 7, "1", -1, 1});
-    cases.push_back({"ok_Expect_ows",
+    cases.push_back({"err_Expect_htab",
                      chunked(URLENC, "alpha=1", "Expect: 100-continue \t\r\n"),
-                     0, true, true, 7, "1", 1, 1});
+                     40003, false, false});
     cases.push_back({"ok_CL_regression",
                      "POST /mp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: " + URLENC +
                          "\r\nContent-Length: 7\r\n\r\nalpha=1",
@@ -348,6 +348,12 @@ int main()
     cases.push_back({"err_long_size_line",
                      head(URLENC) + "7;" + std::string(1100, 'x') + "\r\nalpha=1\r\n0\r\n\r\n",
                      40229, false, false});
+    cases.push_back({"err_chunk_ext_htab",
+                     head(URLENC) + "7;foo=\tbar\r\nalpha=1\r\n0\r\n\r\n",
+                     40229, false, false});
+    cases.push_back({"err_trailer_htab",
+                     head(URLENC) + "7\r\nalpha=1\r\n0\r\nX-Checksum: a\tb\r\n\r\n",
+                     40232, false, false});
 
     // GET 带 chunked body：派发但必须关连接，避免残留被当下一请求
     cases.push_back({"ok_GET_chunked_closes",

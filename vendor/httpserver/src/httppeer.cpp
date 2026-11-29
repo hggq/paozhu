@@ -1557,6 +1557,10 @@ std::string httppeer::make_http1_header()
     http1header.append(http_status_static_table[status_code]);
     http1header.append("\r\n");
 
+    http1header.append("Date: ");
+    http1header.append(get_gmttime());
+    http1header.append("\r\n");
+
     if (ischunked)
     {
         http1header.append("Transfer-Encoding: chunked\r\n");
@@ -1721,6 +1725,7 @@ std::string httppeer::make_http2_header(unsigned char flag_code, bool index_head
 #endif
 
     make_http2_headers_static(http2header, status_code);
+    make_http2_headers_item3(http2header, "date", get_gmttime(), enc);
     set_http2_headers_flag(http2header, HTTP2_HEADER_END_HEADERS | flag_code);
     // 同 make_http1_header()：chunked/SSE（ischunked）正文长度未知，不写 Content-Length；
     // 写了 0 会让对端把后续 DATA 判成 PROTOCOL_ERROR（RFC 9113 §8.1 长度必须吻合）。
@@ -2728,7 +2733,6 @@ void httppeer::send_make_header()
         type("application/octet-stream");
     }
     set_header("Cache-Control", "no-cache");
-    set_header("Date", get_gmttime());
 
     std::string header_str;
     if (httpv == 2)
@@ -2787,7 +2791,6 @@ asio::awaitable<void> httppeer::async_send_make_header()
         type("application/octet-stream");
     }
     set_header("Cache-Control", "no-cache");
-    set_header("Date", get_gmttime());
 
     std::string header_str;
     if (httpv == 2)
@@ -2848,7 +2851,6 @@ void httppeer::send_chunk_header()
         type("application/octet-stream");
     }
     set_header("Cache-Control", "no-cache");
-    set_header("Date", get_gmttime());
     ischunked = true;
 
     std::string header_str;
@@ -2927,7 +2929,6 @@ asio::awaitable<void> httppeer::async_send_chunk_header()
         type("application/octet-stream");
     }
     set_header("Cache-Control", "no-cache");
-    set_header("Date", get_gmttime());
     ischunked = true;
 
     std::string header_str;
@@ -3006,7 +3007,6 @@ asio::awaitable<void> httppeer::async_make_sse_header()
     status(200);
     type("text/event-stream");
     set_header("Cache-Control", "no-cache");
-    set_header("Date", get_gmttime());
     set_header("Last-Modified", get_gmttime((unsigned long long)fileinfo.st_mtime));
     if (!etag.empty())
     {
@@ -3038,7 +3038,6 @@ void httppeer::make_sse_header()
     status(200);
     type("text/event-stream");
     set_header("Cache-Control", "no-cache");
-    set_header("Date", get_gmttime());
     set_header("Last-Modified", get_gmttime((unsigned long long)fileinfo.st_mtime));
     if (!etag.empty())
     {

@@ -227,6 +227,7 @@ foreach(test_src IN LISTS test_cpp_files)
   if(test_name MATCHES "^(test_request_views|test_router_views|test_http2_form_views)$")
     target_sources(${test_name} PRIVATE
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/httppeer.cpp"
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/http_header.cpp"
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/func.cpp"
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/datetime.cpp"
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/urlcode.cpp"
@@ -234,9 +235,11 @@ foreach(test_src IN LISTS test_cpp_files)
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/serverconfig.cpp"
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/server_localvar.cpp"
       "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/http2_frame.cpp"
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/http2_huffman.cpp"
     )
     if(test_name STREQUAL "test_http2_form_views")
       target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/http2_parse.cpp")
+      target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/client_session.cpp")
     elseif(test_name STREQUAL "test_router_views")
       target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/router.cpp")
     elseif(test_name STREQUAL "test_request_views")

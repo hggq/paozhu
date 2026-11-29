@@ -1653,7 +1653,27 @@ void client_session::half_stop()
         isclose = true;
     }
 }
-asio::awaitable<std::string> client_session::async_stop()
+static void drain_transport_input(asio::ip::tcp::socket::lowest_layer_type &socket)
+{
+    asio::error_code ec;
+    socket.non_blocking(true, ec);
+    if (ec)
+    {
+        return;
+    }
+    std::array<unsigned char, 4096> buffer{};
+    for (unsigned int i = 0; i < 16; ++i)
+    {
+        const int bytes = ::recv(socket.native_handle(), reinterpret_cast<char *>(buffer.data()),
+                                 static_cast<int>(buffer.size()), 0);
+        if (bytes <= 0)
+        {
+            break;
+        }
+    }
+}
+
+asio::awaitable<std::string> client_session::async_stop(bool graceful)
 {
     DEBUG_LOG("socket async_stop");
     std::string temp_msg;
@@ -1675,7 +1695,7 @@ asio::awaitable<std::string> client_session::async_stop()
                     temp_msg = temp_msg + ec_a.message();
                 }
 
-                if (!half_close)
+                if (!half_close && !graceful)
                 {
                     half_close = true;
                     temp_msg   = temp_msg + " SSL_Shutdown next time";
@@ -1700,6 +1720,10 @@ asio::awaitable<std::string> client_session::async_stop()
                 {
                     temp_msg = temp_msg + " SSL_Shutdown end time";
                 }
+                if (graceful)
+                {
+                    drain_transport_input(sslsocket->lowest_layer());
+                }
                 sslsocket->lowest_layer().close(ec_a);
                 if (ec_a)
                 {
@@ -1715,6 +1739,12 @@ asio::awaitable<std::string> client_session::async_stop()
                 if (ec_a)
                 {
                     temp_msg = temp_msg + ec_a.message();
+                }
+                if (graceful)
+                {
+                    asio::error_code shutdown_ec;
+                    socket->shutdown(asio::ip::tcp::socket::shutdown_send, shutdown_ec);
+                    drain_transport_input(*socket);
                 }
                 socket->close(ec_a);
                 if (ec_a)

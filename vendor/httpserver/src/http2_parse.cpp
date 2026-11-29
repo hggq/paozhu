@@ -307,6 +307,18 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
         }
         if (temp.flags.PRIORITY)
         {
+            if (temp_pack_data.payload.size() < first_off + 5)
+            {
+                error = 40019;
+                return;
+            }
+            temp.stream_dependency = (static_cast<unsigned int>(static_cast<unsigned char>(temp_pack_data.payload[first_off])) << 24) |
+                                     (static_cast<unsigned int>(static_cast<unsigned char>(temp_pack_data.payload[first_off + 1])) << 16) |
+                                     (static_cast<unsigned int>(static_cast<unsigned char>(temp_pack_data.payload[first_off + 2])) << 8) |
+                                     static_cast<unsigned char>(temp_pack_data.payload[first_off + 3]);
+            temp.stream_dependency &= 0x7FFFFFFFu;
+            temp.priority_weight = static_cast<unsigned char>(temp_pack_data.payload[first_off + 4]);
+            temp.priority_self_dependency = temp.stream_dependency == temp.stream_id;
             first_off += 5;
         }
         // 参照系是本帧自身长度（不是合并块）：有前缀时 header block fragment 至少留 1 字节，
@@ -355,6 +367,7 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
     if (iter->second.is_trailers)
     {
         unsigned int trailer_sid = iter->second.stream_id;
+        const bool priority_self_dependency = iter->second.priority_self_dependency;
         std::string trailer_block;
         trailer_block.swap(iter->second.content);
         http2_header_recvs.erase(iter);
@@ -366,6 +379,10 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
         auto trailer_peer = std::make_shared<httppeer>();
         trailer_peer->stream_id = trailer_sid;
         trailer_peer->httpv     = 2;
+        if (priority_self_dependency)
+        {
+            set_stream_error(40237, trailer_sid, 0x1);
+        }
         h2_trailer_block = true;
         hpack_block_process(trailer_block, trailer_peer);
         h2_trailer_block = false;
@@ -433,6 +450,10 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
     // 又把真连接写成 false；而字面量形式的 :scheme 压根不落到那行，同一个请求两种编码两个答案。
     steam_httppeer->isssl = peer_session->isssl;
 
+    if (iter->second.priority_self_dependency)
+    {
+        set_stream_error(40237, steam_httppeer->stream_id, 0x1);
+    }
     headers_parse(iter->second, steam_httppeer);
 
     // 站点上传限额（upload_max_size）判的是头块里声明的 Content-Length，头块解完就已经够条件判，
@@ -465,33 +486,42 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
 }
 void http2parse::hpack_block_process(std::string_view header_data, std::shared_ptr<httppeer> steam_httppeer)
 {
-    // 本块里第一个落定的流级错误码，0 表示还没出现。进入本函数时 error 必为 0：
-    // process() 的帧循环见错即停，错误已经由 server 侧分流并 clear_error()。
+    // 本块里第一个落定的流级错误码，0 表示还没出现。流级错误可能由调用方在解块前置入，
+    // 因此这里不能假设进入时 error 必为 0。
     unsigned int stream_error_in_block = 0;
+    bool header_representation_seen = false;
     for (unsigned int h_begin = 0; h_begin < (unsigned int)header_data.size(); h_begin++)
     {
         unsigned char c = header_data[h_begin];
 
         if (c & 0x80)
         {
+            header_representation_seen = true;
             headertype1(c, header_data, h_begin, steam_httppeer);
         }
         else if ((c & 0xC0) == 0x40)
         {
+            header_representation_seen = true;
             headertype2(c, header_data, h_begin, steam_httppeer);
         }
         else if ((c & 0xF0) == 0x10)
         {
+            header_representation_seen = true;
             headertype3(c, header_data, h_begin, steam_httppeer);
         }
         else if ((c & 0xF0) == 0)
         {
+            header_representation_seen = true;
             headertype4(c, header_data, h_begin, steam_httppeer);
         }
         else if ((c & 0xE0) == 0x20)
         {
-            // 001xxxxx : Dynamic Table Size Update (RFC 7541 §6.3)
-            // 这是独立于 4 种 header 表示的控制指令，不是第 5 种 header 类型
+            // RFC 7541 §4.2：Dynamic Table Size Update 只能出现在头块开头。
+            if (header_representation_seen)
+            {
+                hpack_fail(40238);
+                return;
+            }
             dynamic_table_size_update(c, header_data, h_begin, steam_httppeer);
         }
         else
@@ -789,6 +819,15 @@ void http2parse::cookie_process([[maybe_unused]] const std::string &header_name,
 void http2parse::path_process([[maybe_unused]] const std::string &header_name, const std::string &header_value, std::shared_ptr<httppeer> steam_httppeer)
 {
     DEBUG_LOG("path_process:%s:%s", header_name.c_str(), header_value.c_str());
+
+    for (unsigned char c : header_value)
+    {
+        if (c < 0x20 || c == 0x7f)
+        {
+            set_stream_error(40025, steam_httppeer->stream_id, 0x1);
+            return;
+        }
+    }
 
     std::string decoded_key;
     std::string decoded_value;
@@ -1474,9 +1513,8 @@ void http2parse::header_process(std::string header_name, std::string header_valu
             return;
         }
     }
-    // ①b Header name / value 里不能含 C0 控制字符（RFC 7540 §8.1.2 / RFC 9110 §5.6.3）。
-    // 尤其 CR(0x0D) LF(0x0A) 会导致请求走私、header 注入。header name 禁止任何 C0；
-    // header value 仅 tab(0x09) 合法（RFC 允许的水平制表符，历史上用作折叠行续）。
+    // ①b Header name / value 里不能含 C0 控制字符或 DEL。
+    // 尤其 CR(0x0D) LF(0x0A) 会导致请求走私、header 注入；HTAB 也统一拒绝。
     for (unsigned char c : header_name)
     {
         if (c < 0x20 || c == 0x7F)
@@ -1487,7 +1525,7 @@ void http2parse::header_process(std::string header_name, std::string header_valu
     }
     for (unsigned char c : header_value)
     {
-        if ((c < 0x20 && c != 0x09) || c == 0x7F)
+        if (c < 0x20 || c == 0x7F)
         {
             set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
             return;
@@ -3004,25 +3042,16 @@ void http2parse::readsetting(const HTTP2_PACK_DATA_T &temp_pack_data)
     }
 
     peer_session->send_recv_setting();
-    // 客户端的 INITIAL_WINDOW_SIZE 描述的是「它自己愿意接收多少」，约束的是本端的发送额度，
-    // 与本端的接收窗口无关。把它直接写进本端接收窗口计数器，客户端报个超大值就能让
-    // 本端长期不回 WINDOW_UPDATE。这里固定用本端自己声明的窗口值。
-    //
-    // 连接级窗口另有 RFC 9113 §6.9.2 固定的初值 65535，SETTINGS 改不了它，只能用
-    // stream id = 0 的 WINDOW_UPDATE 抬升。抬升必须「只做一次」：每收到一个 SETTINGS
-    // 就重发一次会让对端连接窗口线性增长并顶穿 2^31-1（对端 FLOW_CONTROL_ERROR）。
-    if (!conn_recv_window_raised)
-    {
-        conn_recv_window_raised = true;
-        peer_session->grant_conn_window(CONST_HTTP2_WINDOW_UPDATE_STEP);
-        conn_recv_window_num = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
-    }
 }
 void http2parse::readpriority(const HTTP2_PACK_DATA_T &temp_pack_data)
 {
-    if (temp_pack_data.payload.size() > 16384)
+    const unsigned int dependency = (static_cast<unsigned int>(temp_pack_data.payload[0]) << 24) |
+                                    (static_cast<unsigned int>(temp_pack_data.payload[1]) << 16) |
+                                    (static_cast<unsigned int>(temp_pack_data.payload[2]) << 8) |
+                                    static_cast<unsigned int>(temp_pack_data.payload[3]);
+    if ((dependency & 0x7FFFFFFFu) == temp_pack_data.stream_id)
     {
-        error = 40017;
+        set_stream_error(40237, temp_pack_data.stream_id, 0x1);
     }
 }
 
@@ -3246,6 +3275,13 @@ void http2parse::readrst_stream(const HTTP2_PACK_DATA_T &temp_pack_data)
 // RST_STREAM / 流级错误后回收该流的全部状态：
 void http2parse::consume_conn_window(unsigned int bytes)
 {
+    if (!conn_recv_window_raised)
+    {
+        // 首次消费 DATA 时才抬升连接窗口，避免 SETTINGS 阶段主动发出与请求无关的 WINDOW_UPDATE。
+        conn_recv_window_raised = true;
+        peer_session->grant_conn_window(CONST_HTTP2_WINDOW_UPDATE_STEP);
+        conn_recv_window_num = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
+    }
     if (bytes >= conn_recv_window_num)
     {
         // 超窗口的帧不能把无符号计数绕回大数：按全收记账，补量正好把窗口恢复到水位。
@@ -3327,6 +3363,11 @@ bool http2parse::cleanup_stream(unsigned int sid, bool send_rst, unsigned int rs
         {
             peer_session->http2_mark_peer_rst(temp_peer, rst_code);
             rst_queued = send_active || temp_peer->h2send.rst_sent || temp_peer->h2send.rst_pending;
+            if (!rst_queued && temp_peer->h2send.completion_done &&
+                !temp_peer->h2send.rst_sent && !temp_peer->h2send.rst_pending)
+            {
+                rst_queued = peer_session->push_rst_stream(sid, rst_code);
+            }
         }
         else
         {
@@ -5360,16 +5401,25 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
         }
         else
         {
-            // 正文已经收到手里，连接窗口按实记满；这条流马上被重置，流级额度不补。
-            consume_conn_window(temp_pack_data.length);
+            // 先入队 RST_STREAM，再补连接窗口，避免 closed-stream 错误先发出 WINDOW_UPDATE。
             set_stream_error(40211, temp_pack_data.stream_id, 0x5);// 0x5 = STREAM_CLOSED
+            if (cleanup_stream(temp_pack_data.stream_id, true, 0x5))
+            {
+                consume_conn_window(temp_pack_data.length);
+            }
+            clear_error();
         }
         return;
     }
 
     if (iter->second->h2send.stream_is_dead)
     {
-        consume_conn_window(temp_pack_data.length);
+        set_stream_error(40211, temp_pack_data.stream_id, 0x5);// 0x5 = STREAM_CLOSED
+        if (cleanup_stream(temp_pack_data.stream_id, true, 0x5))
+        {
+            consume_conn_window(temp_pack_data.length);
+        }
+        clear_error();
         return;
     }
 
@@ -5397,9 +5447,13 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
         //    （h2spec 6.1.2 / 5.1.x 失败），也违背了"流级错误"的语义。
         if (iter->second->isfinish)
         {
-            // 同上：字节已经收到，连接窗口按实记满，流级额度不补。
-            consume_conn_window(temp_pack_data.length);
+            // 先入队 RST_STREAM，再补连接窗口，保持错误帧在补量帧之前。
             set_stream_error(40211, temp_pack_data.stream_id, 0x5);// 0x5 = STREAM_CLOSED
+            if (cleanup_stream(temp_pack_data.stream_id, true, 0x5))
+            {
+                consume_conn_window(temp_pack_data.length);
+            }
+            clear_error();
             return;
         }
         HTTP2_POST_DATA_T temp_p;
@@ -5646,7 +5700,8 @@ void http2parse::process_pack()
         readheaders(pack_data);
         break;
     default:
-        error = 40169;
+        // RFC 9113 §4.1：未知帧类型必须忽略。
+        break;
     }
 }
 
@@ -5699,14 +5754,7 @@ void http2parse::read_pack_data(const unsigned char *buffer, unsigned int buffer
             pack_data.frame_type = pack_data.subpad[j++];
             pack_data.flags      = pack_data.subpad[j++];
 
-            // 最高位是保留位，必须为 0；其余 31 位是流 id。
-            // The MSB is the reserved bit and must be 0; the remaining 31 bits are the stream id.
-            if ((pack_data.subpad[j] & 0x80) != 0)
-            {
-                error = 40002;
-                return;
-            }
-
+            // RFC 9113 §4.1：最高位是保留位，接收方必须忽略。
             pack_data.stream_id = pack_data.subpad[j++] & 0x7F;
             pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)pack_data.subpad[j++];
             pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)pack_data.subpad[j++];
@@ -5729,14 +5777,7 @@ void http2parse::read_pack_data(const unsigned char *buffer, unsigned int buffer
             pack_data.frame_type = buffer[j++];
             pack_data.flags      = buffer[j++];
 
-            // 最高位是保留位，必须为 0；其余 31 位是流 id。
-            // The MSB is the reserved bit and must be 0; the remaining 31 bits are the stream id.
-            if (j < buffersize && (buffer[j] & 0x80) != 0)
-            {
-                error = 40208;
-                return;
-            }
-
+            // RFC 9113 §4.1：最高位是保留位，接收方必须忽略。
             if ((j + 4) > buffersize)
             {
                 error = 40004;
