@@ -2689,7 +2689,7 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
             if (isstop) break;
 
             // 批量合并发送：一次 writev 最多发出 6 帧，减少 async_write 调度开销
-            constexpr unsigned int BATCH_MAX = 6;
+            constexpr unsigned int BATCH_MAX = 12;
 
             for (;;)
             {
