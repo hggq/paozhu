@@ -2127,6 +2127,7 @@ bool pg_conn_base::close()
 
         isclose = true;
         prepared_meta_.clear();// 仅清客户端 prepared 元数据缓存，不重置 name_counter_（避免 42P07 撞名）
+        wire_prepared_cache_.reset_session();
         if (conn_link->sock_type == 1)
         {
             if (conn_link->socket->is_open())
@@ -2166,6 +2167,7 @@ bool pg_conn_base::hard_close()
         isclose = true;
         // 缓存的 (OID, 格式码) 描述的是旧会话：try_reconnect() 必经此路，故这里是唯一失效点
         prepared_meta_.clear();
+        wire_prepared_cache_.reset_session();
         if (conn_link->sock_type == 1)
         {
             if (conn_link->socket && conn_link->socket->is_open())
@@ -2225,6 +2227,7 @@ asio::awaitable<bool> pg_conn_base::async_close()
 
         isclose = true;
         prepared_meta_.clear();// 仅清客户端 prepared 元数据缓存，不重置 name_counter_（避免 42P07 撞名）
+        wire_prepared_cache_.reset_session();
         if (conn_link->sock_type == 1)
         {
             if (conn_link->socket->is_open())

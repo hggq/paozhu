@@ -29,6 +29,7 @@
 #include <asio/detached.hpp>
 #include <asio/use_awaitable.hpp>
 #include "orm_common.h"
+#include "pg_prepared_cache.h"
 
 // PostgreSQL protocol constants
 #define PG_PROTOCOL_3_0 196608// (3 << 16) | 0
@@ -279,6 +280,57 @@ class pg_conn_base
     // 连接池归还路径不检查该标志、也不自动 ROLLBACK；事务收尾由调用方负责
     //（orm::db_conn 析构时会先 rollback）。
     bool in_transaction() const { return in_transaction_.load(); }
+    void set_wire_transaction_status(char status)
+    {
+        in_transaction_.store(status == 'T' || status == 'E');
+    }
+    pg_prepared_cache &wire_prepared_cache() { return wire_prepared_cache_; }
+    void bind_wire_cache_owner(const std::shared_ptr<pg_conn_base> &owner)
+    {
+        wire_prepared_cache_.bind_owner(owner);
+    }
+
+    enum class pg_select_state : std::uint8_t
+    {
+        idle = 0,
+        reserved,
+        borrowed,
+        handoff
+    };
+    bool try_reserve_pg_select()
+    {
+        auto expected = pg_select_state::idle;
+        return select_state_.compare_exchange_strong(expected, pg_select_state::reserved,
+                                                     std::memory_order_acq_rel);
+    }
+    bool is_pg_select_reserved() const
+    {
+        return select_state_.load(std::memory_order_acquire) == pg_select_state::reserved;
+    }
+    pg_select_state pg_select_use_state() const
+    {
+        return select_state_.load(std::memory_order_acquire);
+    }
+    bool mark_pg_select_borrowed()
+    {
+        auto expected = pg_select_state::idle;
+        return select_state_.compare_exchange_strong(expected, pg_select_state::borrowed,
+                                                     std::memory_order_acq_rel);
+    }
+    bool mark_pg_select_handoff_borrowed()
+    {
+        auto expected = pg_select_state::handoff;
+        return select_state_.compare_exchange_strong(expected, pg_select_state::borrowed,
+                                                     std::memory_order_acq_rel);
+    }
+    void mark_pg_select_handoff()
+    {
+        select_state_.store(pg_select_state::handoff, std::memory_order_release);
+    }
+    void mark_pg_select_idle()
+    {
+        select_state_.store(pg_select_state::idle, std::memory_order_release);
+    }
 
     // 诊断用：本连接 prepared 结果列元数据缓存的当前条目数（§17.4 判据 4 的容量断言）
     size_t prepared_meta_size() const { return prepared_meta_.size(); }
@@ -454,6 +506,8 @@ class pg_conn_base
     };
     // 128条缓存不知有没有性能问题，不过符合大多数项目了
     pg_stmt_meta_cache prepared_meta_{128};
+    pg_prepared_cache wire_prepared_cache_;
+    std::atomic<pg_select_state> select_state_{pg_select_state::idle};
 
     // async_drain_until_ready 的同步孪生：同样先消费调用方累积缓冲里的残帧再按批读，
     // 否则主循环已读进缓冲、尚未处理的部分会被裸读越过，导致协议乱序

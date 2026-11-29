@@ -1584,9 +1584,9 @@ bool serverconfig::loadserverglobalconfig()
             socket_accept_num = 1;
         }
 
-        if (socket_accept_num > 8)
+        if (socket_accept_num > 12)
         {
-            socket_accept_num = 8;
+            socket_accept_num = 12;
         }
     }
     else

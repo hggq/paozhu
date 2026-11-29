@@ -244,6 +244,10 @@ endforeach()
 # ---- pgconnect sources (shared between MySQL and PostgreSQL) ----
 set(PGCONN_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/orm_common.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/wire_buffer_pool.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/pg_wire_result.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/pg_prepared_cache.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/pg_wire_collect.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/pg_conn.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/mysql_conn.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/vendor/httpserver/src/orm_conn_pool.cpp"

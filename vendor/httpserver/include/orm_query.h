@@ -19,6 +19,8 @@
 #include "sqlite_conn.h"
 #include "orm_conn_pool.h"
 #include "orm_connect_mar.h"
+#include "pg_wire_result.h"
+#include "pg_wire_collect.h"
 
 namespace orm
 {
@@ -168,6 +170,54 @@ class db_conn : std::enable_shared_from_this<db_conn>
 
       private:
         db_conn *self_;
+    };
+
+    class pg_wire_use_guard
+    {
+      public:
+        pg_wire_use_guard(db_conn *self, std::shared_ptr<pg_conn_base> conn, bool reserved)
+            : self_(self), conn_(std::move(conn)), reserved_(reserved)
+        {
+        }
+        ~pg_wire_use_guard()
+        {
+            if (released_)
+                return;
+            try
+            {
+                if (conn_)
+                    conn_->isclose = true;
+                release_connection();
+            }
+            catch (...)
+            {
+            }
+        }
+        void release()
+        {
+            if (released_)
+                return;
+            release_connection();
+            released_ = true;
+        }
+        pg_wire_use_guard(const pg_wire_use_guard &) = delete;
+        pg_wire_use_guard &operator=(const pg_wire_use_guard &) = delete;
+
+      private:
+        void release_connection()
+        {
+            if (self_->islock_conn || !self_->conn_obj)
+                return;
+            if (reserved_)
+                self_->conn_obj->release_pg_select_reservation(conn_);
+            else
+                self_->conn_obj->back_pg_select_conn(std::move(conn_));
+        }
+
+        db_conn *self_;
+        std::shared_ptr<pg_conn_base> conn_;
+        bool reserved_;
+        bool released_ = false;
     };
 
     template <typename ConnPtr>
@@ -3087,6 +3137,102 @@ class db_conn : std::enable_shared_from_this<db_conn>
             drop_select_after_exception();// 异常退出也要归还，否则连接随对象析构被扔掉且不唤醒等待者
         }
 
+        co_return 0;
+    }
+
+    asio::awaitable<unsigned int> async_query_prepared_wire_all(
+        const std::string &rawsql,
+        const std::vector<http::obj_val> &params,
+        const pg_prepared_weak_ptr &preferred,
+        pg_wire_result &out,
+        pg_prepared_weak_ptr &used_prepared)
+    {
+        const pg_prepared_weak_ptr preferred_copy = preferred;
+        out.clear();
+        used_prepared.reset();
+        effect_num = 0;
+        if (iserror)
+            co_return 0;
+        error_msg.clear();
+        if (db_type != DB_TYPE::POSTGRESQL)
+        {
+            error_msg = "async_query_prepared_wire_all: only PostgreSQL is supported";
+            co_return 0;
+        }
+        if (!exec_bind_params_guard(params, error_msg))
+            co_return 0;
+        if (conn_obj == nullptr)
+        {
+            error_msg = "Please select_db() tag";
+            co_return 0;
+        }
+
+        try
+        {
+            bool reserved = false;
+            std::shared_ptr<pg_conn_base> acquired;
+            if (islock_conn)
+            {
+                if (!pg_select_conn)
+                    pg_select_conn = co_await conn_obj->async_get_pg_select_conn();
+                acquired = pg_select_conn;
+            }
+            else
+            {
+                acquired = co_await conn_obj->async_get_pg_select_conn_preferred(preferred_copy, rawsql, reserved);
+            }
+            pg_wire_use_guard use_guard(this, acquired, reserved);
+            if (acquired->isdebug)
+                acquired->begin_time();
+
+            effect_num = co_await pg_async_fetch_prepared_wire(
+                *acquired, acquired->wire_prepared_cache(), rawsql, params, preferred_copy, out, used_prepared);
+
+            const bool query_failed = !acquired->error_msg.empty();
+            std::string query_error;
+            if (query_failed)
+                query_error = std::move(acquired->error_msg);
+            const bool debug = acquired->isdebug;
+            long long query_time = 0;
+            if (!query_failed && debug)
+            {
+                acquired->finish_time();
+                query_time = acquired->count_time();
+            }
+
+            use_guard.release();
+            if (query_failed)
+            {
+                error_msg = std::move(query_error);
+                iserror = true;
+                effect_num = 0;
+                out.clear();
+                co_return 0;
+            }
+            if (debug)
+            {
+                auto &conn_mar = get_orm_connect_mar();
+                conn_mar.push_log(rawsql, std::to_string(query_time));
+            }
+
+            std::string finalize_error;
+            if (!out.ready || !out.finalize(finalize_error))
+            {
+                error_msg = finalize_error.empty() ? "PostgreSQL result is not complete" : finalize_error;
+                iserror = true;
+                effect_num = 0;
+                out.clear();
+                co_return 0;
+            }
+            co_return effect_num;
+        }
+        catch (const std::exception &e)
+        {
+            error_msg = std::string(e.what());
+            iserror = true;
+            effect_num = 0;
+            out.clear();
+        }
         co_return 0;
     }
 

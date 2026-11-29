@@ -6,10 +6,11 @@
 #include <memory>
 #include <string>
 #include <stdexcept>
+#include <type_traits>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <list>
-#include <array>
 #include <vector>
 #include <openssl/sha.h>
 #include <openssl/evp.h>
@@ -141,15 +142,45 @@ std::shared_ptr<ConnT> take_idle_from_other_slots(
             continue;
         }
         auto &idle = other.*idle_list;
-        while (!idle.empty())
+        if constexpr (std::is_same_v<ConnT, pg_conn_base>)
         {
-            auto conn = other.pop_idle(idle, role);
-            conn->pooled_ = false;
-            if (!conn->is_closed())
+            if (role == 1u)
             {
-                return conn;
+                for (std::size_t i = idle.size(); i > 0; --i)
+                {
+                    auto &candidate = idle[i - 1];
+                    if (!candidate->mark_pg_select_borrowed())
+                        continue;
+                    auto conn = other.pop_idle_at(idle, idle.begin() + static_cast<std::ptrdiff_t>(i - 1), role);
+                    conn->pooled_ = false;
+                    if (!conn->is_closed())
+                        return conn;
+                }
             }
-            // 坏连接丢弃：名额随对象析构归还它自己的槽
+            else
+            {
+                while (!idle.empty())
+                {
+                    auto conn = other.pop_idle(idle, role);
+                    conn->pooled_ = false;
+                    if (!conn->is_closed())
+                    {
+                        return conn;
+                    }
+                }
+            }
+        }
+        else
+        {
+            while (!idle.empty())
+            {
+                auto conn = other.pop_idle(idle, role);
+                conn->pooled_ = false;
+                if (!conn->is_closed())
+                {
+                    return conn;
+                }
+            }
         }
     }
     return nullptr;
@@ -185,6 +216,8 @@ class waiter_exit_guard
                 next = deliver_to_waiter(q_, orphan, handoff_);
                 if (!next)
                 {
+                    if constexpr (std::is_same_v<ConnT, pg_conn_base>)
+                        orphan->mark_pg_select_idle();
                     pool_.emplace_back(std::move(orphan));
                     idle_cnt_.fetch_add(1, std::memory_order_relaxed);
                 }
@@ -1605,6 +1638,8 @@ std::shared_ptr<pg_conn_base> orm_conn_pool::add_pg_select_connect(orm_slot &slo
 {
     auto link = orm_conn_link_t::create(*slot.io_context, DB_TYPE::POSTGRESQL);
     auto conn = std::make_shared<pg_conn_base>(std::move(link));
+    conn->bind_wire_cache_owner(conn);
+    conn->mark_pg_select_borrowed();
     bool isok = conn->connect(conf_data[1]);
     if (isok)
     {
@@ -1631,6 +1666,8 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_add_pg_selec
 {
     auto link = orm_conn_link_t::create(*slot.io_context, DB_TYPE::POSTGRESQL);
     auto conn = std::make_shared<pg_conn_base>(std::move(link));
+    conn->bind_wire_cache_owner(conn);
+    conn->mark_pg_select_borrowed();
     bool isok = co_await conn->async_connect(conf_data[1]);
     if (isok)
     {
@@ -1661,6 +1698,8 @@ unsigned int orm_conn_pool::init_pg_select_conn(unsigned int n, unsigned int slo
     {
         auto link = orm_conn_link_t::create(*slot.io_context, DB_TYPE::POSTGRESQL);
         auto conn = std::make_shared<pg_conn_base>(std::move(link));
+        conn->bind_wire_cache_owner(conn);
+        conn->mark_pg_select_borrowed();
         bool isok = conn->connect(conf_data[1]);
         if (isok)
         {
@@ -1669,6 +1708,7 @@ unsigned int orm_conn_pool::init_pg_select_conn(unsigned int n, unsigned int slo
                 conn->isdebug = true;
             }
             std::unique_lock<std::mutex> lock(slot.select_mutex);
+            conn->mark_pg_select_idle();
             slot.push_idle(slot.pg_select_pool, conn, LINK_SELECT);
             conn->conn_link->bind_slot_total(slot.total_count[LINK_SELECT]);
             conn->conn_link->slot_index = slot.index;
@@ -1683,10 +1723,44 @@ unsigned int orm_conn_pool::init_pg_select_conn(unsigned int n, unsigned int slo
     return ok;
 }
 
+void orm_conn_pool::release_pg_select_reservation(const std::shared_ptr<pg_conn_base> &conn)
+{
+    if (!conn || !conn->is_pg_select_reserved())
+        return;
+    orm_slot &slot = slot_ref(conn->conn_link ? conn->conn_link->slot_index : 0);
+    std::shared_ptr<orm_conn_waiter> w;
+    {
+        std::unique_lock<std::mutex> lock(slot.select_mutex);
+        if (conn->isclose)
+        {
+            for (auto it = slot.pg_select_pool.begin(); it != slot.pg_select_pool.end(); ++it)
+            {
+                if (*it == conn)
+                {
+                    slot.pop_idle_at(slot.pg_select_pool, it, LINK_SELECT);
+                    break;
+                }
+            }
+        }
+        else
+        {
+            conn->mark_pg_select_idle();
+        }
+        if (conn->isclose || !w)
+            w = pop_conn_waiter(slot.select_waiters);
+    }
+    wake_conn_waiter(w);
+}
+
 void orm_conn_pool::back_pg_select_conn(std::shared_ptr<pg_conn_base> conn)
 {
     if (!conn)
     {
+        return;
+    }
+    if (conn->is_pg_select_reserved())
+    {
+        release_pg_select_reservation(conn);
         return;
     }
     orm_slot &slot = slot_ref(conn->conn_link ? conn->conn_link->slot_index : 0);
@@ -1711,12 +1785,14 @@ void orm_conn_pool::back_pg_select_conn(std::shared_ptr<pg_conn_base> conn)
         }
         else
         {
+            conn->mark_pg_select_handoff();
             conn->pooled_ = true;
             conn->issynch = false;
             // 锁内择一：有仍在等的 waiter 就直接交接（不落池），否则放回公共池。
             w = deliver_to_waiter(slot.select_waiters, conn, &orm_conn_waiter::pg_handoff);
             if (!w)
             {
+                conn->mark_pg_select_idle();
                 slot.push_idle(slot.pg_select_pool, std::move(conn), LINK_SELECT);
             }
         }
@@ -1896,13 +1972,25 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_selec
             std::unique_lock<std::mutex> lock(slot.select_mutex);
             while (!slot.pg_select_pool.empty())
             {
-                auto temp = slot.pop_idle(slot.pg_select_pool, LINK_SELECT);
-                temp->pooled_ = false;
-                if (!temp->is_closed())
+                const std::size_t before = slot.pg_select_pool.size();
+                for (std::size_t i = slot.pg_select_pool.size(); i > 0; --i)
                 {
-                    lock.unlock();
-                    co_return temp;
+                    auto &candidate = slot.pg_select_pool[i - 1];
+                    if (!candidate->mark_pg_select_borrowed())
+                        continue;
+                    auto temp = slot.pop_idle_at(slot.pg_select_pool,
+                                                 slot.pg_select_pool.begin() + static_cast<std::ptrdiff_t>(i - 1),
+                                                 LINK_SELECT);
+                    temp->pooled_ = false;
+                    if (!temp->is_closed())
+                    {
+                        lock.unlock();
+                        co_return temp;
+                    }
+                    break;
                 }
+                if (slot.pg_select_pool.size() == before)
+                    break;
             }
 
             // 共用 ioc 的请求不跨槽借，socket I/O 才能留在调用方执行域。
@@ -1982,6 +2070,8 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_selec
                 auto handoff_conn     = std::move(w->pg_handoff);
                 w->state              = orm_conn_waiter::state_t::abandoned;// 只领一条，领完不可再交付
                 handoff_conn->pooled_ = false;
+                if (!handoff_conn->mark_pg_select_handoff_borrowed())
+                    handoff_conn->isclose = true;
                 guard.release();
                 lock.unlock();
                 co_return handoff_conn;
@@ -1998,6 +2088,47 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_selec
     }
 }
 
+asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_select_conn_preferred(
+    const pg_prepared_weak_ptr &preferred, std::string_view sql, bool &reserved)
+{
+    reserved = false;
+    auto ex = co_await asio::this_coro::executor;
+    auto &context = asio::query(ex, asio::execution::context_as_t<asio::execution_context &>());
+    if (auto handle = preferred.lock())
+    {
+        auto owner = handle->owner.lock();
+        auto entry = handle->entry.lock();
+        if (owner && entry && entry->sql == sql)
+        {
+            auto &slot = slot_ref(owner->conn_link ? owner->conn_link->slot_index : 0);
+            // 与定时回收共用槽锁，CAS 成功后清理不能并发关闭这条连接。
+            std::unique_lock<std::mutex> lock(slot.select_mutex);
+            const bool affinity_reserved = owner->try_reserve_pg_select();
+            if (affinity_reserved && !owner->isclose && owner->conn_link &&
+                handle->session_generation == owner->wire_prepared_cache().session_generation())
+            {
+                const asio::execution_context *owner_context = nullptr;
+                if (owner->conn_link->sock_type == 1 && owner->conn_link->socket)
+                    owner_context = &owner->conn_link->socket->get_executor().context();
+                else if (owner->conn_link->sock_type == 2 && owner->conn_link->sslsocket)
+                    owner_context = &owner->conn_link->sslsocket->get_executor().context();
+                else if (owner->conn_link->sock_type == 3 && owner->conn_link->localsocket)
+                    owner_context = &owner->conn_link->localsocket->get_executor().context();
+                if (owner_context == &context)
+                {
+                    reserved = true;
+                    co_return owner;
+                }
+            }
+            if (affinity_reserved)
+            {
+                owner->mark_pg_select_idle();
+            }
+        }
+    }
+    co_return co_await async_get_pg_select_conn();
+}
+
 std::shared_ptr<pg_conn_base> orm_conn_pool::get_pg_select_conn()
 {
     const unsigned int slot_index = pick_slot(LINK_SELECT);
@@ -2005,14 +2136,26 @@ std::shared_ptr<pg_conn_base> orm_conn_pool::get_pg_select_conn()
     std::unique_lock<std::mutex> lock(slot.select_mutex);
     while (!slot.pg_select_pool.empty())
     {
-        auto temp = slot.pop_idle(slot.pg_select_pool, LINK_SELECT);
-        temp->pooled_ = false;
-        temp->issynch = true;
-        if (!temp->is_closed())
+        const std::size_t before = slot.pg_select_pool.size();
+        for (std::size_t i = slot.pg_select_pool.size(); i > 0; --i)
         {
-            lock.unlock();
-            return temp;
+            auto &candidate = slot.pg_select_pool[i - 1];
+            if (!candidate->mark_pg_select_borrowed())
+                continue;
+            auto temp = slot.pop_idle_at(slot.pg_select_pool,
+                                         slot.pg_select_pool.begin() + static_cast<std::ptrdiff_t>(i - 1),
+                                         LINK_SELECT);
+            temp->pooled_ = false;
+            temp->issynch = true;
+            if (!temp->is_closed())
+            {
+                lock.unlock();
+                return temp;
+            }
+            break;
         }
+        if (slot.pg_select_pool.size() == before)
+            break;
     }
     lock.unlock();
 
@@ -2329,7 +2472,8 @@ asio::awaitable<bool> orm_conn_pool::clear_select_conn_2hour()
                 std::shared_ptr<pg_conn_base> temp;
                 for (auto it = slot.pg_select_pool.begin(); it != slot.pg_select_pool.end(); ++it)
                 {
-                    if ((*it)->time_start < nowtimeid || (*it)->query_num > CONST_ORM_CLEAR_NUMBER)
+                    if (!(*it)->is_pg_select_reserved() &&
+                        ((*it)->time_start < nowtimeid || (*it)->query_num > CONST_ORM_CLEAR_NUMBER))
                     {
                         temp = slot.pop_idle_at(slot.pg_select_pool, it, LINK_SELECT);
                         break;
@@ -2457,9 +2601,14 @@ unsigned int orm_conn_pool::clear_select_conn()
             temp->close();
             ++closed;
         }
-        for (; !slot.pg_select_pool.empty();)
+        for (std::size_t i = slot.pg_select_pool.size(); i > 0; --i)
         {
-            auto temp = slot.pop_idle(slot.pg_select_pool, LINK_SELECT);
+            auto &conn = slot.pg_select_pool[i - 1];
+            if (conn->is_pg_select_reserved())
+                continue;
+            auto temp = slot.pop_idle_at(slot.pg_select_pool,
+                                         slot.pg_select_pool.begin() + static_cast<std::ptrdiff_t>(i - 1),
+                                         LINK_SELECT);
             temp->close();
             ++closed;
         }

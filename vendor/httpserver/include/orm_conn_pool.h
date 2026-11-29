@@ -165,6 +165,9 @@ class orm_conn_pool
     unsigned int init_pg_select_conn(unsigned int n, unsigned int slot_index = 0);
     asio::awaitable<std::shared_ptr<pg_conn_base>> async_add_pg_select_connect();
     asio::awaitable<std::shared_ptr<pg_conn_base>> async_get_pg_select_conn();
+    asio::awaitable<std::shared_ptr<pg_conn_base>> async_get_pg_select_conn_preferred(
+        const pg_prepared_weak_ptr &preferred, std::string_view sql, bool &reserved);
+    void release_pg_select_reservation(const std::shared_ptr<pg_conn_base> &conn);
 
     // SQLite connections
     std::shared_ptr<sqlite_conn_base> get_sqlite_edit_conn();
