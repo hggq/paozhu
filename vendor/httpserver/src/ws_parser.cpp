@@ -149,7 +149,7 @@ bool ws_parser::feed(const unsigned char *data, size_t len)
                         unsigned short code = static_cast<unsigned short>(
                             (static_cast<unsigned char>(ctl_payload_[0]) << 8) |
                             static_cast<unsigned char>(ctl_payload_[1]));
-                        bool valid_code = (code >= 1000 && code <= 1011 &&
+                        bool valid_code = (code >= 1000 && code <= 1014 &&
                                            code != 1004 && code != 1005 && code != 1006) ||
                                           (code >= 3000 && code <= 4999);
                         if (!valid_code)

@@ -150,7 +150,8 @@ class client_session : public std::enable_shared_from_this<client_session>
     bool push_window_update_stream(unsigned int stmid, unsigned int up_num);
     void grant_conn_window(unsigned int up_num);
 
-    // 置关闭旗并唤醒发送消费者；socket 的取消与关闭也在这里完成。
+    // 立即中止：置关闭旗、唤醒消费者，并 cancel/close socket；不保证排空发送环。
+    // 需要发出已入环的 Close 帧时，先等待发送环排空再调用。
     void stop();
     void cancel();
     void half_stop();

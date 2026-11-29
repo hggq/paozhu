@@ -50,7 +50,8 @@ TEST_CASE(websocket_close_rejects_invalid_status_codes)
 
 TEST_CASE(websocket_close_accepts_valid_status_codes)
 {
-    const unsigned short valid[] = {1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 3000, 4999};
+    const unsigned short valid[] = {1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011,
+                                    1012, 1013, 1014, 3000, 4999};
     for (unsigned short code : valid)
     {
         ws_parser parser;

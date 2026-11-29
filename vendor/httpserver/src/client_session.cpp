@@ -1778,7 +1778,7 @@ void client_session::stop()
 {
     DEBUG_LOG("socket stop");
     isclose = true;
-    // 跨线程调用只置原子旗（cancel 必须在 strand 上，留给 async_stop/等待者预算到期）；
+    // 先置原子旗让各生产者退出；随后立即取消并关闭 socket，属于中止语义。
     // HTTP/2 响应协程最迟 10 秒预算到即见旗退出。
     http2_closing.store(true, std::memory_order_relaxed);
     // 唤醒挂起中的发送消费者协程，让它看到 isclose 后退出
@@ -2064,12 +2064,23 @@ bool client_session::post_write(std::string_view msg)
 
     // 先记账再入环：帧一旦发布到环上，消费者就可能写完并做减法；若在 push 之后才累加，
     // 消费者读到的旧值会让这一帧的字节永久留在 bytes 里，累计过闸后本连接再也写不出去。
-    if (!q->push(reinterpret_cast<const unsigned char *>(msg.data()),
-                 static_cast<unsigned int>(size)))
+    // 关闭复查与发布共用 send_mutex：消费者若已决定在空环时退出，就不能再随后发布成功。
     {
-        q->bytes.fetch_sub(size, std::memory_order_relaxed);
-        send_ring_overflow_count.fetch_add(1, std::memory_order_relaxed);
-        return false;
+        std::unique_lock lk(q->send_mutex);
+        if (isclose || iserror)
+        {
+            lk.unlock();
+            q->bytes.fetch_sub(size, std::memory_order_relaxed);
+            return false;
+        }
+        if (!q->push_locked(reinterpret_cast<const unsigned char *>(msg.data()),
+                            static_cast<unsigned int>(size)))
+        {
+            lk.unlock();
+            q->bytes.fetch_sub(size, std::memory_order_relaxed);
+            send_ring_overflow_count.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
     }
     if (http2_need_wakeup)
     {

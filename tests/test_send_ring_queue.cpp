@@ -6,6 +6,7 @@
  * 输出：每组一行 PASS/FAIL，末行 SUMMARY；全过退出码 0，任一失败退出码 1。
  */
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "send_ring_queue.h"
@@ -139,6 +140,35 @@ int main()
         ok = ok && ring.push(std::move(keep));
         ok = ok && keep.empty();
         group_result("move push: success empties source, full-ring rejection keeps source", ok);
+    }
+
+    // 组8: push_locked 在调用方持锁期间发布完整帧，满环时拒绝且不改动源。
+    {
+        http::send_ring_cache ring;
+        unsigned char buf[4] = {9, 8, 7, 6};
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(ring.send_mutex);
+            ok = ring.push_locked(buf, sizeof(buf));
+        }
+        buf[0] = 0;
+        std::string out;
+        ok = ok && ring.pop(out) && out.size() == 4 &&
+             static_cast<unsigned char>(out[0]) == 9 &&
+             static_cast<unsigned char>(out[3]) == 6;
+
+        const int usable = static_cast<int>(ring.capacity_) - 1;
+        for (int i = 0; i < usable && ok; ++i)
+        {
+            ok = ring.push("f" + std::to_string(i));
+        }
+        std::string keep = "keep";
+        {
+            std::lock_guard<std::mutex> lock(ring.send_mutex);
+            ok = ok && !ring.push_locked(std::move(keep));
+        }
+        ok = ok && keep == "keep";
+        group_result("push_locked: publishes under caller lock and rejects full ring", ok);
     }
 
     if (g_failures == 0)

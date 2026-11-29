@@ -11,21 +11,24 @@
 
 namespace http
 {
+bool send_ring_cache::push_locked(const unsigned char *buffer, unsigned int buffersize)
+{
+    std::size_t tail      = tail_.load(std::memory_order_relaxed);
+    std::size_t next_tail = (tail + 1) & (capacity_ - 1);
+    if (next_tail == head_.load(std::memory_order_acquire))
+    {
+        return false;
+    }
+    data[tail].clear();
+    data[tail].append(reinterpret_cast<const char *>(buffer), buffersize);
+    tail_.store(next_tail, std::memory_order_release);
+    return true;
+}
+
 bool send_ring_cache::push(const unsigned char *buffer, unsigned int buffersize)
 {
     std::unique_lock lk(send_mutex);
-    std::size_t tail      = tail_.load(std::memory_order_relaxed);
-    std::size_t next_tail = (tail + 1) & (capacity_ - 1);
-    if (next_tail != head_.load(std::memory_order_acquire))
-    {
-        data[tail].clear();
-        data[tail].append(reinterpret_cast<const char *>(buffer), buffersize);
-        tail_.store(next_tail, std::memory_order_release);
-        lk.unlock();
-        return true;
-    }
-    lk.unlock();
-    return false;
+    return push_locked(buffer, buffersize);
 }
 bool send_ring_cache::push(const std::string &item)
 {
@@ -42,20 +45,23 @@ bool send_ring_cache::push(const std::string &item)
     lk.unlock();
     return false;
 }
+bool send_ring_cache::push_locked(std::string &&item)
+{
+    std::size_t tail      = tail_.load(std::memory_order_relaxed);
+    std::size_t next_tail = (tail + 1) & (capacity_ - 1);
+    if (next_tail == head_.load(std::memory_order_acquire))
+    {
+        return false;
+    }
+    data[tail] = std::move(item);
+    tail_.store(next_tail, std::memory_order_release);
+    return true;
+}
+
 bool send_ring_cache::push(std::string &&item)
 {
     std::unique_lock lk(send_mutex);
-    std::size_t tail      = tail_.load(std::memory_order_relaxed);
-    std::size_t next_tail = (tail + 1) & (capacity_ - 1);
-    if (next_tail != head_.load(std::memory_order_acquire))
-    {
-        data[tail] = std::move(item);
-        tail_.store(next_tail, std::memory_order_release);
-        lk.unlock();
-        return true;
-    }
-    lk.unlock();
-    return false;
+    return push_locked(std::move(item));
 }
 unsigned char send_ring_cache::has_size()
 {

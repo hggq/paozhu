@@ -2085,7 +2085,26 @@ void httpserver::add_error_lists(const std::string &log_item)
 // }
 asio::awaitable<size_t> httpserver::co_client_session_task(std::shared_ptr<client_session> peer_session, asio::use_awaitable_t<> h)
 {
-    co_await peer_session->http2_wait_send_event(std::chrono::nanoseconds(1));
+    auto timer = std::make_shared<asio::steady_timer>(co_await asio::this_coro::executor);
+    timer->expires_after(std::chrono::seconds(30));
+    std::atomic_store(&peer_session->http2_consumer_timer, timer);
+    peer_session->http2_need_wakeup.store(true, std::memory_order_release);
+
+    bool should_wait = false;
+    {
+        std::unique_lock lk(peer_session->send_ring_queue->send_mutex);
+        should_wait = peer_session->send_ring_queue->head_.load(std::memory_order_acquire) ==
+                          peer_session->send_ring_queue->tail_.load(std::memory_order_acquire) &&
+                      !peer_session->half_close && !peer_session->isclose && !peer_session->iserror;
+    }
+    if (should_wait)
+    {
+        auto [wait_ec] = co_await timer->async_wait(asio::as_tuple(asio::use_awaitable));
+        (void)wait_ec;
+    }
+
+    peer_session->http2_need_wakeup.store(false, std::memory_order_release);
+    std::atomic_store(&peer_session->http2_consumer_timer, std::shared_ptr<asio::steady_timer>{});
     co_return 1;
 }
 
@@ -2663,25 +2682,25 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                 std::unique_lock lk(peer_session->send_ring_queue->send_mutex);
                 ring_empty = peer_session->send_ring_queue->head_.load(std::memory_order_acquire) ==
                              peer_session->send_ring_queue->tail_.load(std::memory_order_acquire);
-            }
-            if (ring_empty)
-            {
-                if (peer_session->half_close)
+                if (ring_empty && peer_session->half_close)
                 {
                     DEBUG_LOG(" send_loop full close ");
                     peer_session->isclose = true;
                     break;
                 }
-                if (peer_session->isclose)
+                if (ring_empty && peer_session->isclose)
                 {
                     DEBUG_LOG("ring_client_send_loop peer_session isclose ");
                     break;
                 }
+            }
+            if (ring_empty)
+            {
                 co_await co_client_session_task(peer_session);
             }
             if (isstop) break;
 
-            // 批量合并发送：一次 writev 最多发出 6 帧，减少 async_write 调度开销
+            // 批量合并发送：一次 writev 最多发出 12 帧，减少 async_write 调度开销
             constexpr unsigned int BATCH_MAX = 12;
 
             for (;;)
@@ -2779,7 +2798,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                                                              std::shared_ptr<http2parse> parser)
 {
 #ifdef BENCHMARK
-    constexpr std::size_t BATCH_MAX = 32;
+    constexpr std::size_t BATCH_MAX = 64;
 #else
     constexpr std::size_t BATCH_MAX = 12;
 #endif
@@ -3941,6 +3960,30 @@ asio::awaitable<unsigned int> httpserver::client_h2_enter(std::shared_ptr<client
     co_return co_await client_http2_loop(24, readnum, peer_session, http2pre);
 }
 
+// 环满时给 Close 帧有界重试机会；仍失败则调用方继续走排空并关闭连接。
+static asio::awaitable<bool> ws_send_close_bounded(std::shared_ptr<client_session> peer_session, unsigned short code)
+{
+    asio::steady_timer timer(peer_session->strand_);
+    for (size_t i = 0; i < 100; ++i)
+    {
+        if (ws::post_send_close(*peer_session, code))
+        {
+            co_return true;
+        }
+        if (peer_session->isclose || peer_session->iserror)
+        {
+            co_return false;
+        }
+        if (i + 1 < 100)
+        {
+            timer.expires_after(std::chrono::milliseconds(20));
+            co_await timer.async_wait(asio::use_awaitable);
+        }
+    }
+    DEBUG_LOG("websocket close frame dropped: ring remained full or over byte limit");
+    co_return false;
+}
+
 // 关闭前等发送环排空，再 stop()。
 // 否则 Close 帧刚入环就关 socket，最后一帧会丢失。最多等约 2 秒，出错立即放弃。
 static asio::awaitable<void> ws_drain_ring_then_stop(std::shared_ptr<client_session> peer_session)
@@ -4299,7 +4342,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                     readnum))
             {
                 // 协议错误：回对应 Close 码（1002/1007/1009/1011）后等环排空再关
-                ws::post_send_close(*peer_session, ws_in_parser.error_code());
+                co_await ws_send_close_bounded(peer_session, ws_in_parser.error_code());
                 if (websockets->is_coroutine())
                 {
                     co_await websockets->async_onclose();
@@ -4330,7 +4373,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                 lock.unlock();
 #endif
                 // 数据量超限：回 Close(1009) 后等环排空再关
-                ws::post_send_close(*peer_session, 1009);
+                co_await ws_send_close_bounded(peer_session, 1009);
                 if (websockets->is_coroutine())
                 {
                     co_await websockets->async_onclose();
@@ -4360,7 +4403,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                                 (static_cast<unsigned char>(ctrl.payload[0]) << 8) |
                                 static_cast<unsigned char>(ctrl.payload[1]));
                         }
-                        ws::post_send_close(*peer_session, echo_code);
+                        co_await ws_send_close_bounded(peer_session, echo_code);
                         websockets->isclose = true;
                         if (websockets->is_coroutine())
                         {
@@ -4378,8 +4421,12 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                         // 旧钩子名字沿用至今：收到 ping 时调它，业务迁到 onping 后再删
                         websockets->onpong();
                         websockets->onping(ctrl.payload);
-                        // Pong 走环，与业务 send 统一出口
-                        ws::post_send_pong(*peer_session, ctrl.payload);
+                        // Pong 走环，与业务 send 统一出口；入环失败不能继续假装连接健康。
+                        if (!ws::post_send_pong(*peer_session, ctrl.payload))
+                        {
+                            DEBUG_LOG("websocket pong frame dropped: closing connection");
+                            websockets->isclose = true;
+                        }
                     }
                     else if (ctrl.op == ws::opcode::pong)
                     {
@@ -6270,7 +6317,10 @@ void httpserver::websocket_loop(int fps)
                             error_loglist.emplace_back(log_item);
                             lock.unlock();
 #endif
-                            ws::post_send_close(*peer->session_sock, 1011);
+                            if (!ws::post_send_close(*peer->session_sock, 1011))
+                            {
+                                DEBUG_LOG("websocket keepalive close frame dropped");
+                            }
                             peer->session_sock->isclose.store(true);
                             peer->ws_next_ping = ~0U;
                         }

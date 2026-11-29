@@ -100,6 +100,7 @@ class websockets_api : public std::enable_shared_from_this<websockets_api>
   public:
     // 统一出站接口 — 全部走发送环，ring_client_server 为唯一写者。
     // 禁止业务代码直接调用 session_sock->send_writer / async_send_writer 发送帧。
+    // 返回 false 表示连接已关、环满或积压过闸，载荷仍在调用方手里，必须处理失败。
     bool send(std::string_view payload)
     {
         if (!session_sock)

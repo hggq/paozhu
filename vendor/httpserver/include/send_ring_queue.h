@@ -42,6 +42,10 @@ struct send_ring_cache
     bool push(const std::string &item);
     bool push(std::string &&item);
 
+    // 调用方必须持有 send_mutex；用于把关闭状态复查与帧发布放在同一临界区。
+    bool push_locked(const unsigned char *buffer, unsigned int buffersize);
+    bool push_locked(std::string &&item);
+
     unsigned char has_size();
     bool pop(std::string &item);
     void reset();

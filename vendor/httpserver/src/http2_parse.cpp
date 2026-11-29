@@ -874,12 +874,7 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
                 }
                 decoded_key = http::url_decode(query.data() + token_begin, pos - token_begin);
                 value_begin = pos + 1;
-                while (value_begin < query.size() && query[value_begin] == '=')
-                {
-                    ++value_begin;
-                }
                 saw_separator = true;
-                pos           = value_begin - 1;
             }
             else if (query[pos] == '&')
             {

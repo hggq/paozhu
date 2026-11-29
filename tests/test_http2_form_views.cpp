@@ -75,7 +75,7 @@ TEST_CASE(http2_query_views_and_decoding)
     REQUIRE_EQ(peer->get["arr"]["x"].to_string(), "y");
     REQUIRE_EQ(peer->get["eq"].to_string(), "b=c");
     REQUIRE_EQ(peer->get["empty"].to_string(), "");
-    REQUIRE_EQ(peer->get["skip"].to_string(), "z");
+    REQUIRE_EQ(peer->get["skip"].to_string(), "=z");
 }
 
 TEST_CASE(http2_query_raw_utf8_is_preserved)
@@ -142,8 +142,8 @@ TEST_CASE(http2_query_empty_and_repeated_separators)
     http::http2parse parser;
     auto peer = std::make_shared<http::httppeer>();
     parse_query(parser, peer, "/q?a===&b==c=d");
-    REQUIRE_EQ(peer->get["a"].to_string(), "");
-    REQUIRE_EQ(peer->get["b"].to_string(), "c=d");
+    REQUIRE_EQ(peer->get["a"].to_string(), "==");
+    REQUIRE_EQ(peer->get["b"].to_string(), "=c=d");
 }
 
 TEST_CASE(http2_query_key_limits_and_error_codes)
