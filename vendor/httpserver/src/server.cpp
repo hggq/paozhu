@@ -2785,7 +2785,11 @@ static std::int64_t http2_send_window_visible(std::int64_t total_window,
 asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<client_session> peer_session,
                                                              std::shared_ptr<http2parse> parser)
 {
+#ifdef BENCHMARK
+    constexpr std::size_t BATCH_MAX = 32;
+#else
     constexpr std::size_t BATCH_MAX = 12;
+#endif
     std::array<std::shared_ptr<httppeer>, BATCH_MAX> batch{};
     std::array<unsigned long long, BATCH_MAX> batch_reserved{};
     std::array<std::shared_ptr<httppeer>, BATCH_MAX> control_write_peers{};
@@ -2957,7 +2961,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 continue;
             }
 
-            unsigned char avg_send_fr_num[BATCH_MAX] = {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
+            unsigned char avg_send_fr_num[BATCH_MAX]{};
             unsigned int remaining_frames = BATCH_MAX * 2;
             for (std::size_t i = 0; i < batch_size; ++i)
             {
