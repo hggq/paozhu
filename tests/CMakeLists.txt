@@ -111,6 +111,14 @@ foreach(test_src IN LISTS test_cpp_files)
 
   add_executable(${test_name} ${test_src})
   target_link_libraries(${test_name} PRIVATE ${paozhu_test_common_libs})
+  if(test_name STREQUAL "test_websocket_close")
+    target_sources(${test_name} PRIVATE
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/ws_parser.cpp"
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/ws_wire.cpp"
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/server_localvar.cpp"
+    )
+    target_link_libraries(${test_name} PRIVATE ZLIB::ZLIB)
+  endif()
 
   # test_post_form_probe 的 main 只接受单个用例参数（v1..v12），无参运行返回 2；
   # 按用例逐个注册，让 ctest 真正执行断言而不是撞 usage。

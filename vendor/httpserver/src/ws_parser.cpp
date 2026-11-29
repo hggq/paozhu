@@ -16,8 +16,8 @@ void ws_parser::set_limits(uint64_t max_frame_payload, uint64_t max_message_payl
 
 bool ws_parser::feed(const unsigned char *data, size_t len)
 {
-    if (error_)
-        return false;
+    if (error_ || close_received_)
+        return !error_;
 
     // 超出暂存区上限 → 1009
     size_t consumed = input_.append(data, len);
@@ -140,12 +140,33 @@ bool ws_parser::feed(const unsigned char *data, size_t len)
 
             if (frame_is_control_)
             {
+                if (h.op == opcode::close)
+                {
+                    if (ctl_payload_.size() == 1)
+                        return fail(1002);
+                    if (ctl_payload_.size() >= 2)
+                    {
+                        unsigned short code = static_cast<unsigned short>(
+                            (static_cast<unsigned char>(ctl_payload_[0]) << 8) |
+                            static_cast<unsigned char>(ctl_payload_[1]));
+                        bool valid_code = (code >= 1000 && code <= 1011 &&
+                                           code != 1004 && code != 1005 && code != 1006) ||
+                                          (code >= 3000 && code <= 4999);
+                        if (!valid_code)
+                            return fail(1002);
+                        if (!utf8_valid(std::string_view(ctl_payload_).substr(2)))
+                            return fail(1007);
+                    }
+                }
+
                 // 控制帧放入控制队列，不经过聚合器
                 control_event evt;
                 evt.op      = h.op;
                 evt.payload = std::move(ctl_payload_);
+                evt.order   = next_event_order_++;
                 ctl_payload_.clear();
                 control_queue_.push_back(std::move(evt));
+                close_received_ = h.op == opcode::close;
             }
             else
             {
@@ -171,8 +192,9 @@ bool ws_parser::feed(const unsigned char *data, size_t len)
 
                 if (assembler_.finished())
                 {
-                    // seqid 由派发层统一分配，解析器不再自带一套只写不读的序号
+                    // 用同一序号记录消息与控制帧的相对顺序，关闭握手前的事件先交付。
                     websockets_data_list_t msg;
+                    msg.seqid = next_event_order_++;
                     // consume_message() 会重置 opcode_，所以在交付前把消息类型带给业务层。
                     // Take the opcode before consume_message() resets it, so an echo
                     // handler can reply with the same frame type.
@@ -198,6 +220,11 @@ bool ws_parser::feed(const unsigned char *data, size_t len)
             header_complete_    = false;
             frame_payload_left_ = 0;
             frame_is_control_   = false;
+            if (close_received_)
+            {
+                input_.clear();
+                break;
+            }
         }
     }
     return true;
@@ -242,8 +269,10 @@ void ws_parser::reset()
     discard_queued_files();
     message_queue_.clear();
     control_queue_.clear();
-    error_              = false;
-    error_code_         = 1002;
+    close_received_         = false;
+    error_                  = false;
+    error_code_             = 1002;
+    next_event_order_       = 0;
     header_complete_    = false;
     frame_payload_left_ = 0;
     frame_is_control_   = false;

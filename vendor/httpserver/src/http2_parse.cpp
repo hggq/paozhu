@@ -85,18 +85,18 @@ void http2parse::setsession(std::shared_ptr<client_session> peer_sock) { peer_se
 // 放在匿名 namespace 里，既不影响其他翻译单元，也能在 unity 构建下与 HTTP/1 的同名函数共存。
 namespace
 {
-bool http2_boundary_normalize(std::string &out, const std::string &raw)
+bool http2_boundary_normalize(std::string &out, std::string_view raw)
 {
-    std::string temp = raw;
-    if (temp.size() >= 2 && temp.front() == '"' && temp.back() == '"')
+    if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"')
     {
-        temp = temp.substr(1, temp.size() - 2);
+        raw.remove_prefix(1);
+        raw.remove_suffix(1);
     }
-    if (temp.size() == 0 || temp.size() > 72)
+    if (raw.empty() || raw.size() > 72)
     {
         return false;
     }
-    out = temp;
+    out.assign(raw);
     return true;
 }
 
@@ -803,7 +803,6 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
         error = 40095;
         return;
     }
-
     if (!steam_httppeer->pathinfos.empty())
     {
         auto const &last = steam_httppeer->pathinfos.back();
@@ -1375,6 +1374,12 @@ bool http2parse::host_header_set(std::string &header_value, std::shared_ptr<http
             return false;
         }
         steam_httppeer->h2_authority_seen = true;
+        // 只有 :authority、没有 Host 时恢复旧 header["host"] 别名；
+        // 若 Host 先到，真实 Host 头已进 rawheader；若 Host 后到，它会覆盖这条别名。
+        if (!steam_httppeer->h2_host_seen)
+        {
+            steam_httppeer->add_request_header("host", header_value);
+        }
     }
     else
     {
@@ -5506,6 +5511,9 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
     bool is_last_pack = last_pack;
 
     post_data_process(post_iter->second, is_last_pack);
+    // content 指向 pack_data.payload，该缓冲在本帧处理完后会被 clear()；
+    // 解析已完成，立即清掉成员里的短期视图，避免后续路径误用。
+    post_iter->second.content = {};
 
     // post_data_process 内部会置 error：JSON 体积超限、from_json 抛异常（流级 RST）、
     // multipart / urlencoded 解析失败等。无论连接级还是流级，出错的流都不能再进

@@ -4218,7 +4218,6 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
         }
 
         unsigned int readnum               = 0;
-        unsigned int seq_id                = 0;
         unsigned long long total_recv_data = 0;
         // 本连接累计丢过多少条入站消息（越水位丢最新一条、线程池拒单取回都算），收尾时一行日志
         unsigned long long ws_ingress_dropped = 0;
@@ -4349,68 +4348,52 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                 co_return 3;
             }
 
-            // 处理就绪的控制帧（close/ping/pong）
-            while (ws_in_parser.has_control())
+            // 按解析顺序处理控制帧和数据消息，确保 Close 前的消息先于关闭握手交付。
+            while (!websockets->isclose && (ws_in_parser.has_control() || ws_in_parser.has_message()))
             {
-                auto ctrl = ws_in_parser.pop_control();
-                if (ctrl.op == ws::opcode::close)
+                if (ws_in_parser.next_is_control())
                 {
-                    // 回 Close 握手：0 字节→1000；1 字节→1002；≥2 字节取状态码
-                    unsigned short echo_code = 1000;
-                    if (ctrl.payload.size() == 1)
+                    auto ctrl = ws_in_parser.pop_control();
+                    if (ctrl.op == ws::opcode::close)
                     {
-                        echo_code = 1002;
-                    }
-                    else if (ctrl.payload.size() >= 2)
-                    {
-                        echo_code = static_cast<unsigned short>(
-                            (static_cast<unsigned char>(ctrl.payload[0]) << 8) |
-                            static_cast<unsigned char>(ctrl.payload[1]));
-                        if (echo_code < 1000 || echo_code > 4999 ||
-                            (echo_code >= 1004 && echo_code <= 1006) || echo_code == 1015)
+                        // 解析器已校验关闭载荷；空载荷回 1000，否则回显状态码。
+                        unsigned short echo_code = 1000;
+                        if (ctrl.payload.size() >= 2)
                         {
-                            echo_code = 1000;
+                            echo_code = static_cast<unsigned short>(
+                                (static_cast<unsigned char>(ctrl.payload[0]) << 8) |
+                                static_cast<unsigned char>(ctrl.payload[1]));
                         }
-                        // RFC 6455 §7.1.7：close 原因（状态码之后的字节）必须是合法 UTF-8
-                        if (ctrl.payload.size() > 2 &&
-                            !ws::utf8_valid(std::string_view(ctrl.payload).substr(2)))
+                        ws::post_send_close(*peer_session, echo_code);
+                        websockets->isclose = true;
+                        if (websockets->is_coroutine())
                         {
-                            echo_code = 1002;
+                            co_await websockets->async_onclose();
                         }
+                        else
+                        {
+                            websockets->onclose();
+                        }
+                        DEBUG_LOG("websockets close");
+                        break;
                     }
-                    ws::post_send_close(*peer_session, echo_code);
-                    websockets->isclose = true;
-                    if (websockets->is_coroutine())
+                    else if (ctrl.op == ws::opcode::ping)
                     {
-                        co_await websockets->async_onclose();
+                        // 旧钩子名字沿用至今：收到 ping 时调它，业务迁到 onping 后再删
+                        websockets->onpong();
+                        websockets->onping(ctrl.payload);
+                        // Pong 走环，与业务 send 统一出口
+                        ws::post_send_pong(*peer_session, ctrl.payload);
                     }
-                    else
+                    else if (ctrl.op == ws::opcode::pong)
                     {
-                        websockets->onclose();
+                        // 收到我方 ping 的回应。存活记账不依赖这个钩子：读循环底部按收到的字节刷新
+                        websockets->onpong(ctrl.payload);
                     }
-                    DEBUG_LOG("websockets close");
-                    break;
+                    continue;
                 }
-                else if (ctrl.op == ws::opcode::ping)
-                {
-                    // 旧钩子名字沿用至今：收到 ping 时调它，业务迁到 onping 后再删
-                    websockets->onpong();
-                    websockets->onping(ctrl.payload);
-                    // Pong 走环，与业务 send 统一出口
-                    ws::post_send_pong(*peer_session, ctrl.payload);
-                }
-                else if (ctrl.op == ws::opcode::pong)
-                {
-                    // 收到我方 ping 的回应。存活记账不依赖这个钩子：读循环底部按收到的字节刷新
-                    websockets->onpong(ctrl.payload);
-                }
-            }
 
-            // 处理就绪的数据消息
-            while (ws_in_parser.has_message())
-            {
                 websockets_data_list_t ws_temp_data = ws_in_parser.pop_message();
-                ws_temp_data.seqid                  = seq_id++;
                 bool is_co_mode                     = websockets->is_coroutine();
                 bool delivered                      = false;
 

@@ -346,18 +346,18 @@ void httpparse::procssparamter(std::string_view header_temp, std::string_view he
 
 // multipart boundary 长度上限（RFC 2046 规定 ≤70，取 72），顺带剥掉可选的引号。
 // 终止符要逐位置做前缀比较，开销随 boundary 长度线性增长，所以必须限长、不能原样收下。
-static bool boundary_normalize(std::string &out, const std::string &raw)
+static bool boundary_normalize(std::string &out, std::string_view raw)
 {
-    std::string temp = raw;
-    if (temp.size() >= 2 && temp.front() == '"' && temp.back() == '"')
+    if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"')
     {
-        temp = temp.substr(1, temp.size() - 2);
+        raw.remove_prefix(1);
+        raw.remove_suffix(1);
     }
-    if (temp.size() == 0 || temp.size() > 72)
+    if (raw.empty() || raw.size() > 72)
     {
         return false;
     }
-    out = temp;
+    out.assign(raw);
     return true;
 }
 
@@ -560,7 +560,6 @@ void httpparse::methodprocess(std::string_view contentline)
         error = 40095;
         return;
     }
-
     if (!peer->pathinfos.empty())
     {
         auto const &last = peer->pathinfos.back();
@@ -3796,6 +3795,8 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
             reset_uploadfile();
         }
 
+        // content 只是本次网络读缓冲的视图，不能留在 temp_post_data 里跨调用存活。
+        temp_post_data->content = {};
         if (error > 0)
         {
             return;
