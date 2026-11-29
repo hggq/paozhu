@@ -328,7 +328,7 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     struct h2_file_state_t
     {
         static constexpr std::size_t INITIAL_READ_SIZE = 64 * 1024;
-        static constexpr std::size_t MAX_READ_SIZE     = 256 * 1024;
+        static constexpr std::size_t MAX_READ_SIZE     = 512 * 1024;
         using file_handle_t                            = std::unique_ptr<std::FILE, int (*)(std::FILE *)>;
 
         file_handle_t fp;

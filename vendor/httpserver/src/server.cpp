@@ -2785,11 +2785,12 @@ static std::int64_t http2_send_window_visible(std::int64_t total_window,
 asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<client_session> peer_session,
                                                              std::shared_ptr<http2parse> parser)
 {
-    std::array<std::shared_ptr<httppeer>, 8> batch{};
-    std::array<unsigned long long, 8> batch_reserved{};
-    std::array<std::shared_ptr<httppeer>, 6> control_write_peers{};
-    std::array<unsigned long long, 6> control_write_bytes{};
-    std::array<bool, 6> control_pending_counted{};
+    constexpr std::size_t BATCH_MAX = 12;
+    std::array<std::shared_ptr<httppeer>, BATCH_MAX> batch{};
+    std::array<unsigned long long, BATCH_MAX> batch_reserved{};
+    std::array<std::shared_ptr<httppeer>, BATCH_MAX> control_write_peers{};
+    std::array<unsigned long long, BATCH_MAX> control_write_bytes{};
+    std::array<bool, BATCH_MAX> control_pending_counted{};
     std::size_t batch_size = 0;
     unsigned int cleanup_tick = 0;
     try
@@ -2800,7 +2801,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
             if (peer_session->http2_control_frames_ready.load(std::memory_order_acquire))
             {
                 std::unique_lock<std::mutex> control_lock(peer_session->http2_send_control_frame_mutex);
-                constexpr std::size_t CONTROL_BATCH_MAX = 6;
+                constexpr std::size_t CONTROL_BATCH_MAX = BATCH_MAX;
                 std::vector<unsigned char> temp_send_fr;
                 std::size_t control_peer_count = 0;
                 control_write_bytes.fill(0);
@@ -2956,8 +2957,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 continue;
             }
 
-            unsigned char avg_send_fr_num[8] = {2, 2, 2, 2, 2, 2, 2, 2};
-            unsigned int remaining_frames = 16;
+            unsigned char avg_send_fr_num[BATCH_MAX] = {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
+            unsigned int remaining_frames = BATCH_MAX * 2;
             for (std::size_t i = 0; i < batch_size; ++i)
             {
                 const std::size_t remaining_peers = batch_size - i;
