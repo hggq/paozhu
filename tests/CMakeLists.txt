@@ -243,7 +243,10 @@ foreach(test_src IN LISTS test_cpp_files)
     elseif(test_name STREQUAL "test_router_views")
       target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/router.cpp")
     elseif(test_name STREQUAL "test_request_views")
-      target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/rpc_parse.cpp")
+      target_sources(${test_name} PRIVATE
+        "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/http_parse.cpp"
+        "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/rpc_parse.cpp"
+      )
     endif()
     target_compile_options(${test_name} PRIVATE -ffunction-sections -fdata-sections)
     if(APPLE)

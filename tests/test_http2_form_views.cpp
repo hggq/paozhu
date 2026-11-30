@@ -2,11 +2,13 @@
 
 #include "httppeer.h"
 #include "http2_parse.h"
+#include "urlcode.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -95,11 +97,64 @@ TEST_CASE(http2_query_raw_utf8_is_preserved)
     REQUIRE_EQ(peer->get["mixed"].to_string(), "é");
 }
 
+TEST_CASE(http2_pseudo_and_hop_by_hop_header_validation)
+{
+    const std::vector<std::pair<std::string, std::string>> valid_pseudos = {
+        {":method", "GET"}, {":scheme", "https"}, {":path", "/"},
+        {":authority", "example.com"}, {":protocol", "websocket"}};
+    for (const auto &[name, value] : valid_pseudos)
+    {
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        peer->stream_id = 3;
+        peer->httpv     = 2;
+        peer->begin_request_headers();
+        parser.header_process(name, value, 0, peer);
+        REQUIRE_EQ(parser.error, 0u);
+    }
+
+    const std::vector<std::string> invalid_headers = {
+        ":status", ":unknown", ":Method", "X-Test", "Bad Name", std::string("bad\tname", 8),
+        "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"};
+    for (const auto &name : invalid_headers)
+    {
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        peer->stream_id = 3;
+        peer->httpv     = 2;
+        peer->begin_request_headers();
+        parser.header_process(name, "value", 0, peer);
+        REQUIRE_EQ(parser.error, 40025u);
+        REQUIRE(!parser.error_is_conn);
+        REQUIRE_EQ(parser.error_stream_id, 3u);
+        REQUIRE_EQ(parser.h2_error_code, 1u);
+    }
+
+    for (const auto &[name, value, expected_error] : {
+             std::tuple<std::string, std::string, unsigned int>{"te", "trailers", 0u},
+             std::tuple<std::string, std::string, unsigned int>{"te", "gzip", 40025u},
+             std::tuple<std::string, std::string, unsigned int>{"content-type", "text/plain", 0u},
+             std::tuple<std::string, std::string, unsigned int>{"upgrade-insecure-requests", "1", 0u}})
+    {
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        peer->stream_id = 3;
+        peer->httpv     = 2;
+        peer->begin_request_headers();
+        parser.header_process(name, value, 0, peer);
+        REQUIRE_EQ(parser.error, expected_error);
+    }
+}
+
 TEST_CASE(http2_path_and_header_values_reject_controls)
 {
     http::http2parse parser;
     auto peer = std::make_shared<http::httppeer>();
     peer->stream_id = 3;
+    peer->url         = "/stale";
+    peer->urlpath     = "/stale";
+    peer->querystring = "stale=1";
+    peer->pathinfos.push_back("stale");
 
     parser.path_process(":path", "/a\tb?q=\x01", peer);
 
@@ -107,6 +162,11 @@ TEST_CASE(http2_path_and_header_values_reject_controls)
     REQUIRE(!parser.error_is_conn);
     REQUIRE_EQ(parser.error_stream_id, 3u);
     REQUIRE_EQ(parser.h2_error_code, 1u);
+    REQUIRE(peer->url.empty());
+    REQUIRE(peer->urlpath.empty());
+    REQUIRE(peer->querystring.empty());
+    REQUIRE(peer->querystring.data() == nullptr);
+    REQUIRE(peer->pathinfos.empty());
 
     http::http2parse header_parser;
     auto header_peer = std::make_shared<http::httppeer>();
@@ -116,6 +176,35 @@ TEST_CASE(http2_path_and_header_values_reject_controls)
     REQUIRE(!header_parser.error_is_conn);
     REQUIRE_EQ(header_parser.error_stream_id, 3u);
     REQUIRE_EQ(header_parser.h2_error_code, 1u);
+}
+
+TEST_CASE(http2_path_errors_clear_url_views)
+{
+    const std::string key49(49, 'A');
+    const std::vector<std::tuple<std::string, unsigned int>> cases = {
+        {"/caf\t", 40025u},
+        {"/caf\t?q=1", 40025u},
+        {"/caf?q=\x01", 40025u},
+        {"/caf?q=%\x7f", 40025u},
+        {"/%2F", 40095u},
+        {"/q?" + key49 + "=v", 40175u}};
+    for (const auto &[target, expected_error] : cases)
+    {
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        peer->stream_id     = 3;
+        peer->url           = "/stale";
+        peer->urlpath       = "/stale";
+        peer->querystring   = "stale=1";
+        peer->pathinfos.push_back("stale");
+        parser.path_process(":path", target, peer);
+        REQUIRE_EQ(parser.error, expected_error);
+        REQUIRE(peer->url.empty());
+        REQUIRE(peer->urlpath.empty());
+        REQUIRE(peer->querystring.empty());
+        REQUIRE(peer->querystring.data() == nullptr);
+        REQUIRE(peer->pathinfos.empty());
+    }
 }
 
 TEST_CASE(http2_query_empty_and_repeated_separators)
@@ -183,6 +272,71 @@ TEST_CASE(http2_query_key_limits_and_error_codes)
         auto peer = std::make_shared<http::httppeer>();
         parse_query(parser, peer, item.target);
         REQUIRE_EQ(parser.error, item.error);
+    }
+}
+
+TEST_CASE(http2_query_legacy_percent_decode_and_token_boundaries)
+{
+    const std::string target = "/q?a%&b=1&c%=x&d=%&e=%A&f%==x&g%A=x&letter=%AZ&invalid=%GG&eq=%3D&plus=a+b";
+    http::http2parse parser;
+    auto peer = std::make_shared<http::httppeer>();
+
+    parse_query(parser, peer, target);
+
+    REQUIRE_EQ(parser.error, 0u);
+    REQUIRE_EQ(peer->url, target);
+    REQUIRE(points_into(peer->querystring, peer->url));
+    REQUIRE_EQ(peer->urlpath, "/q");
+    REQUIRE_EQ(peer->get["a%"].to_string(), "");
+    REQUIRE_EQ(peer->get["b"].to_string(), "1");
+    REQUIRE_EQ(peer->get["c%"].to_string(), "x");
+    REQUIRE_EQ(peer->get["d%"].to_string(), "");
+    REQUIRE_EQ(peer->get["e%A"].to_string(), "");
+    REQUIRE_EQ(peer->get["f%"].to_string(), "=x");
+    REQUIRE_EQ(peer->get["g%A"].to_string(), "x");
+    REQUIRE_EQ(peer->get["letter"].to_string(), http::url_decode("%AZ", 3));
+    REQUIRE_EQ(peer->get["invalid"].to_string(), http::url_decode("%GG", 3));
+    REQUIRE_EQ(peer->get["eq"].to_string(), "=");
+    REQUIRE_EQ(peer->get["plus"].to_string(), "a b");
+}
+
+TEST_CASE(http2_path_error_priority_and_control_lookahead)
+{
+    const std::string key49(49, 'A');
+    {
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        parse_query(parser, peer, "/%2F?" + key49 + "=v");
+        REQUIRE_EQ(parser.error, 40095u);
+        REQUIRE_EQ(peer->get.size(), 0u);
+    }
+    {
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        parse_query(parser, peer, "/%2F?" + key49 + "=v&\t");
+        REQUIRE_EQ(parser.error, 40025u);
+        REQUIRE(!parser.error_is_conn);
+        REQUIRE_EQ(parser.error_stream_id, 3u);
+        REQUIRE_EQ(parser.h2_error_code, 1u);
+    }
+    for (unsigned int c = 0; c < 0x20; ++c)
+    {
+        std::string target = "/q?x=%A";
+        target.push_back(static_cast<char>(c));
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        parse_query(parser, peer, target);
+        REQUIRE_EQ(parser.error, 40025u);
+        REQUIRE(!parser.error_is_conn);
+        REQUIRE_EQ(parser.error_stream_id, 3u);
+    }
+    {
+        std::string target = "/q?x=%A";
+        target.push_back(static_cast<char>(0x7f));
+        http::http2parse parser;
+        auto peer = std::make_shared<http::httppeer>();
+        parse_query(parser, peer, target);
+        REQUIRE_EQ(parser.error, 40025u);
     }
 }
 

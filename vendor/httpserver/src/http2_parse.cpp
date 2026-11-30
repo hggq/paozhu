@@ -820,10 +820,67 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
 {
     DEBUG_LOG("path_process:%s:%s", header_name.c_str(), header_value.c_str());
 
-    for (unsigned char c : header_value)
+    const std::size_t query_pos = header_value.find('?');
+    steam_httppeer->url.assign(header_value);
+    steam_httppeer->querystring = {};
+
+    auto build_path = [&]()
     {
+        const std::size_t path_size = query_pos == std::string::npos
+                                          ? header_value.size()
+                                          : query_pos;
+        const std::string_view raw_path(header_value.data(), path_size);
+        if (!build_urlpath(raw_path, steam_httppeer->urlpath, steam_httppeer->pathinfos))
+        {
+            steam_httppeer->url.clear();
+            steam_httppeer->urlpath.clear();
+            steam_httppeer->querystring = {};
+            steam_httppeer->pathinfos.clear();
+            error = 40095;
+            return false;
+        }
+        if (!steam_httppeer->pathinfos.empty())
+        {
+            auto const &last = steam_httppeer->pathinfos.back();
+            steam_httppeer->isfile = last.find('.') != std::string_view::npos;
+#ifdef ENABLE_FASTCGI
+            if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
+                last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
+            {
+                steam_httppeer->compress = 10;
+            }
+#endif
+        }
+        return true;
+    };
+
+    if (query_pos == std::string::npos)
+    {
+        for (unsigned char c : header_value)
+        {
+            if (c < 0x20 || c == 0x7f)
+            {
+                steam_httppeer->url.clear();
+                steam_httppeer->urlpath.clear();
+                steam_httppeer->querystring = {};
+                steam_httppeer->pathinfos.clear();
+                set_stream_error(40025, steam_httppeer->stream_id, 0x1);
+                return;
+            }
+        }
+        build_path();
+        return;
+    }
+
+    for (std::size_t pos = 0; pos < query_pos; ++pos)
+    {
+        const unsigned char c = static_cast<unsigned char>(header_value[pos]);
         if (c < 0x20 || c == 0x7f)
         {
+            steam_httppeer->url.clear();
+            steam_httppeer->urlpath.clear();
+            steam_httppeer->querystring = {};
+            steam_httppeer->pathinfos.clear();
             set_stream_error(40025, steam_httppeer->stream_id, 0x1);
             return;
         }
@@ -831,126 +888,169 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
 
     std::string decoded_key;
     std::string decoded_value;
-    steam_httppeer->url.assign(header_value);
-    const std::size_t query_pos = header_value.find('?');
-    const std::size_t path_size = query_pos == std::string::npos
-                                      ? header_value.size()
-                                      : query_pos;
-    const std::string_view raw_path(header_value.data(), path_size);
-    if (!build_urlpath(raw_path, steam_httppeer->urlpath, steam_httppeer->pathinfos))
-    {
-        error = 40095;
-        return;
-    }
-    if (!steam_httppeer->pathinfos.empty())
-    {
-        auto const &last = steam_httppeer->pathinfos.back();
-        steam_httppeer->isfile = last.find('.') != std::string_view::npos;
-#ifdef ENABLE_FASTCGI
-        if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
-            last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
-        {
-            steam_httppeer->compress = 10;
-        }
-#endif
-    }
+    std::size_t token_begin = query_pos + 1;
+    std::size_t value_begin = std::string::npos;
+    bool saw_separator       = false;
+    bool path_valid          = build_path();
+    unsigned int query_error = 0;
 
-    if (query_pos != std::string::npos)
+    auto decode_hex = [](unsigned char c, unsigned char invalid) -> unsigned char
     {
-        const std::string_view path_value(header_value);
-        const std::string_view query = path_value.substr(query_pos + 1);
-        std::size_t token_begin = 0;
-        std::size_t value_begin = std::string_view::npos;
-        bool saw_separator      = false;
-        steam_httppeer->querystring = std::string_view(steam_httppeer->url).substr(query_pos + 1);
-        for (std::size_t pos = 0; pos < query.size(); ++pos)
-        {
-            if (query[pos] == '=' && value_begin == std::string_view::npos)
-            {
-                if (pos - token_begin > 73)
-                {
-                    error = 40174;
-                    return;
-                }
-                decoded_key = http::url_decode(query.data() + token_begin, pos - token_begin);
-                value_begin = pos + 1;
-                saw_separator = true;
-            }
-            else if (query[pos] == '&')
-            {
-                const std::size_t token_end = pos;
-                if (value_begin == std::string_view::npos && token_end - token_begin > 73)
-                {
-                    error = 40174;
-                    return;
-                }
-                if (value_begin == std::string_view::npos)
-                {
-                    decoded_key = http::url_decode(query.data() + token_begin, token_end - token_begin);
-                    decoded_value.clear();
-                }
-                else
-                {
-                    decoded_value = http::url_decode(query.data() + value_begin, token_end - value_begin);
-                }
-                if (decoded_key.size() > 48)
-                {
-                    error = 40173;
-                    return;
-                }
-                procssparamter(decoded_key, decoded_value, steam_httppeer);
-                while (pos < query.size() && query[pos] == '&')
-                {
-                    ++pos;
-                }
-                saw_separator = true;
-                token_begin   = pos;
-                value_begin   = std::string_view::npos;
-                --pos;
-            }
-        }
+        if (c >= 'A' && c <= 'Z') return static_cast<unsigned char>(c - 'A' + 10);
+        if (c >= 'a' && c <= 'z') return static_cast<unsigned char>(c - 'a' + 10);
+        if (c >= '0' && c <= '9') return static_cast<unsigned char>(c - '0');
+        return invalid;
+    };
 
-        if (value_begin == std::string_view::npos && query.size() - token_begin > 73)
+    for (std::size_t pos = query_pos + 1; pos < header_value.size(); ++pos)
+    {
+        const unsigned char c = static_cast<unsigned char>(header_value[pos]);
+        if (c < 0x20 || c == 0x7f)
         {
-            error = 40174;
+            steam_httppeer->url.clear();
+            steam_httppeer->urlpath.clear();
+            steam_httppeer->querystring = {};
+            steam_httppeer->pathinfos.clear();
+            set_stream_error(40025, steam_httppeer->stream_id, 0x1);
             return;
         }
-        if (value_begin != std::string_view::npos)
+
+        if (!path_valid || query_error != 0)
         {
-            decoded_value = http::url_decode(query.data() + value_begin, query.size() - value_begin);
+            continue;
+        }
+
+        if (c == '=' && value_begin == std::string::npos)
+        {
+            if (pos - token_begin > 73)
+            {
+                query_error = 40174;
+                continue;
+            }
+            value_begin  = pos + 1;
+            saw_separator = true;
+            continue;
+        }
+        if (c == '&')
+        {
+            if (value_begin == std::string::npos && pos - token_begin > 73)
+            {
+                query_error = 40174;
+                continue;
+            }
             if (decoded_key.size() > 48)
             {
-                error = 40175;
+                query_error = 40173;
+                continue;
+            }
+            procssparamter(decoded_key,
+                           value_begin == std::string::npos ? std::string_view{}
+                                                            : std::string_view(decoded_value),
+                           steam_httppeer);
+            saw_separator = true;
+            decoded_key.clear();
+            decoded_value.clear();
+            value_begin = std::string::npos;
+            while (pos + 1 < header_value.size() && header_value[pos + 1] == '&')
+            {
+                ++pos;
+            }
+            token_begin = pos + 1;
+            continue;
+        }
+
+        char decoded = static_cast<char>(c);
+        if (c == '%' && pos + 2 < header_value.size() && header_value[pos + 1] != '%')
+        {
+            const unsigned char first  = static_cast<unsigned char>(header_value[pos + 1]);
+            const unsigned char second = static_cast<unsigned char>(header_value[pos + 2]);
+            if (first < 0x20 || first == 0x7f || second < 0x20 || second == 0x7f)
+            {
+                steam_httppeer->url.clear();
+                steam_httppeer->urlpath.clear();
+                steam_httppeer->querystring = {};
+                steam_httppeer->pathinfos.clear();
+                set_stream_error(40025, steam_httppeer->stream_id, 0x1);
                 return;
             }
-            procssparamter(decoded_key, decoded_value, steam_httppeer);
+            const bool in_value = value_begin != std::string::npos;
+            const bool crosses_token = first == '&' || second == '&' ||
+                                      (!in_value && (first == '=' || second == '='));
+            if (!crosses_token)
+            {
+                decoded = static_cast<char>(decode_hex(first, 0x00) * 16 +
+                                            decode_hex(second, 0x20));
+                pos += 2;
+            }
+        }
+        else if (c == '+')
+        {
+            decoded = ' ';
+        }
+
+        if (value_begin == std::string::npos)
+        {
+            decoded_key.push_back(decoded);
+        }
+        else
+        {
+            decoded_value.push_back(decoded);
+        }
+    }
+
+    if (!path_valid)
+    {
+        return;
+    }
+
+    steam_httppeer->querystring = std::string_view(steam_httppeer->url).substr(query_pos + 1);
+    if (query_error == 0)
+    {
+        if (value_begin == std::string::npos && header_value.size() - token_begin > 73)
+        {
+            query_error = 40174;
+        }
+        else if (value_begin != std::string::npos)
+        {
+            if (decoded_key.size() > 48)
+            {
+                query_error = 40175;
+            }
+            else
+            {
+                procssparamter(decoded_key, decoded_value, steam_httppeer);
+            }
         }
         else if (saw_separator)
         {
-            decoded_key   = http::url_decode(query.data() + token_begin, query.size() - token_begin);
-            decoded_value.clear();
             if (decoded_key.size() > 48)
             {
-                error = 40176;
-                return;
+                query_error = 40176;
             }
-            procssparamter(decoded_key, decoded_value, steam_httppeer);
+            else
+            {
+                procssparamter(decoded_key, "", steam_httppeer);
+            }
         }
-        else if (token_begin < query.size())
+        else if (token_begin < header_value.size())
         {
-            decoded_key   = http::url_decode(query.data() + token_begin, query.size() - token_begin);
-            decoded_value.clear();
             if (decoded_key.size() > 48)
             {
-                error = 40177;
-                return;
+                query_error = 40177;
             }
-            procssparamter(decoded_key, decoded_value, steam_httppeer);
+            else
+            {
+                procssparamter(decoded_key, "", steam_httppeer);
+            }
         }
     }
-    else
+    if (query_error != 0)
     {
+        steam_httppeer->url.clear();
+        steam_httppeer->urlpath.clear();
         steam_httppeer->querystring = {};
+        steam_httppeer->pathinfos.clear();
+        error = query_error;
     }
 }
 void http2parse::procssparamter(std::string_view buffer_key, std::string_view buffer_value, std::shared_ptr<httppeer> steam_httppeer)
@@ -1498,42 +1598,32 @@ void http2parse::header_process(std::string header_name, std::string header_valu
     // so these guards apply universally — a tainted encoder would have to use the
     // literal-insert paths (table_num == 0) to smuggle them in.
     //
-    // ① 头名里有任何大写 → PROTOCOL_ERROR（h2spec 8.1.2 #1）。HTTP/2 头名必须全小写。
-    // Header names MUST be lowercase per RFC 7540 §8.1.2.
-    for (unsigned char c : header_name)
+    // ① 普通头名在共享 token 表基础上额外拒绝大写；伪头跳过 token 语法。
+    if (header_name[0] == ':')
     {
-        if (c >= 'A' && c <= 'Z')
+        for (unsigned char c : header_name)
         {
-            set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
-            return;
+            if ((c >= 'A' && c <= 'Z') || c < 0x20 || c == 0x7F)
+            {
+                set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
+                return;
+            }
         }
     }
-    // ①b Header name / value 里不能含 C0 控制字符或 DEL。
-    // 尤其 CR(0x0D) LF(0x0A) 会导致请求走私、header 注入；HTAB 也统一拒绝。
-    for (unsigned char c : header_name)
+    else
     {
-        if (c < 0x20 || c == 0x7F)
+        for (unsigned char c : header_name)
         {
-            set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
-            return;
+            if ((c >= 'A' && c <= 'Z') || !http::field_name_chars[c])
+            {
+                set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
+                return;
+            }
         }
     }
     for (unsigned char c : header_value)
     {
         if (c < 0x20 || c == 0x7F)
-        {
-            set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
-            return;
-        }
-    }
-    // ①c 普通头名必须是 RFC 7230 token，与 h1 共用 http_header.h 里同一张表。
-    // 两边口径必须一致：同一条畸形请求不能在 80 端口被拒却在 443 端口被接受，
-    // 否则攻击者只要挑放行的一侧即可，h1 那边的收紧就形同虚设。
-    // 伪头（:method 等）开头带 ':'，本就不符合 token 语法，跳过本判断，
-    // 由下面 ② 的伪头白名单把关。
-    if (header_name[0] != ':')
-    {
-        if (!http::is_valid_field_name(header_name))
         {
             set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
             return;
@@ -1558,22 +1648,23 @@ void http2parse::header_process(std::string header_name, std::string header_valu
     }
     // ② 响应伪头（:status）出现在请求里、未知伪头 → PROTOCOL_ERROR（h2spec 8.1.2.1 #1/#2）
     // Pseudo-headers are request-only (:method/:scheme/:path/:authority / response-only :status).
-    if (!header_name.empty() && header_name[0] == ':')
+    if (header_name[0] == ':')
     {
-        static constexpr const char *const k_req_pseudos[] = {
-            ":method",
-            ":scheme",
-            ":path",
-            ":authority",
-            ":protocol"};
         bool known = false;
-        for (const char *p : k_req_pseudos)
+        switch (header_name.size())
         {
-            if (header_name == p)
-            {
-                known = true;
-                break;
-            }
+        case 5:
+            known = header_name == ":path";
+            break;
+        case 7:
+            known = header_name == ":method" || header_name == ":scheme";
+            break;
+        case 9:
+            known = header_name == ":protocol";
+            break;
+        case 10:
+            known = header_name == ":authority";
+            break;
         }
         if (!known)
         {
@@ -1583,26 +1674,31 @@ void http2parse::header_process(std::string header_name, std::string header_valu
     }
     // ③ 连接层头（RFC 7540 §8.1.2.2）— HTTP/1.1 专用，HTTP/2 必须拆帧走不同机制
     // Connection-specific headers are HTTP/1.1 only; HTTP/2 has distinct frames.
-    static constexpr const char *const k_conn_hop_by_hop[] = {
-        "connection",
-        "keep-alive",
-        "proxy-connection",
-        "te",
-        "transfer-encoding",
-        "upgrade"};
-    for (const char *h : k_conn_hop_by_hop)
+    bool forbidden_hop_by_hop = false;
+    switch (header_name[0])
     {
-        if (header_name == h)
-        {
-            // TE 例外：值为 trailers 是 RFC 7540 §8.1.2.2 允许的，其它值是 PROTOCOL_ERROR
-            // TE is allowed only with value "trailers" (RFC 7540 §8.1.2.2).
-            if (header_name == "te" && header_value == "trailers")
-            {
-                break;
-            }
-            set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
-            return;
-        }
+    case 'c':
+        forbidden_hop_by_hop = header_name == "connection";
+        break;
+    case 'k':
+        forbidden_hop_by_hop = header_name == "keep-alive";
+        break;
+    case 'p':
+        forbidden_hop_by_hop = header_name == "proxy-connection";
+        break;
+    case 't':
+        // RFC 7540 §8.1.2.2 permits TE only when its value is "trailers".
+        forbidden_hop_by_hop = header_name == "transfer-encoding" ||
+                               (header_name == "te" && header_value != "trailers");
+        break;
+    case 'u':
+        forbidden_hop_by_hop = header_name == "upgrade";
+        break;
+    }
+    if (forbidden_hop_by_hop)
+    {
+        set_stream_error(40025, steam_httppeer->stream_id, 0x1);// PROTOCOL_ERROR
+        return;
     }
 
     // ---- trailers 字段：只校验，不落地 ----
@@ -1771,9 +1867,6 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                     return;
                 }
             }
-            else
-            {
-                }
             break;
         case 5:
             if (str_casecmp(header_name, ":path"))
@@ -1793,7 +1886,6 @@ void http2parse::header_process(std::string header_name, std::string header_valu
             }
             break;
         case 6:
-
             switch (header_name[0])
             {
             case 'c':
@@ -1802,21 +1894,12 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                 {
                     cookie_process(header_name, header_value, steam_httppeer);
                 }
-                else
-                {
-                        }
                 break;
             case 'a':
             case 'A':
                 if (str_casecmp(header_name, "Accept"))
                 {
                     getaccept(header_name, header_value, steam_httppeer);
-                }
-                else
-                {
-                    if (header_name[0] != ':')
-                    {
-                                }
                 }
                 break;
             case 'o':
@@ -1828,13 +1911,8 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                     // cors_origin_process() 在 h2 下不挂起，直接按路由回落的站点当场判定
                     steam_httppeer->cors_origin_process(header_value);
                 }
-                    break;
-            default:
-                if (header_name[0] != ':')
-                {
-                        }
+                break;
             }
-
             break;
         case 7:
             if (str_casecmp(header_name, ":method"))
@@ -1842,9 +1920,6 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                 steam_httppeer->method = h2_method_from_text(header_value);
                 steam_httppeer->iscors = (steam_httppeer->method == static_cast<unsigned char>(HEAD_METHOD::OPTIONS));
             }
-            else
-            {
-                }
             break;
         case 10:
             // 字面量形式的 :authority 与静态表 1 走同一套校验：重复 authority 在写入
@@ -1856,30 +1931,18 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                     return;
                 }
             }
-            else if (str_casecmp(header_name, "User-Agent"))
-            {
-            }
-            else
-            {
-                }
             break;
         case 12:
             if (str_casecmp(header_name, "Content-Type"))
             {
                 getcontenttype(header_name, header_value, steam_httppeer);
             }
-            else
-            {
-                }
             break;
         case 13:
             if (str_casecmp(header_name, "if-none-match"))
             {
                 getifnonematch(header_name, header_value, steam_httppeer);
             }
-            else
-            {
-                }
             break;
 
         case 14:
@@ -1903,9 +1966,6 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                 steam_httppeer->content_length       = temp_cl;
                 steam_httppeer->ishas_content_length = true;
             }
-            else
-            {
-                }
             break;
         case 15:
             if (header_name[7] == 'e' || header_name[7] == 'E')
@@ -1915,9 +1975,6 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                     getacceptencoding(header_name, header_value, steam_httppeer);
                     break;
                 }
-                else
-                {
-                        }
             }
             else if (header_name[7] == 'L' || header_name[7] == 'l')
             {
@@ -1926,13 +1983,7 @@ void http2parse::header_process(std::string header_name, std::string header_valu
                     getacceptlanguage(header_name, header_value, steam_httppeer);
                     break;
                 }
-                else
-                {
-                        }
             }
-            else
-            {
-                }
 
             if (str_casecmp(header_name, "Accept-Encoding"))
             {

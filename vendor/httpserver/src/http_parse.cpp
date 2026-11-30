@@ -363,14 +363,6 @@ static bool boundary_normalize(std::string &out, std::string_view raw)
 
 void httpparse::methodprocess(std::string_view contentline)
 {
-    for (unsigned char c : contentline)
-    {
-        if (c < 0x20 || c == 0x7f)
-        {
-            error = 40059;
-            return;
-        }
-    }
     peer->begin_request_headers();
     const std::size_t method_end = contentline.find(' ');
     const std::size_t method_size = method_end == std::string_view::npos
@@ -497,6 +489,14 @@ void httpparse::methodprocess(std::string_view contentline)
     }
     if (method_unknown)
     {
+        for (unsigned char c : contentline)
+        {
+            if (c < 0x20 || c == 0x7f)
+            {
+                error = 40059;
+                return;
+            }
+        }
         // 方法名认不出来：不落 peer->method，也不解析这一行的后续部分，
         // 由 server 回 501 并关闭连接（这一类方法的正文没人消费）。
         return;
@@ -506,15 +506,15 @@ void httpparse::methodprocess(std::string_view contentline)
     // 处理预检（预检响应头由该函数按站点白名单输出，解析期不预置 ACAO）
     peer->iscors = (method == HEAD_METHOD::OPTIONS);
     // 解析结果写入 state.keepalive，响应头(peer->keepalive)与 server 循环里"是否关闭连接"的依据从此取同一值。
+    const std::size_t version_space = contentline.rfind(' ');
     {
         // 版本 token 必须是请求行末尾、紧跟最后一个空格的 8 字节，且只接受
         // HTTP/1.1 / HTTP/1.0。整行 find("HTTP/1.") 会被 URL 内 "HTTP/1.1" 伪造，
         // 也会把 HTTP/1.9 静默当 1.0。
         std::string_view ver;
-        size_t vsp = contentline.find_last_of(' ');
-        if (vsp != std::string_view::npos && vsp + 1 < contentline.size())
+        if (version_space != std::string_view::npos && version_space + 1 < contentline.size())
         {
-            ver = contentline.substr(vsp + 1);
+            ver = contentline.substr(version_space + 1);
         }
         if (ver == "HTTP/1.1")
         {
@@ -543,123 +543,228 @@ void httpparse::methodprocess(std::string_view contentline)
     }
     peer->pathinfos.clear();
 
-    std::size_t target_begin = ioffset;
-    const std::size_t target_space = contentline.rfind(' ');
-    std::size_t target_end = target_space == std::string_view::npos
-                                 ? contentline.size()
-                                 : target_space;
+    const std::size_t target_begin = ioffset;
+    const std::size_t target_end = version_space;
     if (target_end <= target_begin)
     {
         error = 40059;
         return;
     }
 
-    std::string_view target = contentline.substr(target_begin, target_end - target_begin);
+    const std::size_t target_size = target_end - target_begin;
+    const std::string_view target(contentline.data() + target_begin, target_size);
     const std::size_t query_pos = target.find('?');
-    std::string_view raw_path = target.substr(0, query_pos);
     peer->url.assign(target);
-    if (query_pos != std::string_view::npos)
-    {
-        peer->querystring = std::string_view(peer->url).substr(query_pos + 1);
-    }
-    else
-    {
-        peer->querystring = {};
-    }
+    peer->querystring = {};
 
-    if (!build_urlpath(raw_path, peer->urlpath, peer->pathinfos))
+    auto build_path = [&]()
     {
-        error = 40095;
-        return;
-    }
-    if (!peer->pathinfos.empty())
-    {
-        auto const &last = peer->pathinfos.back();
-        peer->isfile = last.find('.') != std::string_view::npos;
+        const std::string_view raw_path(target.data(),
+                                        query_pos == std::string_view::npos ? target.size() : query_pos);
+        if (!build_urlpath(raw_path, peer->urlpath, peer->pathinfos))
+        {
+            peer->url.clear();
+            peer->urlpath.clear();
+            peer->querystring = {};
+            peer->pathinfos.clear();
+            error = 40095;
+            return false;
+        }
+        if (!peer->pathinfos.empty())
+        {
+            auto const &last = peer->pathinfos.back();
+            peer->isfile = last.find('.') != std::string_view::npos;
 #ifdef ENABLE_FASTCGI
-        if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
-            last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
-        {
-            peer->compress = 10;
-        }
+            if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
+                last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
+            {
+                peer->compress = 10;
+            }
 #endif
-    }
-
-    if (query_pos != std::string_view::npos)
-    {
-        const std::string_view query = target.substr(query_pos + 1);
-        std::string url_keyname;
-        std::string decoded_value;
-        std::size_t token_begin = 0;
-        std::size_t value_begin = std::string_view::npos;
-        bool saw_separator      = false;
-        for (std::size_t pos = 0; pos < query.size(); ++pos)
-        {
-            if (query[pos] == '=' && value_begin == std::string_view::npos)
-            {
-                url_keyname = http::url_decode(query.data() + token_begin, pos - token_begin);
-                value_begin = pos + 1;
-            }
-            else if (query[pos] == '&')
-            {
-                const std::size_t token_end = pos;
-                while (pos < query.size() && query[pos] == '&')
-                {
-                    ++pos;
-                }
-                if (value_begin == std::string_view::npos)
-                {
-                    url_keyname = http::url_decode(query.data() + token_begin, token_end - token_begin);
-                }
-                else
-                {
-                    decoded_value = http::url_decode(query.data() + value_begin, token_end - value_begin);
-                }
-
-                if (url_keyname.size() > 72)
-                {
-                    error = 40067;
-                    return;
-                }
-                procssparamter(url_keyname,
-                               value_begin == std::string_view::npos ? std::string_view{}
-                                                                     : std::string_view(decoded_value));
-                saw_separator = true;
-                token_begin   = pos;
-                value_begin   = std::string_view::npos;
-                --pos;
-            }
         }
-        if (value_begin != std::string_view::npos)
+        return true;
+    };
+
+    if (query_pos == std::string_view::npos)
+    {
+        for (unsigned char c : target)
         {
-            decoded_value = http::url_decode(query.data() + value_begin, query.size() - value_begin);
-            if (url_keyname.size() > 72)
+            if (c < 0x20 || c == 0x7f)
             {
-                error = 40068;
+                peer->url.clear();
+                peer->urlpath.clear();
+                peer->querystring = {};
+                peer->pathinfos.clear();
+                error = 40059;
                 return;
             }
-            procssparamter(url_keyname, decoded_value);
+        }
+        build_path();
+        return;
+    }
+
+    for (std::size_t pos = target_begin; pos < target_begin + query_pos; ++pos)
+    {
+        const unsigned char c = static_cast<unsigned char>(contentline[pos]);
+        if (c < 0x20 || c == 0x7f)
+        {
+            peer->url.clear();
+            peer->urlpath.clear();
+            peer->querystring = {};
+            peer->pathinfos.clear();
+            error = 40059;
+            return;
+        }
+    }
+
+    std::string url_keyname;
+    std::string decoded_value;
+    std::size_t token_begin = target_begin + query_pos + 1;
+    std::size_t value_begin = std::string_view::npos;
+    bool saw_separator       = false;
+    unsigned int query_error = 0;
+    auto decode_hex    = [](unsigned char c, unsigned char invalid) -> unsigned char
+    {
+        if (c >= 'A' && c <= 'Z') return static_cast<unsigned char>(c - 'A' + 10);
+        if (c >= 'a' && c <= 'z') return static_cast<unsigned char>(c - 'a' + 10);
+        if (c >= '0' && c <= '9') return static_cast<unsigned char>(c - '0');
+        return invalid;
+    };
+
+    for (std::size_t pos = target_begin + query_pos + 1; pos < target_end; ++pos)
+    {
+        const unsigned char c = static_cast<unsigned char>(contentline[pos]);
+        if (c < 0x20 || c == 0x7f)
+        {
+            peer->url.clear();
+            peer->urlpath.clear();
+            peer->querystring = {};
+            peer->pathinfos.clear();
+            error = 40059;
+            return;
+        }
+
+        if (query_error != 0)
+        {
+            continue;
+        }
+
+        if (c == '=' && value_begin == std::string_view::npos)
+        {
+            value_begin = pos + 1;
+            continue;
+        }
+        if (c == '&')
+        {
+            if (url_keyname.size() > 72)
+            {
+                query_error = 40067;
+                continue;
+            }
+            procssparamter(url_keyname,
+                           value_begin == std::string_view::npos ? std::string_view{}
+                                                                 : std::string_view(decoded_value));
+            saw_separator = true;
+            url_keyname.clear();
+            decoded_value.clear();
+            value_begin = std::string_view::npos;
+            while (pos + 1 < target_end && contentline[pos + 1] == '&')
+            {
+                ++pos;
+            }
+            token_begin = pos + 1;
+            continue;
+        }
+
+        char decoded = static_cast<char>(c);
+        if (c == '%' && pos + 2 < target_end &&
+            static_cast<unsigned char>(contentline[pos + 1]) != '%')
+        {
+            const unsigned char first  = static_cast<unsigned char>(contentline[pos + 1]);
+            const unsigned char second = static_cast<unsigned char>(contentline[pos + 2]);
+            if (first < 0x20 || first == 0x7f || second < 0x20 || second == 0x7f)
+            {
+                peer->url.clear();
+                peer->urlpath.clear();
+                peer->querystring = {};
+                peer->pathinfos.clear();
+                error = 40059;
+                return;
+            }
+            const bool in_value = value_begin != std::string_view::npos;
+            const bool crosses_token = first == '&' || second == '&' ||
+                                       (!in_value && (first == '=' || second == '='));
+            if (!crosses_token)
+            {
+                decoded = static_cast<char>(decode_hex(first, 0x00) * 16 +
+                                            decode_hex(second, 0x20));
+                pos += 2;
+            }
+        }
+        else if (c == '+')
+        {
+            decoded = ' ';
+        }
+
+        if (value_begin == std::string_view::npos)
+        {
+            url_keyname.push_back(decoded);
+        }
+        else
+        {
+            decoded_value.push_back(decoded);
+        }
+    }
+
+    peer->querystring = std::string_view(peer->url).substr(query_pos + 1);
+    if (query_error == 0)
+    {
+        if (value_begin != std::string_view::npos)
+        {
+            if (url_keyname.size() > 72)
+            {
+                query_error = 40068;
+            }
+            else
+            {
+                procssparamter(url_keyname, decoded_value);
+            }
         }
         else if (saw_separator)
         {
-            url_keyname = http::url_decode(query.data() + token_begin, query.size() - token_begin);
             if (url_keyname.size() > 72)
             {
-                error = 40069;
-                return;
+                query_error = 40069;
             }
-            procssparamter(url_keyname, "");
+            else
+            {
+                procssparamter(url_keyname, "");
+            }
         }
-        else if (token_begin < query.size())
+        else if (token_begin < target_end)
         {
-            url_keyname = http::url_decode(query.data() + token_begin, query.size() - token_begin);
             if (url_keyname.size() > 72)
             {
-                error = 40070;
-                return;
+                query_error = 40070;
             }
-            procssparamter(url_keyname, "");
+            else
+            {
+                procssparamter(url_keyname, "");
+            }
         }
+    }
+
+    if (!build_path())
+    {
+        return;
+    }
+    if (query_error != 0)
+    {
+        peer->url.clear();
+        peer->urlpath.clear();
+        peer->querystring = {};
+        peer->pathinfos.clear();
+        error = query_error;
     }
 }
 
@@ -857,38 +962,51 @@ void httpparse::process_header_line(std::string_view line_str)
     }
     std::string_view header_key;
     std::string_view header_value;
-    for (unsigned int j = 0; j < line_str.size(); j++)
+    std::size_t colon_pos       = std::string_view::npos;
+    std::size_t value_begin     = std::string_view::npos;
+    bool field_name_valid       = true;
+    bool value_has_control      = false;
+    for (std::size_t j = 0; j < line_str.size(); ++j)
     {
-        if (line_str[j] == ':')
+        const unsigned char c = static_cast<unsigned char>(line_str[j]);
+        if (colon_pos == std::string_view::npos)
         {
-            header_key = line_str.substr(0, j);
-            j          = j + 1;
-            while (j < line_str.size() && line_str[j] == ' ')
-                ++j;
-            header_value = line_str.substr(j);
-            break;
+            if (c == ':')
+            {
+                colon_pos = j;
+                while (j + 1 < line_str.size() && line_str[j + 1] == ' ')
+                {
+                    ++j;
+                }
+                value_begin = j + 1;
+            }
+            else if (!http::field_name_chars[c])
+            {
+                field_name_valid = false;
+            }
+        }
+        else if (c < 0x20 || c == 0x7f)
+        {
+            value_has_control = true;
         }
     }
-    if (header_key.size() == 0)
+    if (colon_pos == std::string_view::npos || colon_pos == 0)
     {
         error = 40003;
         return;
     }
-
-    if (header_key.size() > http::field_name_max_length)
+    if (colon_pos > http::field_name_max_length)
     {
         error = 40004;
         return;
     }
-
-    // field-name 必须是 RFC 7230 token。带空格/制表符的头名会让下面按长度分派的
-    // switch 全部落空——CL、TE 这类决定请求边界的头被无声忽略，本端算出的边界
-    // 就和前置代理不一致。表在 http_header.h，h2 用的是同一份。
-    if (!http::is_valid_field_name(header_key))
+    if (!field_name_valid || value_has_control)
     {
         error = 40003;
         return;
     }
+    header_key   = line_str.substr(0, colon_pos);
+    header_value = line_str.substr(value_begin);
 
     auto trim_ows = [](std::string_view value)
     {
@@ -898,15 +1016,6 @@ void httpparse::process_header_line(std::string_view line_str)
             value.remove_suffix(1);
         return value;
     };
-
-    for (unsigned char c : header_value)
-    {
-        if (c < 0x20 || c == 0x7f)
-        {
-            error = 40003;
-            return;
-        }
-    }
 
     peer->add_request_header(header_key, header_value);
 
