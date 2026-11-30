@@ -1,14 +1,17 @@
 #include "test_framework.hpp"
 
 #include "func.h"
+#include "http_parse.h"
 #include "httppeer.h"
 #include "rpc_parse.h"
 #include "serverconfig.h"
+#include "urlcode.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -297,6 +300,210 @@ TEST_CASE(rpc_query_view_tracks_owned_url_across_request_line_chunks)
     REQUIRE(!parser.iserror);
     REQUIRE_EQ(peer->url, "/next");
     REQUIRE(peer->querystring.empty());
+}
+
+TEST_CASE(http1_request_line_merges_url_copy_and_query_decode)
+{
+    auto peer = std::make_shared<http::httppeer>();
+    http::httpparse parser;
+    parser.setpeer(peer);
+
+    parser.methodprocess("GET /a/%75ser/../info?a===&b==c=d&x=%3D&plus=a+b&raw=%2 HTTP/1.1");
+
+    REQUIRE_EQ(parser.error, 0U);
+    REQUIRE_EQ(peer->url, "/a/%75ser/../info?a===&b==c=d&x=%3D&plus=a+b&raw=%2");
+    REQUIRE_EQ(peer->urlpath, "/a/info");
+    REQUIRE_EQ(peer->querystring, "a===&b==c=d&x=%3D&plus=a+b&raw=%2");
+    REQUIRE(points_into(peer->querystring, peer->url));
+    require_path_views(peer->urlpath, peer->pathinfos);
+    REQUIRE_EQ(peer->get["a"].to_string(), "==");
+    REQUIRE_EQ(peer->get["b"].to_string(), "=c=d");
+    REQUIRE_EQ(peer->get["x"].to_string(), "=");
+    REQUIRE_EQ(peer->get["plus"].to_string(), "a b");
+    REQUIRE_EQ(peer->get["raw"].to_string(), "%2");
+}
+
+TEST_CASE(http1_request_line_query_separators_and_legacy_percent_decode)
+{
+    auto peer = std::make_shared<http::httppeer>();
+    http::httpparse parser;
+    parser.setpeer(peer);
+
+    parser.methodprocess("GET /q?&&a=1&&b&c=&=ignored&letter=%AZ&invalid=%GG HTTP/1.1");
+
+    REQUIRE_EQ(parser.error, 0U);
+    REQUIRE_EQ(peer->get["a"].to_string(), "1");
+    REQUIRE_EQ(peer->get["b"].to_string(), "");
+    REQUIRE_EQ(peer->get["c"].to_string(), "");
+    const std::string letter = peer->get["letter"].to_string();
+    const std::string invalid = peer->get["invalid"].to_string();
+    REQUIRE_EQ(letter, http::url_decode("%AZ", 3));
+    REQUIRE_EQ(invalid, http::url_decode("%GG", 3));
+}
+
+TEST_CASE(http1_request_line_percent_decode_does_not_cross_token_boundaries)
+{
+    auto peer = std::make_shared<http::httppeer>();
+    http::httpparse parser;
+    parser.setpeer(peer);
+
+    parser.methodprocess("GET /q?a%&b=1&c%=x&d=%&e=%A&f%==x&g%A=x HTTP/1.1");
+
+    REQUIRE_EQ(parser.error, 0U);
+    REQUIRE_EQ(peer->url, "/q?a%&b=1&c%=x&d=%&e=%A&f%==x&g%A=x");
+    REQUIRE_EQ(peer->get["a%"].to_string(), "");
+    REQUIRE_EQ(peer->get["b"].to_string(), "1");
+    REQUIRE_EQ(peer->get["c%"].to_string(), "x");
+    REQUIRE_EQ(peer->get["d"].to_string(), "%");
+    REQUIRE_EQ(peer->get["e"].to_string(), "%A");
+    REQUIRE_EQ(peer->get["f%"].to_string(), "=x");
+    REQUIRE_EQ(peer->get["g%A"].to_string(), "x");
+}
+
+TEST_CASE(http1_request_line_checks_controls_only_where_needed)
+{
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.methodprocess("PATCH /a HTTP/1.1");
+        REQUIRE(parser.method_unknown);
+        REQUIRE_EQ(parser.error, 0U);
+    }
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.methodprocess("PATCH /a\t HTTP/1.1");
+        REQUIRE(parser.method_unknown);
+        REQUIRE_EQ(parser.error, 40059U);
+    }
+    for (unsigned char c : {0x00, 0x09, 0x0a, 0x1f, 0x7f})
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        peer->url      = "/stale";
+        peer->urlpath  = "/stale";
+        peer->querystring = "stale=1";
+        peer->pathinfos.push_back("stale");
+        std::string line = "GET /a";
+        line.push_back(static_cast<char>(c));
+        line += " HTTP/1.1";
+        parser.methodprocess(line);
+        REQUIRE_EQ(parser.error, 40059U);
+        REQUIRE(peer->url.empty());
+        REQUIRE(peer->urlpath.empty());
+        REQUIRE(peer->querystring.empty());
+        REQUIRE(peer->querystring.data() == nullptr);
+        REQUIRE(peer->pathinfos.empty());
+    }
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.methodprocess("GET /caf\xc3\xa9?q=\xe4\xb8\xad HTTP/1.1");
+        REQUIRE_EQ(parser.error, 0U);
+        REQUIRE_EQ(peer->url, "/caf\xc3\xa9?q=\xe4\xb8\xad");
+        REQUIRE_EQ(peer->urlpath, "/caf\xc3\xa9");
+        REQUIRE_EQ(peer->get["q"].to_string(), "\xe4\xb8\xad");
+    }
+}
+
+TEST_CASE(http1_request_line_errors_clear_url_views)
+{
+    const std::string key(73, 'k');
+    const std::vector<std::pair<std::string, unsigned int>> cases = {
+        {"GET /caf\t HTTP/1.1", 40059U},
+        {"GET /caf\t?q=1 HTTP/1.1", 40059U},
+        {"GET /caf?q=\x01 HTTP/1.1", 40059U},
+        {"GET /caf?q=%\x7f HTTP/1.1", 40059U},
+        {"GET /%2F HTTP/1.1", 40095U},
+        {"GET /q?" + key + " HTTP/1.1", 40070U}};
+    for (const auto &[line, expected_error] : cases)
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        peer->url         = "/stale";
+        peer->urlpath     = "/stale";
+        peer->querystring = "stale=1";
+        peer->pathinfos.push_back("stale");
+        parser.methodprocess(line);
+        REQUIRE_EQ(parser.error, expected_error);
+        REQUIRE(peer->url.empty());
+        REQUIRE(peer->urlpath.empty());
+        REQUIRE(peer->querystring.empty());
+        REQUIRE(peer->querystring.data() == nullptr);
+        REQUIRE(peer->pathinfos.empty());
+    }
+}
+
+TEST_CASE(http1_request_line_preserves_long_key_error_codes)
+{
+    const std::string key(73, 'k');
+    const std::vector<std::pair<std::string, unsigned int>> cases = {
+        {"GET /q?" + key + "&next=1 HTTP/1.1", 40067},
+        {"GET /q?" + key + "=v HTTP/1.1", 40068},
+        {"GET /q?a=1&" + key + " HTTP/1.1", 40069},
+        {"GET /q?" + key + " HTTP/1.1", 40070}};
+    for (const auto &[line, expected_error] : cases)
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.methodprocess(line);
+        REQUIRE_EQ(parser.error, expected_error);
+    }
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.methodprocess("GET /%2F?" + key + "=v HTTP/1.1");
+        REQUIRE_EQ(parser.error, 40095U);
+    }
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.methodprocess("GET /q?" + key + "&\t HTTP/1.1");
+        REQUIRE_EQ(parser.error, 40059U);
+    }
+}
+
+TEST_CASE(http1_header_line_single_pass_validation)
+{
+    struct HeaderCase
+    {
+        std::string line;
+        unsigned int error;
+    };
+
+    const std::string name72(72, 'A');
+    const std::string name73(73, 'A');
+    const std::vector<HeaderCase> cases = {
+        {"X-Test: value", 0},
+        {"X-Test: a:b", 0},
+        {name72 + ": value", 0},
+        {"Bad Name: value", 40003},
+        {"X-Test: a\tb", 40003},
+        {"X-Test:\tvalue", 40003},
+        {": value", 40003},
+        {"NoColon", 40003},
+        {name73 + ": value", 40004},
+        {name73 + ": a\tb", 40004},
+        {"Bad Name" + std::string(65, 'A') + ": value", 40004},
+    };
+
+    for (const auto &item : cases)
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.isfinish_url = true;
+        parser.process_header_line(item.line);
+        REQUIRE_EQ(parser.error, item.error);
+    }
 }
 
 TEST_CASE(http1_response_date_is_generated_once_per_header)

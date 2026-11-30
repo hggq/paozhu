@@ -225,128 +225,6 @@ asio::awaitable<bool> async_write_all(pg_conn_base &conn, const std::string &buf
     }
 }
 
-class pg_frame_scanner
-{
-  public:
-    bool done() const noexcept { return done_; }
-
-    template <typename Handler>
-    bool feed(const std::uint8_t *data, std::size_t size, std::string &error, Handler &&handler)
-    {
-        while (size != 0 || (header_used_ == 5 && payload_remaining_ == 0))
-        {
-            if (done_)
-            {
-                error = "bytes after ReadyForQuery";
-                return false;
-            }
-            if (header_used_ < 5)
-            {
-                const std::size_t count = std::min(size, 5 - header_used_);
-                std::memcpy(header_.data() + header_used_, data, count);
-                header_used_ += count;
-                data += count;
-                size -= count;
-                if (header_used_ < 5)
-                    continue;
-
-                type_ = static_cast<char>(header_[0]);
-                const std::uint32_t length = (static_cast<std::uint32_t>(header_[1]) << 24) |
-                                             (static_cast<std::uint32_t>(header_[2]) << 16) |
-                                             (static_cast<std::uint32_t>(header_[3]) << 8) |
-                                             header_[4];
-                if (length < 4)
-                {
-                    error = "invalid PostgreSQL frame length";
-                    return false;
-                }
-                payload_remaining_ = static_cast<std::size_t>(length) - 4;
-                if (payload_remaining_ > max_wire_result_bytes)
-                {
-                    error = "PostgreSQL frame exceeds 16MB limit";
-                    return false;
-                }
-                if (type_ == 'Z' && payload_remaining_ != 1)
-                {
-                    error = "invalid ReadyForQuery payload";
-                    return false;
-                }
-                if (type_ == 'T' || type_ == 'E' || type_ == 'C' || type_ == 'Z')
-                {
-                    control_payload_.resize(payload_remaining_);
-                    control_used_ = 0;
-                }
-            }
-
-            if (payload_remaining_ != 0)
-            {
-                const std::size_t count = std::min(size, payload_remaining_);
-                if (type_ == 'T' || type_ == 'E' || type_ == 'C' || type_ == 'Z')
-                    std::memcpy(control_payload_.data() + control_used_, data, count);
-                data += count;
-                size -= count;
-                payload_remaining_ -= count;
-                control_used_ += count;
-                if (payload_remaining_ != 0)
-                    continue;
-            }
-
-            if (type_ == 'T' || type_ == 'E' || type_ == 'C' || type_ == 'Z')
-            {
-                const std::string_view payload(reinterpret_cast<const char *>(control_payload_.data()),
-                                               control_payload_.size());
-                if (type_ == 'Z' && (payload.empty() ||
-                    (payload[0] != 'I' && payload[0] != 'T' && payload[0] != 'E')))
-                {
-                    error = "invalid ReadyForQuery status";
-                    return false;
-                }
-                if (!handler(type_, payload, error))
-                    return false;
-                if (type_ == 'Z')
-                {
-                    done_ = true;
-                    if (size != 0)
-                    {
-                        error = "bytes after ReadyForQuery";
-                        return false;
-                    }
-                }
-            }
-            else if (type_ == 'G' || type_ == 'H' || type_ == 'd' || type_ == 'c')
-            {
-                error = "COPY is not supported by pg_wire_result";
-                return false;
-            }
-            header_used_ = 0;
-            control_used_ = 0;
-        }
-        return true;
-    }
-
-  private:
-    std::array<std::uint8_t, 5> header_{};
-    std::vector<std::uint8_t> control_payload_;
-    std::size_t header_used_ = 0;
-    std::size_t control_used_ = 0;
-    std::size_t payload_remaining_ = 0;
-    char type_ = 0;
-    bool done_ = false;
-};
-
-bool sqlstate_needs_reparse(const std::string &sqlstate)
-{
-    return sqlstate == "42P01" || sqlstate == "42703" || sqlstate == "42804" ||
-           sqlstate == "42601" || sqlstate == "42P07" || sqlstate == "0A000" ||
-           sqlstate == "26000";
-}
-
-bool sqlstate_is_transient(const std::string &sqlstate)
-{
-    return sqlstate == "08P01" ||
-           (sqlstate.size() >= 2 && sqlstate[0] == '0' && sqlstate[1] == '8');
-}
-
 void update_entry_meta(const std::shared_ptr<pg_prepared_entry> &entry,
                        const pg_wire_result &result)
 {
@@ -464,13 +342,16 @@ asio::awaitable<unsigned int> pg_async_fetch_prepared_wire(
         {
             out.nodes.ensure_tail();
             wire::wire_node *tail = out.nodes.tail();
-            const std::size_t remaining = max_wire_result_bytes - out.nodes.total_bytes();
-            if (remaining == 0)
+            const std::size_t available = wire::node_bytes - tail->used;
+            if (!scanner.ready_seen() && out.nodes.total_bytes() == max_wire_result_bytes)
             {
                 fail_connection(conn, out, cache, "pg_wire_result exceeds 16MB limit", 8);
                 co_return 0;
             }
-            const std::size_t capacity = std::min(remaining, wire::node_bytes - tail->used);
+            const std::size_t capacity =
+                scanner.ready_seen() ? available
+                                      : std::min(max_wire_result_bytes - out.nodes.total_bytes(),
+                                                 available);
             asio::error_code ec;
             std::size_t count = 0;
             try
@@ -510,8 +391,7 @@ asio::awaitable<unsigned int> pg_async_fetch_prepared_wire(
                 fail_connection(conn, out, cache, ec ? ec.message() : "async read failed", 21);
                 co_return 0;
             }
-            out.nodes.commit(count);
-            if (!scanner.feed(tail->bytes.data() + tail->used - count, count, scanner_error,
+            if (!scanner.feed(tail->bytes.data() + tail->used, count, scanner_error,
                               [&](char type, std::string_view payload, std::string &frame_error)
                               {
                                   if (pg_wire_result_accept_control(out, type, payload))
@@ -523,6 +403,7 @@ asio::awaitable<unsigned int> pg_async_fetch_prepared_wire(
                 read_ok = false;
                 break;
             }
+            out.nodes.commit(scanner.result_bytes() - out.nodes.total_bytes());
         }
 
         if (!read_ok)
@@ -535,17 +416,20 @@ asio::awaitable<unsigned int> pg_async_fetch_prepared_wire(
         if (!out.error_message.empty())
         {
             conn.error_msg = out.error_message;
+            if (pg_wire_result::sqlstate_is_connection_failure(out.sqlstate))
+            {
+                fail_connection(conn, out, cache, out.error_message, 21);
+                co_return 0;
+            }
             conn.error_code = 22;
-            const bool reparse = sqlstate_needs_reparse(out.sqlstate) ||
-                                 sqlstate_is_transient(out.sqlstate) || out.sqlstate.empty();
-            if (warm && reparse)
+            if (out.sqlstate == "26000")
+                cache.erase(sql);
+            if (warm && pg_wire_result::sqlstate_needs_reparse(out.sqlstate))
             {
                 pending_close = entry->meta;
                 cache.erase(sql);
                 continue;
             }
-            if (!warm && !entry->meta.has_metadata)
-                entry->meta.needs_reparse = true;
             out.clear();
             co_return 0;
         }

@@ -3,10 +3,20 @@
 // 由 tests/CMakeLists.txt 自动发现并构建（启用 -DENABLE_TESTS=ON）。
 #include "pzzip.h"
 
-#include <cassert>
 #include <iostream>
 #include <fstream>
 #include <string>
+
+// Release 构建定义了 NDEBUG，CHECK(expr) 连 expr 都不会求值。
+// 本测试里 create_zipfile()/add_file*() 等带副作用的调用必须真正执行，
+// 因此统一改用会在所有构建配置下求值的 CHECK。
+#define CHECK(expr)                                                                    \
+    do {                                                                               \
+        if (!(expr)) {                                                                 \
+            std::cerr << "[FAIL] " << #expr << " (line " << __LINE__ << ")\n";         \
+            return 1;                                                                  \
+        }                                                                              \
+    } while (false)
 
 using pz::zip;
 
@@ -14,45 +24,45 @@ int main() {
     // 1) 普通往返 + 空文件(R1)
     {
         zip z;
-        assert(z.create_zipfile("/tmp/t1.zip"));
-        assert(z.add_file_from_string("hello.txt", "Hello World!"));
-        assert(z.add_file_from_memory("empty.txt", "", 0));
+        CHECK(z.create_zipfile("/tmp/t1.zip"));
+        CHECK(z.add_file_from_string("hello.txt", "Hello World!"));
+        CHECK(z.add_file_from_memory("empty.txt", "", 0));
         z.close();
     }
     {
         zip z;
-        assert(z.open_zipfile("/tmp/t1.zip"));
+        CHECK(z.open_zipfile("/tmp/t1.zip"));
         std::string s;
-        assert(z.read_file_to_string("hello.txt", s));
-        assert(s == "Hello World!");
+        CHECK(z.read_file_to_string("hello.txt", s));
+        CHECK(s == "Hello World!");
         std::string e;
-        assert(z.read_file_to_string("empty.txt", e));
-        assert(e == "");
+        CHECK(z.read_file_to_string("empty.txt", e));
+        CHECK(e == "");
         std::cout << "[OK] 普通往返 + 空文件(STORED)\n";
     }
 
     // 2) 空 ZIP 必须写出合法 EOCD(R2)
     {
         zip z;
-        assert(z.create_zipfile("/tmp/t2.zip"));
+        CHECK(z.create_zipfile("/tmp/t2.zip"));
         z.close();
         std::ifstream f("/tmp/t2.zip", std::ios::binary);
         f.seekg(0, std::ios::end);
         auto sz = f.tellg();
-        assert(sz == 22);
+        CHECK(sz == 22);
         zip z2;
-        assert(z2.open_zipfile("/tmp/t2.zip"));
-        assert(z2.files_list().empty());
+        CHECK(z2.open_zipfile("/tmp/t2.zip"));
+        CHECK(z2.files_list().empty());
         std::cout << "[OK] 空 ZIP 写出合法 EOCD(" << sz << " 字节)\n";
     }
 
     // 3) 内存缓冲往返
     {
         zip z;
-        assert(z.create_zipbuffer());
-        assert(z.add_file_from_string("x.txt", "memory buffer test"));
+        CHECK(z.create_zipbuffer());
+        CHECK(z.add_file_from_string("x.txt", "memory buffer test"));
         std::string buf = z.write_to_buffer();
-        assert(!buf.empty());
+        CHECK(!buf.empty());
         std::ofstream f("/tmp/t3.zip", std::ios::binary);
         f.write(buf.data(), (std::streamsize)buf.size());
         f.close();
@@ -75,7 +85,7 @@ int main() {
         std::string data((std::istreambuf_iterator<char>(f)),
                          std::istreambuf_iterator<char>());
         f.close();
-        assert(data.size() > 60);
+        CHECK(data.size() > 60);
         data[42] ^= 0xFF;  // 翻转 deflate 流中段字节（EOCD 完好）
         std::ofstream fo("/tmp/t4_corrupt.zip", std::ios::binary);
         fo.write(data.data(), (std::streamsize)data.size());

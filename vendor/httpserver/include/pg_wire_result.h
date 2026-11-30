@@ -51,6 +51,9 @@ struct pg_wire_result
     std::size_t row_count() const noexcept { return row_spans.size(); }
     std::size_t byte_count() const noexcept { return nodes.total_bytes(); }
 
+    static bool sqlstate_needs_reparse(std::string_view sqlstate) noexcept;
+    static bool sqlstate_is_connection_failure(std::string_view sqlstate) noexcept;
+
     void clear();
     bool finalize(std::string &error);
     std::string_view row_payload(std::size_t index) const;

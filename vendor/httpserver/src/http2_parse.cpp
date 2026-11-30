@@ -819,62 +819,40 @@ void http2parse::cookie_process([[maybe_unused]] const std::string &header_name,
 void http2parse::path_process([[maybe_unused]] const std::string &header_name, const std::string &header_value, std::shared_ptr<httppeer> steam_httppeer)
 {
     DEBUG_LOG("path_process:%s:%s", header_name.c_str(), header_value.c_str());
-
-    const std::size_t query_pos = header_value.find('?');
-    steam_httppeer->url.assign(header_value);
-    steam_httppeer->querystring = {};
-
-    auto build_path = [&]()
+    if (header_value.empty())
     {
-        const std::size_t path_size = query_pos == std::string::npos
-                                          ? header_value.size()
-                                          : query_pos;
-        const std::string_view raw_path(header_value.data(), path_size);
-        if (!build_urlpath(raw_path, steam_httppeer->urlpath, steam_httppeer->pathinfos))
-        {
-            steam_httppeer->url.clear();
-            steam_httppeer->urlpath.clear();
-            steam_httppeer->querystring = {};
-            steam_httppeer->pathinfos.clear();
-            error = 40095;
-            return false;
-        }
-        if (!steam_httppeer->pathinfos.empty())
-        {
-            auto const &last = steam_httppeer->pathinfos.back();
-            steam_httppeer->isfile = last.find('.') != std::string_view::npos;
-#ifdef ENABLE_FASTCGI
-            if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
-                last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
-            {
-                steam_httppeer->compress = 10;
-            }
-#endif
-        }
-        return true;
-    };
-
-    if (query_pos == std::string::npos)
-    {
-        for (unsigned char c : header_value)
-        {
-            if (c < 0x20 || c == 0x7f)
-            {
-                steam_httppeer->url.clear();
-                steam_httppeer->urlpath.clear();
-                steam_httppeer->querystring = {};
-                steam_httppeer->pathinfos.clear();
-                set_stream_error(40025, steam_httppeer->stream_id, 0x1);
-                return;
-            }
-        }
-        build_path();
+        steam_httppeer->url.clear();
+        steam_httppeer->urlpath.clear();
+        steam_httppeer->querystring = {};
+        steam_httppeer->pathinfos.clear();
+        set_stream_error(40025, steam_httppeer->stream_id, 0x1);
         return;
     }
 
-    for (std::size_t pos = 0; pos < query_pos; ++pos)
+    auto decode_hex = [](unsigned char c, unsigned char invalid) -> unsigned char
     {
-        const unsigned char c = static_cast<unsigned char>(header_value[pos]);
+        if (c >= 'A' && c <= 'Z') return static_cast<unsigned char>(c - 'A' + 10);
+        if (c >= 'a' && c <= 'z') return static_cast<unsigned char>(c - 'a' + 10);
+        if (c >= '0' && c <= '9') return static_cast<unsigned char>(c - '0');
+        return invalid;
+    };
+
+    steam_httppeer->url.assign(header_value);
+    steam_httppeer->querystring = {};
+    steam_httppeer->urlpath = "/";
+    steam_httppeer->pathinfos.clear();
+    steam_httppeer->urlpath.reserve(header_value.size() + 1);
+    std::size_t query_pos = header_value.size();
+    std::size_t seg_content = 1;
+    std::size_t seg_decoded = 1;
+    bool path_valid = true;
+    bool add_separator = false;
+    bool seg_nonempty = false;
+
+    std::size_t path_pos = !header_value.empty() && header_value[0] == '/' ? 1 : 0;
+    for (; path_pos < header_value.size(); ++path_pos)
+    {
+        const unsigned char c = static_cast<unsigned char>(header_value[path_pos]);
         if (c < 0x20 || c == 0x7f)
         {
             steam_httppeer->url.clear();
@@ -884,6 +862,177 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
             set_stream_error(40025, steam_httppeer->stream_id, 0x1);
             return;
         }
+        if (c == '?')
+        {
+            query_pos = path_pos;
+            break;
+        }
+        if (c == '/')
+        {
+            if (seg_nonempty)
+            {
+                if (path_valid)
+                {
+                    const std::size_t seg_size = steam_httppeer->urlpath.size() - seg_decoded;
+                    if (seg_size > 255)
+                    {
+                        path_valid = false;
+                    }
+                    else if (seg_size == 1 && steam_httppeer->urlpath[seg_decoded] == '.')
+                    {
+                        steam_httppeer->urlpath.resize(seg_content);
+                    }
+                    else if (seg_size == 2 && steam_httppeer->urlpath[seg_decoded] == '.' &&
+                             steam_httppeer->urlpath[seg_decoded + 1] == '.')
+                    {
+                        steam_httppeer->urlpath.resize(seg_content);
+                        std::size_t slash = steam_httppeer->urlpath.size();
+                        while (slash > 0 && steam_httppeer->urlpath[slash - 1] != '/')
+                        {
+                            --slash;
+                        }
+                        if (slash > 1)
+                        {
+                            --slash;
+                        }
+                        steam_httppeer->urlpath.resize(slash);
+                    }
+                }
+                seg_decoded = steam_httppeer->urlpath.size();
+            }
+            seg_content = steam_httppeer->urlpath.size();
+            seg_decoded = steam_httppeer->urlpath.size();
+            add_separator = true;
+            seg_nonempty = false;
+            continue;
+        }
+
+        if (add_separator && path_valid && steam_httppeer->urlpath.back() != '/')
+        {
+            steam_httppeer->urlpath.push_back('/');
+            seg_decoded = steam_httppeer->urlpath.size();
+        }
+        add_separator = false;
+        seg_nonempty = true;
+        char decoded = static_cast<char>(c);
+        if (c == '%' && path_pos + 2 < header_value.size())
+        {
+            const unsigned char first = static_cast<unsigned char>(header_value[path_pos + 1]);
+            const unsigned char second = static_cast<unsigned char>(header_value[path_pos + 2]);
+            const bool valid_hex =
+                ((first >= '0' && first <= '9') || (first >= 'A' && first <= 'F') ||
+                 (first >= 'a' && first <= 'f')) &&
+                ((second >= '0' && second <= '9') || (second >= 'A' && second <= 'F') ||
+                 (second >= 'a' && second <= 'f'));
+            if (valid_hex)
+            {
+                decoded = static_cast<char>((decode_hex(first, 0x00) << 4) |
+                                            decode_hex(second, 0x00));
+                path_pos += 2;
+                const unsigned char u = static_cast<unsigned char>(decoded);
+                if (u == 0 || u == '/' || u == '\\' || u < 0x20 || u == 0x7f)
+                {
+                    path_valid = false;
+                    continue;
+                }
+            }
+        }
+        else if (c == '\\')
+        {
+            path_valid = false;
+            continue;
+        }
+        if (!path_valid)
+            continue;
+        steam_httppeer->urlpath.push_back(decoded);
+    }
+    if (seg_nonempty)
+    {
+        if (path_valid)
+        {
+            const std::size_t seg_size = steam_httppeer->urlpath.size() - seg_decoded;
+            if (seg_size > 255)
+            {
+                path_valid = false;
+            }
+            else if (seg_size == 1 && steam_httppeer->urlpath[seg_decoded] == '.')
+            {
+                steam_httppeer->urlpath.resize(seg_content);
+            }
+            else if (seg_size == 2 && steam_httppeer->urlpath[seg_decoded] == '.' &&
+                     steam_httppeer->urlpath[seg_decoded + 1] == '.')
+            {
+                steam_httppeer->urlpath.resize(seg_content);
+                std::size_t slash = steam_httppeer->urlpath.size();
+                while (slash > 0 && steam_httppeer->urlpath[slash - 1] != '/')
+                {
+                    --slash;
+                }
+                if (slash > 1)
+                {
+                    --slash;
+                }
+                steam_httppeer->urlpath.resize(slash);
+            }
+        }
+        seg_decoded = steam_httppeer->urlpath.size();
+    }
+    if (!path_valid)
+    {
+        steam_httppeer->url.clear();
+        steam_httppeer->urlpath.clear();
+        steam_httppeer->querystring = {};
+        steam_httppeer->pathinfos.clear();
+        error = 40095;
+    }
+    if (path_valid)
+    {
+        std::size_t begin = 1;
+        for (std::size_t i = 1; i <= steam_httppeer->urlpath.size(); ++i)
+        {
+            if (i == steam_httppeer->urlpath.size() || steam_httppeer->urlpath[i] == '/')
+            {
+                if (i > begin)
+                {
+                    steam_httppeer->pathinfos.emplace_back(steam_httppeer->urlpath.data() + begin, i - begin);
+                }
+                begin = i + 1;
+            }
+        }
+        if (!steam_httppeer->pathinfos.empty())
+        {
+            const auto &last = steam_httppeer->pathinfos.back();
+            bool has_dot = false;
+            for (char c : last)
+            {
+                if (c == '.')
+                {
+                    has_dot = true;
+                    break;
+                }
+            }
+            steam_httppeer->isfile = has_dot;
+#ifdef ENABLE_FASTCGI
+            if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
+                last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
+            {
+                steam_httppeer->compress = 10;
+            }
+#endif
+        }
+    }
+
+    if (query_pos == header_value.size())
+    {
+        if (!path_valid)
+        {
+            steam_httppeer->url.clear();
+            steam_httppeer->urlpath.clear();
+            steam_httppeer->querystring = {};
+            steam_httppeer->pathinfos.clear();
+            error = 40095;
+        }
+        return;
     }
 
     std::string decoded_key;
@@ -891,16 +1040,7 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
     std::size_t token_begin = query_pos + 1;
     std::size_t value_begin = std::string::npos;
     bool saw_separator       = false;
-    bool path_valid          = build_path();
     unsigned int query_error = 0;
-
-    auto decode_hex = [](unsigned char c, unsigned char invalid) -> unsigned char
-    {
-        if (c >= 'A' && c <= 'Z') return static_cast<unsigned char>(c - 'A' + 10);
-        if (c >= 'a' && c <= 'z') return static_cast<unsigned char>(c - 'a' + 10);
-        if (c >= '0' && c <= '9') return static_cast<unsigned char>(c - '0');
-        return invalid;
-    };
 
     for (std::size_t pos = query_pos + 1; pos < header_value.size(); ++pos)
     {

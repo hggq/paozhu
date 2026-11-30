@@ -13,10 +13,11 @@ wire_buffer_pool::wire_buffer_pool(std::size_t capacity)
     cells_.reserve(capacity);
     for (std::size_t i = 0; i < capacity; ++i)
     {
-        auto slot = std::make_unique<cell>(i);
+        auto slot = std::make_unique<cell>(i + 1);
         slot->node = std::make_unique<wire_node>();
         cells_.push_back(std::move(slot));
     }
+    enqueue_pos_.store(capacity, std::memory_order_release);
 }
 
 wire_buffer_pool::~wire_buffer_pool() = default;

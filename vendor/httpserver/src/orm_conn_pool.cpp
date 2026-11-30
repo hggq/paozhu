@@ -1727,6 +1727,8 @@ void orm_conn_pool::release_pg_select_reservation(const std::shared_ptr<pg_conn_
 {
     if (!conn || !conn->is_pg_select_reserved())
         return;
+    if (conn->in_transaction())
+        conn->hard_close();
     orm_slot &slot = slot_ref(conn->conn_link ? conn->conn_link->slot_index : 0);
     std::shared_ptr<orm_conn_waiter> w;
     {
@@ -1763,6 +1765,8 @@ void orm_conn_pool::back_pg_select_conn(std::shared_ptr<pg_conn_base> conn)
         release_pg_select_reservation(conn);
         return;
     }
+    if (conn->in_transaction())
+        conn->hard_close();
     orm_slot &slot = slot_ref(conn->conn_link ? conn->conn_link->slot_index : 0);
     if (conn->isclose)
     {

@@ -40,7 +40,7 @@ pg_prepared_lookup pg_prepared_cache::resolve(std::string_view sql,
 
     auto entry = find(sql);
     if (entry && entry->handle &&
-        entry->handle->session_generation == session_generation_ &&
+        entry->handle->session_generation == session_generation &&
         session_generation == session_generation_)
     {
         return {std::move(entry), false};

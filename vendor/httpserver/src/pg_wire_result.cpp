@@ -495,6 +495,17 @@ bool decode_pg_row(std::string_view payload,
 
 }// namespace
 
+bool pg_wire_result::sqlstate_needs_reparse(std::string_view sqlstate) noexcept
+{
+    return sqlstate == "42P01" || sqlstate == "42703" || sqlstate == "42804";
+}
+
+bool pg_wire_result::sqlstate_is_connection_failure(std::string_view sqlstate) noexcept
+{
+    return sqlstate.empty() ||
+           (sqlstate.size() >= 2 && sqlstate[0] == '0' && sqlstate[1] == '8');
+}
+
 bool pg_wire_result_accept_control(pg_wire_result &result, char type, std::string_view payload)
 {
     if (type == 'T')
@@ -626,6 +637,7 @@ bool pg_wire_result::finalize(std::string &error)
     sqlstate.clear();
     error_message.clear();
 
+    // 暖查询没有 RowDescription，col_* 由 collector 从 prepared cache 预填。
     wire::wire_byte_cursor cursor(nodes);
     std::size_t consumed = 0;
     bool saw_data        = false;
