@@ -871,6 +871,7 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
         {
             if (seg_nonempty)
             {
+                const std::size_t seg_start = seg_decoded;
                 if (path_valid)
                 {
                     const std::size_t seg_size = steam_httppeer->urlpath.size() - seg_decoded;
@@ -885,6 +886,12 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
                     else if (seg_size == 2 && steam_httppeer->urlpath[seg_decoded] == '.' &&
                              steam_httppeer->urlpath[seg_decoded + 1] == '.')
                     {
+                        // '..' 折叠弹掉上一段；内联 emit 的段必须同步弹出，
+                        // 否则残留段的 view 指向被复用字节，段名会错位
+                        if (!steam_httppeer->pathinfos.empty())
+                        {
+                            steam_httppeer->pathinfos.pop_back();
+                        }
                         steam_httppeer->urlpath.resize(seg_content);
                         std::size_t slash = steam_httppeer->urlpath.size();
                         while (slash > 0 && steam_httppeer->urlpath[slash - 1] != '/')
@@ -899,6 +906,12 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
                     }
                 }
                 seg_decoded = steam_httppeer->urlpath.size();
+                // resize 后 segment 仍非空 → 合入 pathinfos
+                if (path_valid && seg_decoded > seg_start)
+                {
+                    steam_httppeer->pathinfos.emplace_back(steam_httppeer->urlpath.data() + seg_start,
+                                                           seg_decoded - seg_start);
+                }
             }
             seg_content = steam_httppeer->urlpath.size();
             seg_decoded = steam_httppeer->urlpath.size();
@@ -948,6 +961,7 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
     }
     if (seg_nonempty)
     {
+        const std::size_t seg_start = seg_decoded;
         if (path_valid)
         {
             const std::size_t seg_size = steam_httppeer->urlpath.size() - seg_decoded;
@@ -962,6 +976,10 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
             else if (seg_size == 2 && steam_httppeer->urlpath[seg_decoded] == '.' &&
                      steam_httppeer->urlpath[seg_decoded + 1] == '.')
             {
+                if (!steam_httppeer->pathinfos.empty())
+                {
+                    steam_httppeer->pathinfos.pop_back();
+                }
                 steam_httppeer->urlpath.resize(seg_content);
                 std::size_t slash = steam_httppeer->urlpath.size();
                 while (slash > 0 && steam_httppeer->urlpath[slash - 1] != '/')
@@ -976,6 +994,32 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
             }
         }
         seg_decoded = steam_httppeer->urlpath.size();
+        if (path_valid && seg_decoded > seg_start)
+        {
+            steam_httppeer->pathinfos.emplace_back(steam_httppeer->urlpath.data() + seg_start,
+                                                   seg_decoded - seg_start);
+        }
+    }
+    if (path_valid && !steam_httppeer->pathinfos.empty())
+    {
+        const auto &last = steam_httppeer->pathinfos.back();
+        bool has_dot = false;
+        for (char c : last)
+        {
+            if (c == '.')
+            {
+                has_dot = true;
+                break;
+            }
+        }
+        steam_httppeer->isfile = has_dot;
+#ifdef ENABLE_FASTCGI
+        if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
+            last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
+        {
+            steam_httppeer->compress = 10;
+        }
+#endif
     }
     if (!path_valid)
     {
@@ -984,42 +1028,6 @@ void http2parse::path_process([[maybe_unused]] const std::string &header_name, c
         steam_httppeer->querystring = {};
         steam_httppeer->pathinfos.clear();
         error = 40095;
-    }
-    if (path_valid)
-    {
-        std::size_t begin = 1;
-        for (std::size_t i = 1; i <= steam_httppeer->urlpath.size(); ++i)
-        {
-            if (i == steam_httppeer->urlpath.size() || steam_httppeer->urlpath[i] == '/')
-            {
-                if (i > begin)
-                {
-                    steam_httppeer->pathinfos.emplace_back(steam_httppeer->urlpath.data() + begin, i - begin);
-                }
-                begin = i + 1;
-            }
-        }
-        if (!steam_httppeer->pathinfos.empty())
-        {
-            const auto &last = steam_httppeer->pathinfos.back();
-            bool has_dot = false;
-            for (char c : last)
-            {
-                if (c == '.')
-                {
-                    has_dot = true;
-                    break;
-                }
-            }
-            steam_httppeer->isfile = has_dot;
-#ifdef ENABLE_FASTCGI
-            if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
-                last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
-            {
-                steam_httppeer->compress = 10;
-            }
-#endif
-        }
     }
 
     if (query_pos == header_value.size())

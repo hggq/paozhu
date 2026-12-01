@@ -2452,16 +2452,32 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                 auto total = htmlcontent.size() + tempcompress.size();
                                 if (sock != nullptr && total <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
                                 {
-                                    std::string combined;
-                                    combined.reserve(total);
-                                    combined.append(htmlcontent);
-                                    combined.append(tempcompress);
-                                    auto written = co_await http1_optimistic_write(*sock, combined);
-                                    if (!combined.empty() && written == combined.size())
+                                    // write_some 需要非阻塞 socket，accept 出的 socket 是阻塞模式
+                                    // fcntl 失败则不进快路，落回发送环，避免 sync_send 的 poll_write(-1) 停摆
+                                    asio::error_code ec;
+                                    if (!sock->non_blocking())
                                     {
-                                        DEBUG_LOG("---  http1 compress fast-path --------");
-                                        clear_peer_data(peer);
-                                        co_return;
+                                        sock->non_blocking(true, ec);
+                                    }
+                                    if (!ec)
+                                    {
+                                        char buf[HTTP1_OPTIMISTIC_WRITE_LIMIT];
+                                        std::memcpy(buf, htmlcontent.data(), htmlcontent.size());
+                                        std::memcpy(buf + htmlcontent.size(), tempcompress.data(), tempcompress.size());
+                                        std::size_t written = sock->write_some(asio::buffer(buf, total), ec);
+                                        if (written == total)
+                                        {
+                                            DEBUG_LOG("---  http1 compress fast-path --------");
+                                            clear_peer_data(peer);
+                                            co_return;
+                                        }
+                                        if (written > 0)
+                                        {
+                                            co_await asio::async_write(*sock, asio::buffer(buf + written, total - written), asio::use_awaitable);
+                                            DEBUG_LOG("---  http1 compress fast-path partial --------");
+                                            clear_peer_data(peer);
+                                            co_return;
+                                        }
                                     }
                                 }
                             }
@@ -2489,12 +2505,26 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                     auto *sock = peer_session->socket.get();
                     if (sock != nullptr && htmlcontent.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
                     {
-                        auto written = co_await http1_optimistic_write(*sock, htmlcontent);
-                        if (!htmlcontent.empty() && written == htmlcontent.size())
+                        asio::error_code ec;
+                        if (!sock->non_blocking())
                         {
-                            DEBUG_LOG("---  http1 head fast-path --------");
-                            clear_peer_data(peer);
-                            co_return;
+                            sock->non_blocking(true, ec);
+                        }
+                        if (!ec)
+                        {
+                            std::size_t written = sock->write_some(asio::buffer(htmlcontent.data(), htmlcontent.size()), ec);
+                            if (written == htmlcontent.size())
+                            {
+                                DEBUG_LOG("---  http1 head fast-path --------");
+                                clear_peer_data(peer);
+                                co_return;
+                            }
+                            if (written > 0)
+                            {
+                                co_await asio::async_write(*sock, asio::buffer(htmlcontent.data() + written, htmlcontent.size() - written), asio::use_awaitable);
+                                clear_peer_data(peer);
+                                co_return;
+                            }
                         }
                     }
                 }
@@ -2508,16 +2538,29 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                 auto total = htmlcontent.size() + peer->output.size();
                 if (sock != nullptr && total <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
                 {
-                    std::string combined;
-                    combined.reserve(total);
-                    combined.append(htmlcontent);
-                    combined.append(peer->output);
-                    auto written = co_await http1_optimistic_write(*sock, combined);
-                    if (!combined.empty() && written == combined.size())
+                    asio::error_code ec;
+                    if (!sock->non_blocking())
                     {
-                        DEBUG_LOG("---  http1 output fast-path --------");
-                        clear_peer_data(peer);
-                        co_return;
+                        sock->non_blocking(true, ec);
+                    }
+                    if (!ec)
+                    {
+                        char buf[HTTP1_OPTIMISTIC_WRITE_LIMIT];
+                        std::memcpy(buf, htmlcontent.data(), htmlcontent.size());
+                        std::memcpy(buf + htmlcontent.size(), peer->output.data(), peer->output.size());
+                        std::size_t written = sock->write_some(asio::buffer(buf, total), ec);
+                        if (written == total)
+                        {
+                            DEBUG_LOG("---  http1 output fast-path --------");
+                            clear_peer_data(peer);
+                            co_return;
+                        }
+                        if (written > 0)
+                        {
+                            co_await asio::async_write(*sock, asio::buffer(buf + written, total - written), asio::use_awaitable);
+                            clear_peer_data(peer);
+                            co_return;
+                        }
                     }
                 }
                 co_await peer_session->async_send_writer(htmlcontent, peer->output);

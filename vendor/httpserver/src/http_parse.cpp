@@ -604,6 +604,7 @@ void httpparse::methodprocess(std::string_view contentline)
         {
             if (seg_nonempty)
             {
+                const std::size_t seg_start = seg_decoded;
                 if (path_valid)
                 {
                     const std::size_t seg_size = peer->urlpath.size() - seg_decoded;
@@ -618,6 +619,12 @@ void httpparse::methodprocess(std::string_view contentline)
                     else if (seg_size == 2 && peer->urlpath[seg_decoded] == '.' &&
                              peer->urlpath[seg_decoded + 1] == '.')
                     {
+                        // '..' 折叠弹掉上一段；内联 emit 的段必须同步弹出，
+                        // 否则残留段的 view 指向被复用字节，段名会错位
+                        if (!peer->pathinfos.empty())
+                        {
+                            peer->pathinfos.pop_back();
+                        }
                         peer->urlpath.resize(seg_content);
                         std::size_t slash = peer->urlpath.size();
                         while (slash > 0 && peer->urlpath[slash - 1] != '/')
@@ -632,6 +639,12 @@ void httpparse::methodprocess(std::string_view contentline)
                     }
                 }
                 seg_decoded = peer->urlpath.size();
+                // resize 后 segment 仍非空 → 合入 pathinfos
+                if (path_valid && seg_decoded > seg_start)
+                {
+                    peer->pathinfos.emplace_back(peer->urlpath.data() + seg_start,
+                                                 seg_decoded - seg_start);
+                }
             }
             seg_content = peer->urlpath.size();
             seg_decoded = peer->urlpath.size();
@@ -681,6 +694,7 @@ void httpparse::methodprocess(std::string_view contentline)
     }
     if (seg_nonempty)
     {
+        const std::size_t seg_start = seg_decoded;
         if (path_valid)
         {
             const std::size_t seg_size = peer->urlpath.size() - seg_decoded;
@@ -695,6 +709,10 @@ void httpparse::methodprocess(std::string_view contentline)
             else if (seg_size == 2 && peer->urlpath[seg_decoded] == '.' &&
                      peer->urlpath[seg_decoded + 1] == '.')
             {
+                if (!peer->pathinfos.empty())
+                {
+                    peer->pathinfos.pop_back();
+                }
                 peer->urlpath.resize(seg_content);
                 std::size_t slash = peer->urlpath.size();
                 while (slash > 0 && peer->urlpath[slash - 1] != '/')
@@ -709,42 +727,32 @@ void httpparse::methodprocess(std::string_view contentline)
             }
         }
         seg_decoded = peer->urlpath.size();
+        if (path_valid && seg_decoded > seg_start)
+        {
+            peer->pathinfos.emplace_back(peer->urlpath.data() + seg_start,
+                                         seg_decoded - seg_start);
+        }
     }
-    if (path_valid)
+    if (path_valid && !peer->pathinfos.empty())
     {
-        std::size_t begin = 1;
-        for (std::size_t i = 1; i <= peer->urlpath.size(); ++i)
+        const auto &last = peer->pathinfos.back();
+        bool has_dot = false;
+        for (char c : last)
         {
-            if (i == peer->urlpath.size() || peer->urlpath[i] == '/')
+            if (c == '.')
             {
-                if (i > begin)
-                {
-                    peer->pathinfos.emplace_back(peer->urlpath.data() + begin, i - begin);
-                }
-                begin = i + 1;
+                has_dot = true;
+                break;
             }
         }
-        if (!peer->pathinfos.empty())
-        {
-            const auto &last = peer->pathinfos.back();
-            bool has_dot = false;
-            for (char c : last)
-            {
-                if (c == '.')
-                {
-                    has_dot = true;
-                    break;
-                }
-            }
-            peer->isfile = has_dot;
+        peer->isfile = has_dot;
 #ifdef ENABLE_FASTCGI
-            if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
-                last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
-            {
-                peer->compress = 10;
-            }
-#endif
+        if (last.size() > 4 && last[last.size() - 1] == 'p' && last[last.size() - 2] == 'h' &&
+            last[last.size() - 3] == 'p' && last[last.size() - 4] == '.')
+        {
+            peer->compress = 10;
         }
+#endif
     }
 
     if (query_pos == target_size)
