@@ -218,7 +218,6 @@ class client_session : public std::enable_shared_from_this<client_session>
     std::list<std::shared_ptr<httppeer>> http2_send_queue;
 
     bool http2_send_queue_add(std::shared_ptr<httppeer> peer);
-    asio::awaitable<bool> http2_wait_peer_completion(const std::shared_ptr<httppeer> &peer);
 
     void http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, unsigned int error_code);
     bool http2_begin_peer_refill(const std::shared_ptr<httppeer> &peer);

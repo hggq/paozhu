@@ -156,6 +156,18 @@ static unsigned int http2_control_frame_stream_id(std::string_view frame)
            static_cast<unsigned char>(frame[8]);
 }
 
+// 一枚控制帧链表条目实际占用多少连接窗口额度。预留只在 DATA 帧的 payload 上发生（流式的
+// async_http2_send_data_payload 与发送环 batch 预留两处），HEADERS 帧走
+// async_http2_send_content_frame 的非 DATA 分支直接入链表，从不占额度，所以这里只对 0x00 计费。
+static unsigned long long http2_frame_reserved_credit(std::string_view frame)
+{
+    if (frame.size() < 9 || static_cast<unsigned char>(frame[3]) != 0x00)
+        return 0;
+    return (static_cast<unsigned long long>(static_cast<unsigned char>(frame[0])) << 16) |
+           (static_cast<unsigned long long>(static_cast<unsigned char>(frame[1])) << 8) |
+           static_cast<unsigned char>(frame[2]);
+}
+
 static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_session> &peer_session,
                                               const std::shared_ptr<http2parse> &parser)
 {
@@ -246,6 +258,13 @@ static void http2_shutdown_control_frames(const std::shared_ptr<client_session> 
     http2_clear_control_stream_indexes(peer_session, parser);
 }
 
+// 补读作业经 co_pool_run_bool 丢到协程线程池执行，不在连接 strand 上，所以它能碰的状态是
+// 刻意收窄到两样：peer 的原子 isclose，和 peer->output 这一块缓冲区。发送环靠
+// refill_pending/refill_running 跳过正在补读的 peer（下面 ring 循环里的 state.refill_running
+// 判断）才把 output 的所有权让出来，这份独占只覆盖 output 一个字段：h2send 的
+// refill_running / refill_pending / in_batch / send_pos / send_reserved 都是 strand 独占状态，
+// 在这里读写就是和 ring 协程数据竞争；它们的复位统一在
+// http2_refill_peer_file 协程（跑在 strand 上）里由 http2_finish_peer_refill 完成。
 struct h2_file_read_job
 {
     std::FILE *fp;
@@ -345,10 +364,10 @@ asio::awaitable<void> httpserver::http2_send_response(std::shared_ptr<httppeer> 
     {
         co_await sess->async_http2_send_data_payload(peer, std::string_view(), HTTP2_DATA_END_STREAM);
     }
-    else if (sess->http2_send_queue_add(peer))
+    else
     {
-        if (co_await sess->http2_wait_peer_completion(peer))
-            clear_peer_data(peer);
+        // 入队即移交：清场与回池由发送环的出队点负责（见 ring_client_http2_send_loop）
+        sess->http2_send_queue_add(peer);
     }
 }
 
@@ -409,9 +428,7 @@ asio::awaitable<bool> httpserver::http2_send_file(std::shared_ptr<httppeer> peer
         co_await sess->async_http2_send_data_payload(peer, std::string_view(), HTTP2_DATA_END_STREAM);
         co_return !peer->isclose.load(std::memory_order_relaxed) && !peer->h2send.stream_is_dead;
     }
-    if (!sess->http2_send_queue_add(peer))
-        co_return false;
-    co_return co_await sess->http2_wait_peer_completion(peer);
+    co_return sess->http2_send_queue_add(peer);
 }
 
 asio::awaitable<void> httpserver::http2_send_file_range(std::shared_ptr<httppeer> peer)
@@ -514,9 +531,6 @@ asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> pe
     auto sess = peer->socket_session;
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
-    if (!co_await sess->http2_wait_peer_completion(peer))
-        co_return;
-    co_return;
 }
 // 压缩缓存作业的字段载体，只服务 http2_co_send_compress。
 struct http2_compress_job
@@ -816,10 +830,10 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         peer->output.clear();
         peer->h2send.is_send_content = false;
         auto sess = peer->socket_session;
-        if (!sess || !sess->http2_send_queue_add(peer))
-            co_return;
-        if (!co_await sess->http2_wait_peer_completion(peer))
-            co_return;
+        if (sess)
+            sess->http2_send_queue_add(peer);
+        // HEAD 只回头块，入队就收尾。少了这一支，下面的正文/压缩分支会继续改写
+        // 一个已交给发送环的 peer（旧代码靠 wait 之后的 co_return 退出整个协程）。
         co_return;
     }
 
@@ -881,9 +895,6 @@ asio::awaitable<void> httpserver::http2_send_status_content(std::shared_ptr<http
     auto sess = peer->socket_session;
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
-    if (!co_await sess->http2_wait_peer_completion(peer))
-        co_return;
-    co_return;
 }
 
 // 集中处理 HTTP/2 解析期错误。返回 true 表示连接应被拆除（已 GOAWAY）。
@@ -1049,8 +1060,8 @@ asio::awaitable<void> httpserver::send_cors_domain(std::shared_ptr<httppeer> pee
         peer->output.clear();
         peer->h2send.is_send_content = false;
         auto sess = peer->socket_session;
-        if (sess && sess->http2_send_queue_add(peer))
-            co_await sess->http2_wait_peer_completion(peer);
+        if (sess)
+            sess->http2_send_queue_add(peer);
     }
     else
     {
@@ -2804,9 +2815,13 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
 #endif
     std::array<std::shared_ptr<httppeer>, BATCH_MAX> batch{};
     std::array<unsigned long long, BATCH_MAX> batch_reserved{};
+    // 本轮出队的 peer 先收到这里，等 batch 快照放开后再统一清场回池
+    std::vector<std::shared_ptr<httppeer>> retired;
     std::array<std::shared_ptr<httppeer>, BATCH_MAX> control_write_peers{};
     std::array<unsigned long long, BATCH_MAX> control_write_bytes{};
     std::array<bool, BATCH_MAX> control_pending_counted{};
+    // 本轮被丢弃的控制帧仍占着会话窗口额度，攒起来在链表锁放开后一次性冲账。
+    unsigned long long control_drop_credit = 0;
     std::size_t batch_size = 0;
     unsigned int cleanup_tick = 0;
     try
@@ -2822,6 +2837,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 std::size_t control_peer_count = 0;
                 control_write_bytes.fill(0);
                 control_pending_counted.fill(false);
+                control_drop_credit = 0;
                 if (!peer_session->http2_send_control_frame_list.empty())
                 {
                     while (control_peer_count < CONTROL_BATCH_MAX &&
@@ -2838,6 +2854,10 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                              static_cast<unsigned char>(frame_view[3]) == 0x01);
                         if (!peer && stream_frame)
                         {
+                            // peer 已析构：它那份 send_reserved 跟着对象一起没了，永远等不到
+                            // http2_complete_active_peer 或下面的写出提交来冲账。这枚帧的预留留在
+                            // 会话额度里就是永久泄漏，可见窗口被削掉一截，后面的流只能撞停等。
+                            control_drop_credit += http2_frame_reserved_credit(frame_view);
                             peer_session->http2_send_control_frame_list.erase(it);
                             continue;
                         }
@@ -2848,6 +2868,11 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                             {
                                 assert(peer->h2_control_frames_pending.load(std::memory_order_acquire) > 0);
                                 peer->h2_control_frames_pending.fetch_sub(1, std::memory_order_release);
+                                // peer 已经属于另一条流/另一条连接：能走到身份不符，说明它经过了
+                                // reset_for_reuse（clear() → h2send.reset() 把 send_reserved 归零），
+                                // 本帧那份预留早就不在它账上了。所以只冲会话额度，不动 peer——
+                                // 动了就是拿别人的额度替这笔旧账买单。
+                                control_drop_credit += http2_frame_reserved_credit(frame_view);
                             }
                             peer_session->http2_send_control_frame_list.erase(it);
                             continue;
@@ -2865,13 +2890,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                             }
                             peer->enter_send_batch();
                             control_write_peers[control_peer_count] = peer;
-                            if (static_cast<unsigned char>(frame_view[3]) == 0x00)
-                            {
-                                control_write_bytes[control_peer_count] =
-                                    (static_cast<unsigned long long>(static_cast<unsigned char>(frame_view[0])) << 16) |
-                                    (static_cast<unsigned long long>(static_cast<unsigned char>(frame_view[1])) << 8) |
-                                    static_cast<unsigned char>(frame_view[2]);
-                            }
+                            control_write_bytes[control_peer_count] = http2_frame_reserved_credit(frame_view);
                         }
                         temp_send_fr.insert(temp_send_fr.end(), it->content.begin(), it->content.end());
                         peer_session->http2_send_control_frame_list.erase(it);
@@ -2881,6 +2900,18 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 peer_session->http2_control_frames_ready.store(
                     !peer_session->http2_send_control_frame_list.empty(), std::memory_order_release);
                 control_lock.unlock();
+                if (control_drop_credit != 0)
+                {
+                    // 丢弃帧的预留在这里归还会话额度。锁序与写出提交那一段一致（先放链表锁再拿窗口锁），
+                    // 且必须在 async_write 之前完成：写出会挂起本协程，别的线程只在窗口锁里改账。
+                    std::lock_guard<std::mutex> drop_lock(peer_session->h2_send_window_mutex);
+                    peer_session->http2_send_reserved.fetch_sub(
+                        std::min<std::uint64_t>(
+                            control_drop_credit,
+                            peer_session->http2_send_reserved.load(std::memory_order_relaxed)),
+                        std::memory_order_relaxed);
+                    control_drop_credit = 0;
+                }
                 if (!temp_send_fr.empty())
                 {
                     peer_session->http2_control_write_active.store(true, std::memory_order_release);
@@ -3157,6 +3188,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 if ((*it)->h2send.completion_done)
                 {
                     (*it)->h2send.send_queued = false;
+                    retired.push_back(std::move(*it));
                     it = peer_session->http2_send_queue.erase(it);
                 }
                 else
@@ -3165,6 +3197,16 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 }
             }
             batch.fill({});
+            // 出队即收尾：响应协程入队后就返回，peer 的清场与回池挪到这一点。
+            // 必须排在 batch.fill({}) 之后——batch 还攥着这一批 peer 的强引用，
+            // 提前放回 idle 会让下一条流取到仍在结算快照里的对象。
+            for (auto &retired_peer : retired)
+            {
+                const unsigned int retired_sid = retired_peer->stream_id;
+                clear_peer_data(retired_peer);
+                if (parser) parser->release_peer_to_pool(retired_sid, std::move(retired_peer));
+            }
+            retired.clear();
             if (temp_send_fr.empty())
             {
                 cleanup_tick = 0;
@@ -3669,10 +3711,15 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                                            // 取消/异常半途收尾；归还照常走汇合点，不绕过在途检查
                                            DEBUG_LOG("http2 cors preflight aborted stream %u", sid);
                                        }
-                                       asio::post(peer_session->strand_,
-                                                  [h2, sid, p = std::move(sp)]() mutable {
-                                                      h2->release_peer_to_pool(sid, std::move(p));
-                                                  });
+                                       // 移交判定必须在协程末尾同步做：已入队的 peer 由发送环出队点收尾。
+                                       // 放进 post 里再读，看到的 send_queued 可能属于回收后的下一条流。
+                                       if (!sp->h2send.send_queued)
+                                       {
+                                           asio::post(peer_session->strand_,
+                                                      [h2, sid, p = std::move(sp)]() mutable {
+                                                          h2->release_peer_to_pool(sid, std::move(p));
+                                                      });
+                                       }
                                    },
                                    asio::detached);
                 }
@@ -3692,10 +3739,15 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                                        {
                                            DEBUG_LOG("http2 reject status aborted stream %u", sid);
                                        }
-                                       asio::post(peer_session->strand_,
-                                                  [h2, sid, p = std::move(sp)]() mutable {
-                                                      h2->release_peer_to_pool(sid, std::move(p));
-                                                  });
+                                       // 移交判定必须在协程末尾同步做：已入队的 peer 由发送环出队点收尾。
+                                       // 放进 post 里再读，看到的 send_queued 可能属于回收后的下一条流。
+                                       if (!sp->h2send.send_queued)
+                                       {
+                                           asio::post(peer_session->strand_,
+                                                      [h2, sid, p = std::move(sp)]() mutable {
+                                                          h2->release_peer_to_pool(sid, std::move(p));
+                                                      });
+                                       }
                                    },
                                    asio::detached);
                 }
@@ -3715,10 +3767,15 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                                        {
                                            DEBUG_LOG("http2 405 send aborted stream %u", sid);
                                        }
-                                       asio::post(peer_session->strand_,
-                                                  [h2, sid, p = std::move(sp)]() mutable {
-                                                      h2->release_peer_to_pool(sid, std::move(p));
-                                                  });
+                                       // 移交判定必须在协程末尾同步做：已入队的 peer 由发送环出队点收尾。
+                                       // 放进 post 里再读，看到的 send_queued 可能属于回收后的下一条流。
+                                       if (!sp->h2send.send_queued)
+                                       {
+                                           asio::post(peer_session->strand_,
+                                                      [h2, sid, p = std::move(sp)]() mutable {
+                                                          h2->release_peer_to_pool(sid, std::move(p));
+                                                      });
+                                       }
                                    },
                                    asio::detached);
                 }
@@ -3738,10 +3795,15 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                                        {
                                            DEBUG_LOG("http2 501 send aborted stream %u", sid);
                                        }
-                                       asio::post(peer_session->strand_,
-                                                  [h2, sid, p = std::move(sp)]() mutable {
-                                                      h2->release_peer_to_pool(sid, std::move(p));
-                                                  });
+                                       // 移交判定必须在协程末尾同步做：已入队的 peer 由发送环出队点收尾。
+                                       // 放进 post 里再读，看到的 send_queued 可能属于回收后的下一条流。
+                                       if (!sp->h2send.send_queued)
+                                       {
+                                           asio::post(peer_session->strand_,
+                                                      [h2, sid, p = std::move(sp)]() mutable {
+                                                          h2->release_peer_to_pool(sid, std::move(p));
+                                                      });
+                                       }
                                    },
                                    asio::detached);
                 }
@@ -3761,10 +3823,15 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                                            // 绕过本连接池的在途定时器检查。
                                            DEBUG_LOG("http2loop aborted stream %u", sid);
                                        }
-                                       asio::post(peer_session->strand_,
-                                                  [h2, sid, p = std::move(sp)]() mutable {
-                                                      h2->release_peer_to_pool(sid, std::move(p));
-                                                  });
+                                       // 移交判定必须在协程末尾同步做：已入队的 peer 由发送环出队点收尾。
+                                       // 放进 post 里再读，看到的 send_queued 可能属于回收后的下一条流。
+                                       if (!sp->h2send.send_queued)
+                                       {
+                                           asio::post(peer_session->strand_,
+                                                      [h2, sid, p = std::move(sp)]() mutable {
+                                                          h2->release_peer_to_pool(sid, std::move(p));
+                                                      });
+                                       }
                                    },
                                    asio::detached);
                 }

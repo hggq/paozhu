@@ -343,7 +343,6 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     // 每个 HTTP/2 流独立保存发送进度；完成通知和补读状态随流创建、随清理复位。
     struct h2send_state_t
     {
-        std::shared_ptr<asio::steady_timer> completion_timer;
         std::int64_t send_window  = 0;         // 累计发送额度：初始窗口 + 收到的 WINDOW_UPDATE + SETTINGS 调整
         std::uint64_t send_totoal_bytes = 0;   // 累计已发送正文字节数；send_window - send_totoal_bytes - send_reserved 为剩余额度
         std::uint64_t send_reserved = 0;        // 已预留但尚未提交为已发送的正文字节数
@@ -361,6 +360,8 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         bool completion_done        = false;
         bool send_queued            = false;
         bool in_batch               = false;
+        // 已交回本连接池 idle：入队即移交后同一 peer 有两个归还点，靠它挡住第二次归还。
+        bool pool_returned          = false;
         void reset();
     } h2send;
     std::atomic<unsigned int> h2_control_frames_pending{0};

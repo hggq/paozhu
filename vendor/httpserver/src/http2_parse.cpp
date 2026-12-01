@@ -6073,6 +6073,10 @@ std::shared_ptr<httppeer> http2parse::acquire_peer_from_pool()
     {
         auto p = std::move(peer_pool.idle.back());
         peer_pool.idle.pop_back();
+        // pool_returned 表示「此刻停在池里」，不是对象的永久属性：归还点在 reset_for_reuse
+        // 之后才置真，取出时必须清掉，否则本流的归还被身份闸门挡掉，peer 在控制帧还挂在
+        // 链表上时就被销毁，尾部若干 DATA 帧静默丢失（无 RST、无 GOAWAY）。
+        p->h2send.pool_returned = false;
         return p;
     }
     // 本连接池空了，兜底走全局 acquire_peer。返回的 shared_ptr 自带回收 deleter，
@@ -6082,6 +6086,15 @@ std::shared_ptr<httppeer> http2parse::acquire_peer_from_pool()
 
 void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer> p)
 {
+    // 归还点有两个：发送环出队点与响应协程末尾（入队即移交后二者可能都跑到）。
+    // 重复归还等于把同一个 peer 插两次进 idle，下一条流就会和旧流共用一个对象，
+    // 所以在这里按身份挡一次：已交回池子（pool_returned）或 stream_id 已被
+    // reset_for_reuse 归零/改成新流的 id，说明本次移交的已经不是这条流的持有者。
+    if (p->h2send.pool_returned || p->stream_id != sid)
+    {
+        DEBUG_LOG("http2 release skipped stream %u peer %u", sid, p->stream_id);
+        return;
+    }
     bool control_cleanup_pending = p->h2send.control_cleanup_pending;
     if (!control_cleanup_pending && p->socket_session &&
         p->h2_control_frames_pending.load(std::memory_order_acquire) != 0)
@@ -6145,6 +6158,7 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
         return;
     }
     peer_pool.release_total++;
+    p->h2send.pool_returned = true;
     peer_pool.idle.push_back(std::move(p));
 }
 }// namespace http

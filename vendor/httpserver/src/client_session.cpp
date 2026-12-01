@@ -798,28 +798,13 @@ bool client_session::http2_send_queue_add(std::shared_ptr<httppeer> peer)
         isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed))
         return false;
 
-    auto timer = std::make_shared<asio::steady_timer>(strand_);
-    timer->expires_after(std::chrono::hours(8));
-    peer->h2send.completion_timer = std::move(timer);
-    peer->h2send.send_queued = true;
-
+    // 先入队再置旗：push_back 抛异常时 peer 不在环里，响应协程末尾的移交判定
+    // 才能看到 send_queued == false 并把它放回池子。同 strand 上没有别的协程能插进来。
+    httppeer *queued = peer.get();
     http2_send_queue.push_back(std::move(peer));
+    queued->h2send.send_queued = true;
     wake_ring_consumer();
     return true;
-}
-
-asio::awaitable<bool> client_session::http2_wait_peer_completion(const std::shared_ptr<httppeer> &peer)
-{
-    auto timer = peer->h2send.completion_timer;
-    if (!timer) co_return false;
-    auto [wait_ec] = co_await timer->async_wait(asio::as_tuple(asio::use_awaitable));
-    (void)wait_ec;
-    if (!peer->h2send.completion_done)
-    {
-        http2_mark_stream_dead(peer);
-        co_return false;
-    }
-    co_return peer->isfinish && !peer->isclose.load(std::memory_order_relaxed);
 }
 
 void client_session::wake_ring_consumer()
@@ -919,7 +904,6 @@ void client_session::http2_finish_peer_refill(const std::shared_ptr<httppeer> &p
 void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> &peer, bool success)
 {
     auto &state = peer->h2send;
-    std::shared_ptr<asio::steady_timer> completion_timer;
     {
         std::lock_guard<std::mutex> lock(h2_send_window_mutex);
         if (state.completion_done) return;
@@ -930,9 +914,7 @@ void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> 
         state.send_reserved = 0;
         state.completion_done = true;
         peer->isfinish = success;
-        completion_timer = state.completion_timer;
     }
-    if (completion_timer) completion_timer->cancel();
 }
 
 void client_session::http2_cancel_all_pending_peers(bool wake)
