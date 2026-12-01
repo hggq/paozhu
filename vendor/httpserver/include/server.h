@@ -258,6 +258,8 @@ class httpserver
     // Abort one stream: mark dead + RST(CANCEL), discard any queued DATA.
     asio::awaitable<void> http2_abort_stream(std::shared_ptr<httppeer> &peer, unsigned int sid);
     // File pull producer: own the handle, read the first chunk, then enqueue the peer.
+    // 返回 true = peer 已移交发送环，调用方不得再读写它（清场与回池由环的出队点负责）；
+    // 返回 false = 未入队，peer 仍归调用方，由协程末尾的 send_queued 检查兜底释放。
     asio::awaitable<bool> http2_send_file(std::shared_ptr<httppeer> peer,
                                           std::unique_ptr<std::FILE, int (*)(std::FILE *)> fp,
                                           unsigned long long offset, unsigned long long total);

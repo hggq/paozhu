@@ -831,24 +831,30 @@ void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, 
     else if (!isclose.load(std::memory_order_relaxed) && !http2_closing.load(std::memory_order_relaxed))
     {
         // RST 重试独立于正常 DATA 队列，死流因此不会再次成为可运行 peer。
+        // 捕获 sid 快照防止 2 秒内 peer 退役-回池-被新流复用后误杀新流；
+        // peer 可能经全局池挂到别的连接且分得相同 sid，身份判据须同时核 socket_session。
+        const unsigned int sid = peer->stream_id;
         ++http2_rst_retry_count;
         try
         {
             asio::co_spawn(strand_,
-                [self = shared_from_this(), peer]() mutable -> asio::awaitable<void>
+                [self = shared_from_this(), peer, sid]() mutable -> asio::awaitable<void>
                 {
                     auto &retry_state = peer->h2send;
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                     asio::steady_timer timer(co_await asio::this_coro::executor);
                     try
                     {
+                        // peer 身份未易主（同连接同流）才继续重试
                         while (retry_state.rst_pending && !retry_state.rst_sent &&
                                !retry_state.completion_done &&
+                               peer->stream_id == sid &&
+                               peer->socket_session.get() == self.get() &&
                                peer->is_rst_stream.load(std::memory_order_acquire) &&
                                !self->isclose.load(std::memory_order_relaxed) &&
                                !self->http2_closing.load(std::memory_order_relaxed))
                         {
-                            if (self->push_rst_stream(peer->stream_id, retry_state.rst_error_code, peer))
+                            if (self->push_rst_stream(sid, retry_state.rst_error_code, peer))
                             {
                                 retry_state.rst_sent = true;
                                 break;
@@ -862,10 +868,15 @@ void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, 
                     catch (...)
                     {
                     }
-                    retry_state.rst_pending = false;
+                    // peer 已被复用（同连接换流或经全局池换连接）：h2send.reset() 已清零，
+                    // 不能对新流做 rst_pending 清位或 complete_active_peer
+                    if (peer->stream_id == sid && peer->socket_session.get() == self.get())
+                    {
+                        retry_state.rst_pending = false;
+                        if (!retry_state.in_batch)
+                            self->http2_complete_active_peer(peer, false);
+                    }
                     --self->http2_rst_retry_count;
-                    if (!retry_state.in_batch)
-                        self->http2_complete_active_peer(peer, false);
                 },
                 asio::detached);
         }
@@ -907,9 +918,17 @@ void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> 
     {
         std::lock_guard<std::mutex> lock(h2_send_window_mutex);
         if (state.completion_done) return;
+        const auto reserved_now = http2_send_reserved.load(std::memory_order_relaxed);
+        if (state.send_reserved > reserved_now)
+        {
+            // 归还量超出会话预留总额：这份预留已被别的路径冲过，钳制只防无符号回绕
+            DEBUG_LOG("http2 complete peer %u refund %llu over session reserved %llu",
+                      peer->stream_id,
+                      static_cast<unsigned long long>(state.send_reserved),
+                      static_cast<unsigned long long>(reserved_now));
+        }
         http2_send_reserved.fetch_sub(std::min<unsigned long long>(
-            state.send_reserved, http2_send_reserved.load(std::memory_order_relaxed)),
-            std::memory_order_relaxed);
+            state.send_reserved, reserved_now), std::memory_order_relaxed);
         state.in_batch = false;
         state.send_reserved = 0;
         state.completion_done = true;
@@ -989,12 +1008,17 @@ bool client_session::http2_apply_initial_window_size(unsigned int size, const ht
     const auto delta = static_cast<std::int64_t>(size) - static_cast<std::int64_t>(old_size);
     if (delta != 0)
     {
+        // RFC 9113 §6.9.2: SETTINGS_INITIAL_WINDOW_SIZE 减小可使流窗口变负，发送方
+        // 在新 WINDOW_UPDATE 前停发该流 DATA 即可，无须升级为连接级错误。
+        // Delete negative-window rejection per RFC 9113 §6.9.2: reducing
+        // INITIAL_WINDOW_SIZE may push a stream window below zero; the sender simply
+        // stops emitting DATA on that stream until WINDOW_UPDATE catches up.
         auto valid = [delta](const httppeer *peer) {
             const auto remaining = h2_window_remaining(peer->h2send.send_window,
                                                        peer->h2send.send_totoal_bytes);
-            if (delta > 0 && remaining > CONST_HTTP2_MAX_WINDOW - delta) return false;
-            if (peer->h2send.send_window < -delta) return false;
-            return true;
+            // 仅保留上限校验：delta > 0 时 remaining + delta 不得超 CONST_HTTP2_MAX_WINDOW。
+            // Keep only the upper-bound check: when delta > 0, remaining + delta must stay within MAX_WINDOW.
+            return !(delta > 0 && remaining > CONST_HTTP2_MAX_WINDOW - delta);
         };
         for (auto &item : parser.http_data)
             if (!item.second->h2send.stream_is_dead && !valid(item.second.get())) return false;
@@ -1075,8 +1099,15 @@ void client_session::http2_mark_stream_dead(const std::shared_ptr<httppeer> &pee
     if (!state.stream_is_dead)
     {
         state.stream_is_dead = true;
-        state.control_cleanup_pending = true;
-        ++http2_control_cleanup_count;
+        // 对齐 release_peer_to_pool 的置位条件：仅当本 peer 有控制帧待清且
+        // 尚未置位时才累加计数，避免与 release_peer_to_pool 先后触发时
+        // http2_control_cleanup_count 被 ++ 两次但只 -- 一次的不对称泄漏。
+        if (!state.control_cleanup_pending &&
+            peer->h2_control_frames_pending.load(std::memory_order_acquire) != 0)
+        {
+            state.control_cleanup_pending = true;
+            ++http2_control_cleanup_count;
+        }
         peer->isclose.store(true, std::memory_order_release);
     }
     if (!state.in_batch && !state.rst_pending)

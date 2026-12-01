@@ -221,6 +221,8 @@ static void http2_shutdown_control_frames(const std::shared_ptr<client_session> 
 {
     peer_session->http2_closing.store(true, std::memory_order_release);
     peer_session->isclose.store(true, std::memory_order_release);
+    // complete 要拿窗口锁，链表锁内不嵌套调用；收账后出锁统一做
+    std::vector<std::shared_ptr<httppeer>> dead_peers;
     std::unique_lock<std::mutex> control_lock(peer_session->http2_send_control_frame_mutex);
     while (!peer_session->http2_send_control_frame_list.empty())
     {
@@ -248,13 +250,15 @@ static void http2_shutdown_control_frames(const std::shared_ptr<client_session> 
         {
             assert(peer->h2_control_frames_pending.load(std::memory_order_acquire) > 0);
             peer->h2_control_frames_pending.fetch_sub(1, std::memory_order_release);
-            peer_session->http2_complete_active_peer(peer, false);
+            dead_peers.push_back(peer);
         }
         peer_session->http2_send_control_frame_list.erase(it);
     }
     peer_session->http2_control_write_active.store(false, std::memory_order_release);
     peer_session->http2_control_frames_ready.store(false, std::memory_order_release);
     control_lock.unlock();
+    for (const auto &dead_peer : dead_peers)
+        peer_session->http2_complete_active_peer(dead_peer, false);
     http2_clear_control_stream_indexes(peer_session, parser);
 }
 
@@ -2834,6 +2838,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 std::unique_lock<std::mutex> control_lock(peer_session->http2_send_control_frame_mutex);
                 constexpr std::size_t CONTROL_BATCH_MAX = BATCH_MAX;
                 std::vector<unsigned char> temp_send_fr;
+                // complete 要拿窗口锁，链表锁内不嵌套调用；这里收账，出锁统一做
+                std::vector<std::shared_ptr<httppeer>> control_dead_peers;
                 std::size_t control_peer_count = 0;
                 control_write_bytes.fill(0);
                 control_pending_counted.fill(false);
@@ -2884,7 +2890,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                             {
                                 assert(peer->h2_control_frames_pending.load(std::memory_order_acquire) > 0);
                                 peer->h2_control_frames_pending.fetch_sub(1, std::memory_order_release);
-                                peer_session->http2_complete_active_peer(peer, false);
+                                control_dead_peers.push_back(peer);
                                 peer_session->http2_send_control_frame_list.erase(it);
                                 continue;
                             }
@@ -2900,15 +2906,25 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 peer_session->http2_control_frames_ready.store(
                     !peer_session->http2_send_control_frame_list.empty(), std::memory_order_release);
                 control_lock.unlock();
+                // complete 内部拿窗口锁：统一放在链表锁放开之后（同一 strand 步内，无挂起点，
+                // 延后这半拍对协程外的观察者不可见）。重复条目靠 completion_done 短路幂等。
+                for (const auto &dead_peer : control_dead_peers)
+                    peer_session->http2_complete_active_peer(dead_peer, false);
                 if (control_drop_credit != 0)
                 {
-                    // 丢弃帧的预留在这里归还会话额度。锁序与写出提交那一段一致（先放链表锁再拿窗口锁），
-                    // 且必须在 async_write 之前完成：写出会挂起本协程，别的线程只在窗口锁里改账。
+                    // 丢弃帧的预留在这里归还会话额度。链表锁与窗口锁互不嵌套：链表账在锁内收攒，
+                    // 出锁才碰窗口；且必须在 async_write 之前完成：写出会挂起本协程，别的线程只在窗口锁里改账。
                     std::lock_guard<std::mutex> drop_lock(peer_session->h2_send_window_mutex);
+                    const auto reserved_now = peer_session->http2_send_reserved.load(std::memory_order_relaxed);
+                    if (control_drop_credit > reserved_now)
+                    {
+                        // 冲账大于会话预留总额：入链预留与丢弃口径已经对不上，钳制只防无符号回绕
+                        DEBUG_LOG("http2 drop credit %llu over session reserved %llu",
+                                  static_cast<unsigned long long>(control_drop_credit),
+                                  static_cast<unsigned long long>(reserved_now));
+                    }
                     peer_session->http2_send_reserved.fetch_sub(
-                        std::min<std::uint64_t>(
-                            control_drop_credit,
-                            peer_session->http2_send_reserved.load(std::memory_order_relaxed)),
+                        std::min<std::uint64_t>(control_drop_credit, reserved_now),
                         std::memory_order_relaxed);
                     control_drop_credit = 0;
                 }
@@ -2935,11 +2951,28 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                         if (!peer || written == 0) continue;
                         std::lock_guard<std::mutex> lock(peer_session->h2_send_window_mutex);
                         peer_session->http2_send_totoal_bytes.fetch_add(written, std::memory_order_relaxed);
-                        const auto stream_reserved = std::min<std::uint64_t>(peer->h2send.send_reserved, written);
+                        const auto peer_reserved = peer->h2send.send_reserved;
+                        const auto stream_reserved = std::min<std::uint64_t>(peer_reserved, written);
+                        if (stream_reserved != written)
+                        {
+                            // 写出量超出该 peer 自己的预留：这帧没在它账上足额预留过
+                            DEBUG_LOG("http2 ctrl commit peer %u reserved %llu < written %llu",
+                                      peer->stream_id,
+                                      static_cast<unsigned long long>(peer_reserved),
+                                      static_cast<unsigned long long>(written));
+                        }
                         peer->h2send.send_reserved -= stream_reserved;
+                        const auto reserved_now = peer_session->http2_send_reserved.load(std::memory_order_relaxed);
+                        if (stream_reserved > reserved_now)
+                        {
+                            // 会话预留已被别的路径提前冲掉，钳制只防无符号回绕
+                            DEBUG_LOG("http2 ctrl commit peer %u credit %llu over session reserved %llu",
+                                      peer->stream_id,
+                                      static_cast<unsigned long long>(stream_reserved),
+                                      static_cast<unsigned long long>(reserved_now));
+                        }
                         peer_session->http2_send_reserved.fetch_sub(
-                            std::min<std::uint64_t>(
-                                stream_reserved, peer_session->http2_send_reserved.load(std::memory_order_relaxed)),
+                            std::min<std::uint64_t>(stream_reserved, reserved_now),
                             std::memory_order_relaxed);
                         peer->h2send.send_totoal_bytes += written;
                     }
@@ -3125,12 +3158,29 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 if (batch_reserved[i] != 0)
                 {
                     peer_session->http2_send_totoal_bytes.fetch_add(batch_reserved[i], std::memory_order_relaxed);
+                    const auto peer_reserved = state.send_reserved;
                     const auto stream_reserved = std::min<std::uint64_t>(
-                        state.send_reserved, batch_reserved[i]);
+                        peer_reserved, batch_reserved[i]);
+                    if (stream_reserved != batch_reserved[i])
+                    {
+                        // 本批写出量超出该 peer 自己的预留：批内预留与写出对不上
+                        DEBUG_LOG("http2 batch commit peer %u reserved %llu < written %llu",
+                                  peer->stream_id,
+                                  static_cast<unsigned long long>(peer_reserved),
+                                  static_cast<unsigned long long>(batch_reserved[i]));
+                    }
                     state.send_reserved -= stream_reserved;
+                    const auto reserved_now = peer_session->http2_send_reserved.load(std::memory_order_relaxed);
+                    if (stream_reserved > reserved_now)
+                    {
+                        // 会话预留已被别的路径提前冲掉，钳制只防无符号回绕
+                        DEBUG_LOG("http2 batch commit peer %u credit %llu over session reserved %llu",
+                                  peer->stream_id,
+                                  static_cast<unsigned long long>(stream_reserved),
+                                  static_cast<unsigned long long>(reserved_now));
+                    }
                     peer_session->http2_send_reserved.fetch_sub(
-                        std::min<std::uint64_t>(
-                            stream_reserved, peer_session->http2_send_reserved.load(std::memory_order_relaxed)),
+                        std::min<std::uint64_t>(stream_reserved, reserved_now),
                         std::memory_order_relaxed);
                     state.send_totoal_bytes += batch_reserved[i];
                 }
@@ -3173,6 +3223,15 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                         }
                         else
                         {
+                            // begin_refill 失败：与下方 co_spawn 抛异常路径保持一致，
+                            // 发 RST + 标死，避免客户端看到流永不终止、一直等 DATA。
+                            // Keep semantics aligned with the co_spawn catch branch
+                            // below; the client must see a terminal signal (RST) rather
+                            // than a silent hang.
+                            peer->h2file.reset();
+                            if (!peer->isclose.load(std::memory_order_relaxed))
+                                peer_session->http2_mark_peer_rst(peer, CONST_HTTP2_STREAM_ERROR_CANCEL);
+                            peer_session->http2_mark_stream_dead(peer);
                             peer_session->http2_complete_active_peer(peer, false);
                         }
                     }
@@ -3230,6 +3289,9 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
         peer_session->cancel();
     }
 
+    // 写出抛异常跳到这里时，已 enter_send_batch 的 peer 还挂着 in_batch、pending 未减
+    //（成功路径的 leave/fetch_sub 在写之后）。链表锁已随循环作用域析构，这里补减
+    //（control_pending_counted 防与成功路径重复）、退批并冲账，下方 shutdown/cancel 再清余队。
     for (std::size_t i = 0; i < control_write_peers.size(); ++i)
     {
         const auto &peer = control_write_peers[i];
