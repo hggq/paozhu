@@ -6110,7 +6110,9 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
     {
         peer_pool.discard_total++;
         p->no_repool = true;
-        p->h2file.reset();
+        // 补读作业在线程池里拿着裸 FILE*，h2file 只能在 refill_running 结束后由 peer 析构关掉。
+        if (!p->h2send.refill_running)
+            p->h2file.reset();
         return;
     }
     // user_code_handler_call 是 fastcgi 回调队列，不能让新请求继承。
@@ -6119,7 +6121,8 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
     {
         peer_pool.discard_total++;
         p->no_repool = true;
-        p->h2file.reset();
+        if (!p->h2send.refill_running)
+            p->h2file.reset();
         return;
     }
 
