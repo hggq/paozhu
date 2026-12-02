@@ -343,9 +343,15 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     // 每个 HTTP/2 流独立保存发送进度；完成通知和补读状态随流创建、随清理复位。
     struct h2send_state_t
     {
-        std::int64_t send_window  = 0;         // 累计发送额度：初始窗口 + 收到的 WINDOW_UPDATE + SETTINGS 调整
-        std::uint64_t send_totoal_bytes = 0;   // 累计已发送正文字节数；send_window - send_totoal_bytes - send_reserved 为剩余额度
-        std::uint64_t send_reserved = 0;        // 已预留但尚未提交为已发送的正文字节数
+        // send_window / send_totoal_bytes 只在连接 strand 上写（解析、发送环提交）；
+        // send_reserved 有多个写者（strand 发送环 + ThreadPool 上的同步正文），
+        // 预留一律走 CAS（见 h2_reserve_credit），提交侧 total 先加、reserved 后放。
+        // send_window/send_totoal_bytes are written on the connection strand only;
+        // send_reserved has strand and ThreadPool writers, so reservations use CAS and
+        // commits add total before releasing reserved.
+        std::atomic<std::int64_t> send_window{0};
+        std::atomic<std::uint64_t> send_totoal_bytes{0};
+        std::atomic<std::uint64_t> send_reserved{0};
         std::uint64_t send_pos = 0;            // 当前正文偏移，补读后归零
         std::string send_content;
         bool is_send_content        = false;

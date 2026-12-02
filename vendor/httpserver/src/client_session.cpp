@@ -916,21 +916,25 @@ void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> 
 {
     auto &state = peer->h2send;
     {
+        // 保留锁：保护 http2_send_reserved 的 load + fetch_sub 原子归还序列
+        // Retain lock: protects the atomic refund sequence (load + fetch_sub on http2_send_reserved).
         std::lock_guard<std::mutex> lock(h2_send_window_mutex);
         if (state.completion_done) return;
         const auto reserved_now = http2_send_reserved.load(std::memory_order_relaxed);
-        if (state.send_reserved > reserved_now)
+        const auto peer_reserved = state.send_reserved.load(std::memory_order_relaxed);
+        if (peer_reserved > reserved_now)
         {
             // 归还量超出会话预留总额：这份预留已被别的路径冲过，钳制只防无符号回绕
             DEBUG_LOG("http2 complete peer %u refund %llu over session reserved %llu",
                       peer->stream_id,
-                      static_cast<unsigned long long>(state.send_reserved),
+                      static_cast<unsigned long long>(peer_reserved),
                       static_cast<unsigned long long>(reserved_now));
         }
-        http2_send_reserved.fetch_sub(std::min<unsigned long long>(
-            state.send_reserved, reserved_now), std::memory_order_relaxed);
+        const auto refund = std::min<unsigned long long>(peer_reserved, reserved_now);
+        if (refund != 0)
+            http2_send_reserved.fetch_sub(refund, std::memory_order_relaxed);
         state.in_batch = false;
-        state.send_reserved = 0;
+        state.send_reserved.store(0, std::memory_order_relaxed);
         state.completion_done = true;
         peer->isfinish = success;
     }
@@ -1001,6 +1005,53 @@ static std::int64_t h2_window_visible(std::int64_t total_window,
     return static_cast<std::int64_t>(available - reserved);
 }
 
+// 两级（会话 + 流）额度预留的 CAS 重试。同步流式发送（send_body/send_chunk）会在
+// ThreadPool 线程上与发送环并发，check-then-reserve 不能只靠 fetch_add——双写者各按
+// 陈旧 available 全额预留会超窗，对端按 FLOW_CONTROL_ERROR 复位。CAS 保证每级预留总量
+// 不超过可见额度；预留不足只回退重试（少订安全），绝不多订。
+// Two-level CAS reservation: pool-thread streaming sends run concurrently with the
+// ring loop, so check-then-reserve must be a compare-exchange retry, never a plain
+// load + fetch_add. Under-booking is safe (retry later); over-booking breaks flow control.
+unsigned long long client_session::h2_reserve_credit(const std::shared_ptr<httppeer> &peer,
+                                                     unsigned long long want)
+{
+    unsigned long long got = 0;
+    auto cur = http2_send_reserved.load(std::memory_order_relaxed);
+    for (;;)
+    {
+        const auto conn_available = h2_window_visible(http2_send_window.load(std::memory_order_relaxed),
+                                                      http2_send_totoal_bytes.load(std::memory_order_relaxed),
+                                                      cur);
+        got = conn_available > 0 ? std::min<unsigned long long>(want, static_cast<unsigned long long>(conn_available)) : 0;
+        if (got == 0) return 0;
+        const auto next = cur + got;
+        if (http2_send_reserved.compare_exchange_weak(cur, next, std::memory_order_relaxed))
+            break;
+    }
+    unsigned long long stream_got = 0;
+    auto scur = peer->h2send.send_reserved.load(std::memory_order_relaxed);
+    for (;;)
+    {
+        const auto stream_available = peer->h2send.stream_is_dead
+                                          ? 0
+                                          : h2_window_visible(peer->h2send.send_window.load(std::memory_order_relaxed),
+                                                              peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed),
+                                                              scur);
+        stream_got = stream_available > 0 ? std::min<unsigned long long>(got, static_cast<unsigned long long>(stream_available)) : 0;
+        if (stream_got == 0) break;
+        const auto next = scur + stream_got;
+        if (peer->h2send.send_reserved.compare_exchange_weak(scur, next, std::memory_order_relaxed))
+        {
+            if (stream_got != got)
+                http2_send_reserved.fetch_sub(got - stream_got, std::memory_order_relaxed);
+            return stream_got;
+        }
+    }
+    // 流级不够或流已死：把会话级预留原样退回。
+    http2_send_reserved.fetch_sub(got, std::memory_order_relaxed);
+    return 0;
+}
+
 bool client_session::http2_apply_initial_window_size(unsigned int size, const http2parse &parser)
 {
     std::lock_guard<std::mutex> lock(h2_send_window_mutex);
@@ -1014,8 +1065,8 @@ bool client_session::http2_apply_initial_window_size(unsigned int size, const ht
         // INITIAL_WINDOW_SIZE may push a stream window below zero; the sender simply
         // stops emitting DATA on that stream until WINDOW_UPDATE catches up.
         auto valid = [delta](const httppeer *peer) {
-            const auto remaining = h2_window_remaining(peer->h2send.send_window,
-                                                       peer->h2send.send_totoal_bytes);
+            const auto remaining = h2_window_remaining(peer->h2send.send_window.load(std::memory_order_relaxed),
+                                                       peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed));
             // 仅保留上限校验：delta > 0 时 remaining + delta 不得超 CONST_HTTP2_MAX_WINDOW。
             // Keep only the upper-bound check: when delta > 0, remaining + delta must stay within MAX_WINDOW.
             return !(delta > 0 && remaining > CONST_HTTP2_MAX_WINDOW - delta);
@@ -1026,7 +1077,7 @@ bool client_session::http2_apply_initial_window_size(unsigned int size, const ht
             if (auto peer = item.second.lock(); peer && !peer->h2send.stream_is_dead && !valid(peer.get())) return false;
 
         auto apply = [delta](httppeer *peer) {
-            if (!peer->h2send.stream_is_dead) peer->h2send.send_window += delta;
+            if (!peer->h2send.stream_is_dead) peer->h2send.send_window.fetch_add(delta, std::memory_order_relaxed);
         };
         for (auto &item : parser.http_data) apply(item.second.get());
         for (auto &item : parser.http_data_weak)
@@ -1273,24 +1324,10 @@ unsigned int client_session::http2_send_data_payload(const std::shared_ptr<httpp
             std::min(remote_max_frame_size.load(), static_cast<unsigned int>(CONST_HTTP2_SEND_FRAME_BUF));
         const size_t want      = std::min(payload.size() - off, static_cast<size_t>(cap));
         unsigned long long got = 0;
+        if (!peer->h2send.stream_is_dead)
         {
-            std::lock_guard<std::mutex> lock(h2_send_window_mutex);
-            if (!peer->h2send.stream_is_dead)
-            {
-                const auto stream_available = h2_window_visible(peer->h2send.send_window,
-                                                                peer->h2send.send_totoal_bytes,
-                                                                peer->h2send.send_reserved);
-                const auto conn_available = h2_window_visible(http2_send_window.load(std::memory_order_relaxed),
-                                                              http2_send_totoal_bytes.load(std::memory_order_relaxed),
-                                                              http2_send_reserved.load(std::memory_order_relaxed));
-                const auto available = std::min(stream_available, conn_available);
-                if (available > 0)
-                {
-                    got = std::min<unsigned long long>(want, static_cast<unsigned long long>(available));
-                    peer->h2send.send_reserved += got;
-                    http2_send_reserved.fetch_add(got, std::memory_order_relaxed);
-                }
-            }
+            // CAS 两级预留：本函数可从 ThreadPool 线程进入，与发送环并发（见 h2_reserve_credit）
+            got = h2_reserve_credit(peer, want);
         }
         // 非阻塞：窗口不够就把已收字节数还给调用方，由它决定稍后再发；停等只在 ring loop。
         if (got == 0)
@@ -1392,24 +1429,10 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
             std::min(remote_max_frame_size.load(), static_cast<unsigned int>(CONST_HTTP2_SEND_FRAME_BUF));
         const size_t want      = std::min(payload.size() - off, static_cast<size_t>(cap));
         unsigned long long got = 0;
+        if (!peer->h2send.stream_is_dead)
         {
-            std::lock_guard<std::mutex> lock(h2_send_window_mutex);
-            if (!peer->h2send.stream_is_dead)
-            {
-                const auto stream_available = h2_window_visible(peer->h2send.send_window,
-                                                                peer->h2send.send_totoal_bytes,
-                                                                peer->h2send.send_reserved);
-                const auto conn_available = h2_window_visible(http2_send_window.load(std::memory_order_relaxed),
-                                                              http2_send_totoal_bytes.load(std::memory_order_relaxed),
-                                                              http2_send_reserved.load(std::memory_order_relaxed));
-                const auto available = std::min(stream_available, conn_available);
-                if (available > 0)
-                {
-                    got = std::min<unsigned long long>(want, static_cast<unsigned long long>(available));
-                    peer->h2send.send_reserved += got;
-                    http2_send_reserved.fetch_add(got, std::memory_order_relaxed);
-                }
-            }
+            // CAS 两级预留：与 ThreadPool 线程上的同步预留并发（见 h2_reserve_credit）
+            got = h2_reserve_credit(peer, want);
         }
         if (got == 0)
         {

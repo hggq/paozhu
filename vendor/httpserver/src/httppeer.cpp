@@ -2377,9 +2377,9 @@ void httppeer::clear_control_cleanup_pending()   { h2send.control_cleanup_pendin
 void httppeer::h2send_state_t::reset()
 {
     assert(!send_queued && !in_batch && !refill_pending && !refill_running && !control_cleanup_pending);
-    send_window = 0;
-    send_totoal_bytes = 0;
-    send_reserved = 0;
+    send_window.store(0, std::memory_order_relaxed);
+    send_totoal_bytes.store(0, std::memory_order_relaxed);
+    send_reserved.store(0, std::memory_order_relaxed);
     send_pos = 0;
     send_content.clear();
     is_send_content = false;

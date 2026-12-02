@@ -407,14 +407,14 @@ asio::awaitable<bool> httpserver::http2_send_file(std::shared_ptr<httppeer> peer
 
     peer->h2file.reset();
     const bool headers_sent = peer->h2send.headers_sent.load(std::memory_order_acquire);
-    const auto send_window = peer->h2send.send_window;
-    const auto send_totoal_bytes = peer->h2send.send_totoal_bytes;
-    const auto send_reserved = peer->h2send.send_reserved;
+    const auto send_window = peer->h2send.send_window.load(std::memory_order_relaxed);
+    const auto send_totoal_bytes = peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed);
+    const auto send_reserved = peer->h2send.send_reserved.load(std::memory_order_relaxed);
     peer->h2send.reset();
     peer->h2send.headers_sent.store(headers_sent, std::memory_order_release);
-    peer->h2send.send_window = send_window;
-    peer->h2send.send_totoal_bytes = send_totoal_bytes;
-    peer->h2send.send_reserved = send_reserved;
+    peer->h2send.send_window.store(send_window, std::memory_order_relaxed);
+    peer->h2send.send_totoal_bytes.store(send_totoal_bytes, std::memory_order_relaxed);
+    peer->h2send.send_reserved.store(send_reserved, std::memory_order_relaxed);
     peer->h2file = std::make_unique<httppeer::h2_file_state_t>(std::move(fp));
     peer->h2file->offset    = offset + first_size;
     peer->h2file->remaining = total - first_size;
@@ -2955,9 +2955,10 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     peer_session->http2_complete_active_peer(dead_peer, false);
                 if (control_drop_credit != 0)
                 {
-                    // 丢弃帧的预留在这里归还会话额度。链表锁与窗口锁互不嵌套：链表账在锁内收攒，
-                    // 出锁才碰窗口；且必须在 async_write 之前完成：写出会挂起本协程，别的线程只在窗口锁里改账。
-                    std::lock_guard<std::mutex> drop_lock(peer_session->h2_send_window_mutex);
+                    // 丢弃帧的预留在这里归还会话额度。http2_send_reserved 是 atomic，
+                    // 本协程独占写入，无需额外锁。
+                    // Refund reserved credit for dropped frames. http2_send_reserved is atomic
+                    // and this coroutine is the sole writer.
                     const auto reserved_now = peer_session->http2_send_reserved.load(std::memory_order_relaxed);
                     if (control_drop_credit > reserved_now)
                     {
@@ -2992,9 +2993,14 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                         const auto &peer = control_write_peers[i];
                         const auto written = control_write_bytes[i];
                         if (!peer || written == 0) continue;
-                        std::lock_guard<std::mutex> lock(peer_session->h2_send_window_mutex);
+                        // strand 内串行 + atomic；total 必须先于 reserved 释放：
+                        // 提交瞬态只能让 visible 显得偏小（保守），不能让 strand 外的
+                        // 同步流式预留（client_session CAS 路径）读到虚增额度。
+                        // Commit total before releasing reserved so the transient never
+                        // inflates visible credit for out-of-strand reservers.
                         peer_session->http2_send_totoal_bytes.fetch_add(written, std::memory_order_relaxed);
-                        const auto peer_reserved = peer->h2send.send_reserved;
+                        peer->h2send.send_totoal_bytes.fetch_add(written, std::memory_order_relaxed);
+                        const auto peer_reserved = peer->h2send.send_reserved.load(std::memory_order_relaxed);
                         const auto stream_reserved = std::min<std::uint64_t>(peer_reserved, written);
                         if (stream_reserved != written)
                         {
@@ -3004,7 +3010,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                                       static_cast<unsigned long long>(peer_reserved),
                                       static_cast<unsigned long long>(written));
                         }
-                        peer->h2send.send_reserved -= stream_reserved;
+                        peer->h2send.send_reserved.fetch_sub(stream_reserved, std::memory_order_relaxed);
                         const auto reserved_now = peer_session->http2_send_reserved.load(std::memory_order_relaxed);
                         if (stream_reserved > reserved_now)
                         {
@@ -3017,7 +3023,6 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                         peer_session->http2_send_reserved.fetch_sub(
                             std::min<std::uint64_t>(stream_reserved, reserved_now),
                             std::memory_order_relaxed);
-                        peer->h2send.send_totoal_bytes += written;
                     }
                     for (std::size_t i = 0; i < control_peer_count; ++i)
                     {
@@ -3037,7 +3042,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
 
             batch_size = 0;
             batch_reserved.fill(0);
-            std::unique_lock<std::mutex> window_lock(peer_session->h2_send_window_mutex);
+            // atomic load 各字段，无需锁保护遍历窗口；值可能陈旧，下轮重算即可
+            // Atomic loads for window checks; stale values are harmless, next iteration rechecks.
             for (auto it = peer_session->http2_send_queue.begin();
                  it != peer_session->http2_send_queue.end() && batch_size < batch.size(); ++it)
             {
@@ -3057,14 +3063,15 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                         peer_session->http2_send_totoal_bytes.load(std::memory_order_relaxed),
                         peer_session->http2_send_reserved.load(std::memory_order_relaxed));
                     const auto stream_available = http2_send_window_visible(
-                        state.send_window, state.send_totoal_bytes, state.send_reserved);
+                        state.send_window.load(std::memory_order_relaxed),
+                        state.send_totoal_bytes.load(std::memory_order_relaxed),
+                        state.send_reserved.load(std::memory_order_relaxed));
                     if (conn_available <= 0 || stream_available <= 0)
                         continue;
                 }
                 batch[batch_size] = peer;
                 ++batch_size;
             }
-            window_lock.unlock();
             bool cleaned_this_iteration = false;
             if (batch_size != 0 && ++cleanup_tick >= 10)
             {
@@ -3148,23 +3155,13 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     std::uint64_t reserved_budget = 0;
                     if (data_frame_budget != 0 && frame_cap != 0)
                     {
-                        // 一批只预留一次，批内封帧不再争用窗口锁；实际写出后统一提交。
-                        std::lock_guard<std::mutex> lock(peer_session->h2_send_window_mutex);
-                        const auto conn_available = http2_send_window_visible(
-                            peer_session->http2_send_window.load(std::memory_order_relaxed),
-                            peer_session->http2_send_totoal_bytes.load(std::memory_order_relaxed),
-                            peer_session->http2_send_reserved.load(std::memory_order_relaxed));
-                        const auto stream_available = http2_send_window_visible(
-                            state.send_window, state.send_totoal_bytes, state.send_reserved);
-                        const auto available = std::min(conn_available, stream_available);
-                        if (available > 0)
-                        {
-                            const auto want = std::min<std::uint64_t>(
-                                content.size() - offset, frame_cap * data_frame_budget);
-                            reserved_budget = std::min<std::uint64_t>(want, available);
-                            state.send_reserved += reserved_budget;
-                            peer_session->http2_send_reserved.fetch_add(reserved_budget, std::memory_order_relaxed);
-                        }
+                        // 会话额度与 ThreadPool 同步正文的 CAS 预留共用计数，这里走同一个
+                        // 两级 CAS helper，不能再 check-then-reserve。
+                        // Same two-level CAS helper as pool-thread payloads: a plain
+                        // load + fetch_add here would double-book the shared counters.
+                        const auto want = std::min<std::uint64_t>(
+                            content.size() - offset, frame_cap * data_frame_budget);
+                        reserved_budget = peer_session->h2_reserve_credit(peer, want);
                     }
                     while (reserved_budget != 0 && state.send_pos < content.size() &&
                            used_frames < avg_send_fr_num[i])
@@ -3193,15 +3190,20 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     co_await asio::async_write(*peer_session->socket, asio::buffer(temp_send_fr), asio::use_awaitable);
             }
 
-            std::unique_lock<std::mutex> write_window_lock(peer_session->h2_send_window_mutex);
+            // strand 内提交；会话/流预留可与 ThreadPool 同步流式预留（CAS 循环）并发，
+            // fetch_add/fetch_sub 单项原子 + 先 total 后 reserved 的顺序保证不超发。
+            // Strand-local commit; concurrent pool-thread CAS reservations stay safe.
             for (std::size_t i = 0; i < batch_size; ++i)
             {
                 const auto &peer = batch[i];
                 auto &state = peer->h2send;
                 if (batch_reserved[i] != 0)
                 {
+                    // 与 ctrl 提交同理：total 先加、reserved 后放，瞬态只偏小不偏大。
+                    // total commits before releasing reserved; transient stays conservative.
                     peer_session->http2_send_totoal_bytes.fetch_add(batch_reserved[i], std::memory_order_relaxed);
-                    const auto peer_reserved = state.send_reserved;
+                    state.send_totoal_bytes.fetch_add(batch_reserved[i], std::memory_order_relaxed);
+                    const auto peer_reserved = state.send_reserved.load(std::memory_order_relaxed);
                     const auto stream_reserved = std::min<std::uint64_t>(
                         peer_reserved, batch_reserved[i]);
                     if (stream_reserved != batch_reserved[i])
@@ -3212,7 +3214,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                                   static_cast<unsigned long long>(peer_reserved),
                                   static_cast<unsigned long long>(batch_reserved[i]));
                     }
-                    state.send_reserved -= stream_reserved;
+                    state.send_reserved.fetch_sub(stream_reserved, std::memory_order_relaxed);
                     const auto reserved_now = peer_session->http2_send_reserved.load(std::memory_order_relaxed);
                     if (stream_reserved > reserved_now)
                     {
@@ -3225,10 +3227,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     peer_session->http2_send_reserved.fetch_sub(
                         std::min<std::uint64_t>(stream_reserved, reserved_now),
                         std::memory_order_relaxed);
-                    state.send_totoal_bytes += batch_reserved[i];
                 }
             }
-            write_window_lock.unlock();
 
             for (std::size_t i = 0; i < batch_size; ++i)
             {

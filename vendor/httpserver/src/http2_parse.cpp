@@ -443,7 +443,8 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
     steam_httppeer->httpv          = 2;
     steam_httppeer->begin_request_headers();
     steam_httppeer->socket_session = peer_session;
-    steam_httppeer->h2send.send_window = peer_session->remote_initial_window_size.load(std::memory_order_relaxed);
+    steam_httppeer->h2send.send_window.store(peer_session->remote_initial_window_size.load(std::memory_order_relaxed),
+                                              std::memory_order_relaxed);
     steam_httppeer->h2recv.recv_window = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
     // isssl 的唯一事实来源是 socket（h1 侧也是从 socket 取值）。它原先由 :scheme 的头值反推，
     // 于是明文连接上对端发索引 7（:scheme https）就能把 is_ssl() 伪造成 true，TLS 连接上发索引 6
@@ -3394,14 +3395,14 @@ void http2parse::readwinupdate(const HTTP2_PACK_DATA_T &temp_pack_data)
 
         {
             std::lock_guard<std::mutex> lock(peer_session->h2_send_window_mutex);
-            if (!h2_send_window_can_grow(peer->h2send.send_window,
-                                         peer->h2send.send_totoal_bytes,
+            if (!h2_send_window_can_grow(peer->h2send.send_window.load(std::memory_order_relaxed),
+                                         peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed),
                                          ident_stream))
             {
                 set_stream_error(40221, wu_sid, CONST_HTTP2_STREAM_ERROR_FLOW_CONTROL);
                 return;
             }
-            peer->h2send.send_window += static_cast<std::int64_t>(ident_stream);
+            peer->h2send.send_window.fetch_add(static_cast<std::int64_t>(ident_stream), std::memory_order_relaxed);
         }
         // 流级窗口抬升：只唤醒 ring loop，由它重查该流额度。
         peer_session->wake_ring_consumer();

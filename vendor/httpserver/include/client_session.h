@@ -239,6 +239,10 @@ class client_session : public std::enable_shared_from_this<client_session>
     asio::awaitable<unsigned int> async_http2_send_content_frame(std::string_view frame, std::shared_ptr<httppeer> peer);
     unsigned int http2_send_data_payload(const std::shared_ptr<httppeer> &peer, std::string_view payload, unsigned char end_flags);
     asio::awaitable<unsigned int> async_http2_send_data_payload(std::shared_ptr<httppeer> peer, std::string_view payload, unsigned char end_flags);
+    // 两级（会话 + 流）额度预留 CAS 重试：ThreadPool 上的同步正文与发送环批量切片并发共订同一计数。
+    // Two-level (session + stream) CAS credit reservation, shared by pool-thread sync payloads
+    // and the ring batch slicer.
+    unsigned long long h2_reserve_credit(const std::shared_ptr<httppeer> &peer, unsigned long long want);
     bool http2_try_push_content_raw(std::string_view frame, std::string *owned, const std::shared_ptr<httppeer> &peer);
     bool http2_push_content_raw_sync(std::string &&frame, const std::shared_ptr<httppeer> &peer);
     bool http2_push_content_raw_sync(const char *frame, unsigned int frame_size, const std::shared_ptr<httppeer> &peer);
