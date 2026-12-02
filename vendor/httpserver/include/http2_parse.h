@@ -401,7 +401,7 @@ class http2parse
     // 窗口后停发，服务端 http_post_data 永远等不到 last_pack（静默挂死）。
     // 记账拆成「连接级 + 每流」两套独立：
     //   conn_recv_window_num  连接级剩余额度，目标是 CONST_HTTP2_LOCAL_INITIAL_WINDOW
-    //   httppeer::h2recv        每流剩余额度与待补量，初值为 CONST_HTTP2_LOCAL_INITIAL_WINDOW
+    //   httppeer::h2send 块内 recv_window  每流剩余额度与待补量，初值为 CONST_HTTP2_LOCAL_INITIAL_WINDOW
     unsigned int conn_recv_window_num = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
     // 连接级窗口是否已从 RFC 初值 65535 抬到目标水位；延迟到首次消费 DATA 时抬升。
     // 连接级窗口只能用 stream id = 0 的 WINDOW_UPDATE 改变，且只抬升一次。

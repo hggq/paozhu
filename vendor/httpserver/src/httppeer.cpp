@@ -1497,7 +1497,7 @@ std::string httppeer::make_http1_header()
     http1header.append("\r\n");
 
     http1header.append("Date: ");
-    http1header.append(get_gmttime());
+    http_header_get_gmttime(0, http1header);
     http1header.append("\r\n");
 
     if (ischunked)
@@ -1664,7 +1664,10 @@ std::string httppeer::make_http2_header(unsigned char flag_code, bool index_head
 #endif
 
     make_http2_headers_static(http2header, status_code);
-    make_http2_headers_item3(http2header, "date", get_gmttime(), enc);
+    std::string h2date;
+    h2date.reserve(29);
+    http_header_get_gmttime(0, h2date);
+    make_http2_headers_item3(http2header, "date", h2date, enc);
     set_http2_headers_flag(http2header, HTTP2_HEADER_END_HEADERS | flag_code);
     // 同 make_http1_header()：chunked/SSE（ischunked）正文长度未知，不写 Content-Length；
     // 写了 0 会让对端把后续 DATA 判成 PROTOCOL_ERROR（RFC 9113 §8.1 长度必须吻合）。
@@ -2294,7 +2297,7 @@ void httppeer::clsoesend()
 void httppeer::grant_recv_window(unsigned int up_num)
 {
     if (up_num == 0) return;
-    if (h2send.stream_is_dead || isclose.load(std::memory_order_relaxed)) return;
+    if (h2s().stream_is_dead || isclose.load(std::memory_order_relaxed)) return;
     auto *sess = socket_session.get();
     if (!sess) return;
     sess->push_window_update_stream(stream_id, up_num);
@@ -2303,15 +2306,15 @@ void httppeer::grant_recv_window(unsigned int up_num)
 bool httppeer::consume_recv_window(unsigned int bytes)
 {
     if (bytes == 0) return false;
-    h2recv.recv_window -= bytes;
-    return h2recv.recv_window < CONST_HTTP2_WINDOW_UPDATE_THRESHOLD;
+    h2s().recv_window -= bytes;
+    return h2s().recv_window < CONST_HTTP2_WINDOW_UPDATE_THRESHOLD;
 }
 
 // ---- 流级发送状态自管 ----
-void httppeer::enter_send_batch()              { h2send.in_batch = true; }
-void httppeer::leave_send_batch()             { h2send.in_batch = false; }
-void httppeer::mark_refill_running()          { h2send.refill_running = true; }
-void httppeer::clear_control_cleanup_pending()   { h2send.control_cleanup_pending = false; }
+void httppeer::enter_send_batch()              { h2s().in_batch = true; }
+void httppeer::leave_send_batch()             { h2s().in_batch = false; }
+void httppeer::mark_refill_running()          { h2s().refill_running = true; }
+void httppeer::clear_control_cleanup_pending()   { h2s().control_cleanup_pending = false; }
 
 void httppeer::h2send_state_t::reset()
 {
@@ -2334,11 +2337,9 @@ void httppeer::h2send_state_t::reset()
     send_queued = false;
     in_batch = false;
     pool_returned = false;
-}
-
-void httppeer::h2recv_state_t::reset()
-{
-    *this = h2recv_state_t{};
+    // control_frames_pending / end_stream_queued / recv_window 不在这里清：正文回退
+    // （http2_send_file 重启）也走本函数，账本与收窗属于流级而非一次发送。
+    // 它们由 clear()（尾帧旗标、收窗）与 reset_for_reuse()（控制帧计数）各自复位。
 }
 
 bool httppeer::h2_send_data_payload(std::string_view data)
@@ -2350,7 +2351,7 @@ bool httppeer::h2_send_data_payload(std::string_view data)
     while (off < data.size())
     {
         if (sess->isclose.load(std::memory_order_relaxed) || sess->http2_closing.load(std::memory_order_relaxed) ||
-            h2send.stream_is_dead)
+            h2s().stream_is_dead)
             return false;
         const auto amount = std::min<std::size_t>(data.size() - off, 4U * 1024U * 1024U);
         const auto accepted = sess->http2_send_data_payload(shared_from_this(), data.substr(off, amount), 0x00);
@@ -2472,10 +2473,12 @@ void httppeer::clear()
 
     output.clear();
     // 释放文件所有权并清空发送进度，避免池化复用时继承上一个 HTTP/2 流的状态。
+    // 块是内置成员，h1 peer 也照走这条复位（reset 对全默认字段是幂等的）；在途访问者
+    // 仍可能经残留 weak_ptr 复用 peer 摸到这本账，所以只复位字段、对象随 peer 同生命周期。
     h2file.reset();
     h2send.reset();
-    h2_end_stream_queued.store(false, std::memory_order_release);
-    h2recv.reset();
+    h2send.end_stream_queued.store(false, std::memory_order_release);
+    h2send.recv_window = 0;
     sitepath.clear();
     sendfilename.clear();
 
@@ -2551,8 +2554,9 @@ void httppeer::reset_for_reuse()
     linktype = 0;
 
     socket_session = nullptr;
-    assert(h2_control_frames_pending.load(std::memory_order_acquire) == 0);
-    h2_control_frames_pending.store(0, std::memory_order_release);
+    // 控制帧计数属于流级账本，clear()/发送重启都不碰它，只在彻底交回全局池时清算。
+    assert(h2send.control_frames_pending.load(std::memory_order_acquire) == 0);
+    h2send.control_frames_pending.store(0, std::memory_order_release);
 
     // 丢弃旗随复位一起清掉：本对象下一世允许正常回池
     no_repool = false;

@@ -156,6 +156,8 @@ class serverconfig
     bool ip6_enable           = false;
     bool resident_client_show = false;
 
+    unsigned char server_timezone = 0;
+
     unsigned int siteusehtmlchachetime = 0;
     unsigned int upload_max_size       = 0;
     unsigned int http_header_max_size  = 0;

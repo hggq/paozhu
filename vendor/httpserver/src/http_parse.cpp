@@ -370,19 +370,20 @@ void httpparse::methodprocess(std::string_view contentline)
         ++method_end;
     }
     const std::size_t method_size = method_end;
+    const std::string_view method_name(contentline.data(), method_size);
     std::size_t ioffset = method_end;
     if (method_size > 9)
     {
         error = 40057;
         return;
     }
-    const std::string_view method_name = contentline.substr(0, method_size);
-    if (method_name.size() > 8)
+  
+    if (method_size > 8)
     {
         error = 40058;
         return;
     }
-    if (method_name.empty())
+    if (method_size == 0)
     {
         // 请求行以空格开头：这一行根本不是 method，属于格式错误而不是未实现的方法。
         error = 40066;
@@ -503,38 +504,42 @@ void httpparse::methodprocess(std::string_view contentline)
         // 由 server 回 501 并关闭连接（这一类方法的正文没人消费）。
         return;
     }
+    // 方法名比对走上面的零拷贝 string_view；这里的缓冲只给 query key 解析复用。
+    std::string url_keyname;
     peer->method = static_cast<unsigned char>(method);
     // 这里只落一个标记：请求方法是否为 OPTIONS，供 server 分派到 send_cors_domain()
     // 处理预检（预检响应头由该函数按站点白名单输出，解析期不预置 ACAO）
     peer->iscors = (method == HEAD_METHOD::OPTIONS);
     // 解析结果写入 state.keepalive，响应头(peer->keepalive)与 server 循环里"是否关闭连接"的依据从此取同一值。
-    std::size_t version_space = contentline.size();
-    while (version_space > ioffset && contentline[version_space - 1] != ' ')
+    std::size_t version_space = contentline.size() - 1;
+    if(version_space > 9 && version_space > ioffset)
     {
-        --version_space;
-    }
-    if (version_space > ioffset)
-    {
-        --version_space;
-    }
-    {
-        // 版本 token 必须是请求行末尾、紧跟最后一个空格的 8 字节，且只接受
-        // HTTP/1.1 / HTTP/1.0。整行 find("HTTP/1.") 会被 URL 内 "HTTP/1.1" 伪造，
-        // 也会把 HTTP/1.9 静默当 1.0。
-        std::string_view ver;
-        if (version_space < contentline.size() && version_space + 1 < contentline.size())
+         if(contentline[version_space-1]=='.' && contentline[version_space-2]=='1' && contentline[version_space-3]=='/' && contentline[version_space-4]=='P' && contentline[version_space-5]=='T' && contentline[version_space-6]=='T' && contentline[version_space-7]=='H')    
+         {
+            if (contentline[version_space]=='1')
+            {
+                peer->state.version   = 0x11;
+                peer->state.keepalive = true;
+            }
+            else if (contentline[version_space]=='0')
+            {
+                peer->state.version   = 0x10;
+                peer->state.keepalive = false;
+            }
+            else
+            {
+                error = 40059;
+                return;
+            }
+         }
+         else
+         {
+            error = 40059;
+            return;
+         }
+        if (contentline[version_space-8] == 0x20)
         {
-            ver = contentline.substr(version_space + 1);
-        }
-        if (ver == "HTTP/1.1")
-        {
-            peer->state.version   = 0x11;
-            peer->state.keepalive = true;
-        }
-        else if (ver == "HTTP/1.0")
-        {
-            peer->state.version   = 0x10;
-            peer->state.keepalive = false;
+            version_space = version_space - 8;
         }
         else
         {
@@ -542,6 +547,12 @@ void httpparse::methodprocess(std::string_view contentline)
             return;
         }
     }
+    else
+    {
+        error = 40059;
+        return;
+    }
+
     peer->keepalive = peer->state.keepalive;
     for (; ioffset < contentline.size(); ioffset++)
     {
@@ -586,7 +597,7 @@ void httpparse::methodprocess(std::string_view contentline)
     for (; path_pos < target_size; ++path_pos)
     {
         const unsigned char c = static_cast<unsigned char>(target[path_pos]);
-        if (c < 0x20 || c == 0x7f)
+        if (c < 0x21 || c == 0x7f)
         {
             peer->url.clear();
             peer->urlpath.clear();
@@ -768,7 +779,7 @@ void httpparse::methodprocess(std::string_view contentline)
         return;
     }
 
-    std::string url_keyname;
+    
     std::string decoded_value;
     std::size_t token_begin = target_begin + query_pos + 1;
     std::size_t value_begin = std::string_view::npos;

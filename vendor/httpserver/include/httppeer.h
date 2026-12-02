@@ -338,6 +338,10 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     };
     std::unique_ptr<h2_file_state_t> h2file;
     // 每个 HTTP/2 流独立保存发送进度；完成通知和补读状态随流创建、随清理复位。
+    // HTTP/2 的全部每流状态（发送窗口账、控制帧计数、尾帧旗标、接收窗口）合并进同一块
+    // 内置成员：h1 快路后面也要复用这块（发送进度、补读旗标），内联后每条 peer 出池即有，
+    // 不再有懒分配分支；h2 的几组跨线程写者（strand、发送环、ThreadPool 正文）同块相邻，
+    // 比散在 httppeer 各处更聚拢。
     struct h2send_state_t
     {
         // send_window / send_totoal_bytes 只在连接 strand 上写（解析、发送环提交）；
@@ -365,16 +369,19 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         bool in_batch               = false;
         // 已交回本连接池 idle：入队即移交后同一 peer 有两个归还点，靠它挡住第二次归还。
         bool pool_returned          = false;
-        void reset();
-    } h2send;
-    std::atomic<unsigned int> h2_control_frames_pending{0};
-    // 尾帧按序入控制帧链表即释放并发名额，不等 socket 写完成回调。
-    std::atomic<bool> h2_end_stream_queued{false};
-    struct h2recv_state_t
-    {
+        // 尾帧按序入控制帧链表即释放并发名额，不等 socket 写完成回调。
+        std::atomic<unsigned int> control_frames_pending{0};
+        std::atomic<bool> end_stream_queued{false};
+        // 每流剩余接收额度，初值 CONST_HTTP2_LOCAL_INITIAL_WINDOW（见 grant/consume 自管方法）。
         unsigned int recv_window = 0;
         void reset();
-    } h2recv;
+    };
+    h2send_state_t h2send;
+    // 块的唯一入口：内置成员，对象与块同生共死，析构即一起释放——不再有「peer 已销毁、
+    // 块还被人 pin 着」的两段生命周期。发送环消费者与 ThreadPool 写者经残留 weak_ptr
+    // 访问「已回池复用」的 peer 时读到的就是复位后的账本（见 ring_client_http2_send_loop
+    // 的身份校验分支）；clear()/reset_for_reuse() 只复位字段。
+    h2send_state_t & h2s() { return h2send; }
     std::string sitepath;
     std::string sendfilename;
     // 路由预查「先落盘」那一步 stat 过的文件路径：get_fileinfo() 拼出的 sendfilename 与它相同时

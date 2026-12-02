@@ -793,8 +793,8 @@ unsigned int client_session::send_writer(const unsigned char *buffer, unsigned i
 
 bool client_session::http2_send_queue_add(std::shared_ptr<httppeer> peer)
 {
-    if (!peer || peer->h2send.send_queued || peer->h2send.completion_done || peer->h2send.stream_is_dead ||
-        peer->h2send.rst_pending || peer->isclose.load(std::memory_order_relaxed) ||
+    if (!peer || peer->h2s().send_queued || peer->h2s().completion_done || peer->h2s().stream_is_dead ||
+        peer->h2s().rst_pending || peer->isclose.load(std::memory_order_relaxed) ||
         isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed))
         return false;
 
@@ -802,7 +802,7 @@ bool client_session::http2_send_queue_add(std::shared_ptr<httppeer> peer)
     // 才能看到 send_queued == false 并把它放回池子。同 strand 上没有别的协程能插进来。
     httppeer *queued = peer.get();
     http2_send_queue.push_back(std::move(peer));
-    queued->h2send.send_queued = true;
+    queued->h2s().send_queued = true;
     wake_ring_consumer();
     return true;
 }
@@ -841,7 +841,7 @@ bool client_session::plain_ring_needs_wake()
 void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, unsigned int error_code)
 {
     if (!peer) return;
-    auto &state = peer->h2send;
+    auto &state = peer->h2s();
     if (state.completion_done || state.rst_sent || state.rst_pending) return;
     state.rst_pending = true;
     state.rst_error_code = error_code;
@@ -863,7 +863,7 @@ void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, 
             asio::co_spawn(strand_,
                 [self = shared_from_this(), peer, sid]() mutable -> asio::awaitable<void>
                 {
-                    auto &retry_state = peer->h2send;
+                    auto &retry_state = peer->h2s();
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                     asio::steady_timer timer(co_await asio::this_coro::executor);
                     try
@@ -891,7 +891,7 @@ void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, 
                     catch (...)
                     {
                     }
-                    // peer 已被复用（同连接换流或经全局池换连接）：h2send.reset() 已清零，
+                    // peer 已被复用（同连接换流或经全局池换连接）：h2s().reset() 已清零，
                     // 不能对新流做 rst_pending 清位或 complete_active_peer
                     if (peer->stream_id == sid && peer->socket_session.get() == self.get())
                     {
@@ -915,7 +915,7 @@ void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, 
 
 bool client_session::http2_begin_peer_refill(const std::shared_ptr<httppeer> &peer)
 {
-    auto &state = peer->h2send;
+    auto &state = peer->h2s();
     if (state.refill_pending || state.refill_running || state.stream_is_dead || state.rst_pending ||
         state.completion_done || peer->isclose.load(std::memory_order_relaxed)) return false;
     state.refill_pending = true;
@@ -924,7 +924,7 @@ bool client_session::http2_begin_peer_refill(const std::shared_ptr<httppeer> &pe
 
 void client_session::http2_finish_peer_refill(const std::shared_ptr<httppeer> &peer, bool ready)
 {
-    auto &state = peer->h2send;
+    auto &state = peer->h2s();
     state.refill_pending = false;
     state.refill_running = false;
     if (ready && !state.stream_is_dead && !state.rst_pending && !state.completion_done &&
@@ -937,7 +937,7 @@ void client_session::http2_finish_peer_refill(const std::shared_ptr<httppeer> &p
 
 void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> &peer, bool success)
 {
-    auto &state = peer->h2send;
+    auto &state = peer->h2s();
     {
         // 保留锁：保护 http2_send_reserved 的 load + fetch_sub 原子归还序列
         // Retain lock: protects the atomic refund sequence (load + fetch_sub on http2_send_reserved).
@@ -970,7 +970,7 @@ void client_session::http2_cancel_all_pending_peers(bool wake)
         auto it = http2_send_queue.begin();
         auto peer = *it;
         http2_send_queue.erase(it);
-        peer->h2send.send_queued = false;
+        peer->h2s().send_queued = false;
         http2_complete_active_peer(peer, false);
     }
     if (wake) wake_ring_consumer();
@@ -1072,18 +1072,18 @@ unsigned long long client_session::h2_reserve_credit(const std::shared_ptr<httpp
             break;
     }
     unsigned long long stream_got = 0;
-    auto scur = peer->h2send.send_reserved.load(std::memory_order_relaxed);
+    auto scur = peer->h2s().send_reserved.load(std::memory_order_relaxed);
     for (;;)
     {
-        const auto stream_available = peer->h2send.stream_is_dead
+        const auto stream_available = peer->h2s().stream_is_dead
                                           ? 0
-                                          : h2_window_visible(peer->h2send.send_window.load(std::memory_order_relaxed),
-                                                              peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed),
+                                          : h2_window_visible(peer->h2s().send_window.load(std::memory_order_relaxed),
+                                                              peer->h2s().send_totoal_bytes.load(std::memory_order_relaxed),
                                                               scur);
         stream_got = stream_available > 0 ? std::min<unsigned long long>(got, static_cast<unsigned long long>(stream_available)) : 0;
         if (stream_got == 0) break;
         const auto next = scur + stream_got;
-        if (peer->h2send.send_reserved.compare_exchange_weak(scur, next, std::memory_order_relaxed))
+        if (peer->h2s().send_reserved.compare_exchange_weak(scur, next, std::memory_order_relaxed))
         {
             if (stream_got != got)
                 http2_send_reserved.fetch_sub(got - stream_got, std::memory_order_relaxed);
@@ -1107,20 +1107,20 @@ bool client_session::http2_apply_initial_window_size(unsigned int size, const ht
         // Delete negative-window rejection per RFC 9113 §6.9.2: reducing
         // INITIAL_WINDOW_SIZE may push a stream window below zero; the sender simply
         // stops emitting DATA on that stream until WINDOW_UPDATE catches up.
-        auto valid = [delta](const httppeer *peer) {
-            const auto remaining = h2_window_remaining(peer->h2send.send_window.load(std::memory_order_relaxed),
-                                                       peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed));
+        auto valid = [delta](httppeer *peer) {
+            const auto remaining = h2_window_remaining(peer->h2s().send_window.load(std::memory_order_relaxed),
+                                                       peer->h2s().send_totoal_bytes.load(std::memory_order_relaxed));
             // 仅保留上限校验：delta > 0 时 remaining + delta 不得超 CONST_HTTP2_MAX_WINDOW。
             // Keep only the upper-bound check: when delta > 0, remaining + delta must stay within MAX_WINDOW.
             return !(delta > 0 && remaining > CONST_HTTP2_MAX_WINDOW - delta);
         };
         for (auto &item : parser.http_data)
-            if (!item.second->h2send.stream_is_dead && !valid(item.second.get())) return false;
+            if (!item.second->h2s().stream_is_dead && !valid(item.second.get())) return false;
         for (auto &item : parser.http_data_weak)
-            if (auto peer = item.second.lock(); peer && !peer->h2send.stream_is_dead && !valid(peer.get())) return false;
+            if (auto peer = item.second.lock(); peer && !peer->h2s().stream_is_dead && !valid(peer.get())) return false;
 
         auto apply = [delta](httppeer *peer) {
-            if (!peer->h2send.stream_is_dead) peer->h2send.send_window.fetch_add(delta, std::memory_order_relaxed);
+            if (!peer->h2s().stream_is_dead) peer->h2s().send_window.fetch_add(delta, std::memory_order_relaxed);
         };
         for (auto &item : parser.http_data) apply(item.second.get());
         for (auto &item : parser.http_data_weak)
@@ -1189,7 +1189,7 @@ std::string h2_make_data_chunk(unsigned int sid, unsigned char flags, const char
 void client_session::http2_mark_stream_dead(const std::shared_ptr<httppeer> &peer)
 {
     if (!peer) return;
-    auto &state = peer->h2send;
+    auto &state = peer->h2s();
     if (!state.stream_is_dead)
     {
         state.stream_is_dead = true;
@@ -1197,7 +1197,7 @@ void client_session::http2_mark_stream_dead(const std::shared_ptr<httppeer> &pee
         // 尚未置位时才累加计数，避免与 release_peer_to_pool 先后触发时
         // http2_control_cleanup_count 被 ++ 两次但只 -- 一次的不对称泄漏。
         if (!state.control_cleanup_pending &&
-            peer->h2_control_frames_pending.load(std::memory_order_acquire) != 0)
+            peer->h2s().control_frames_pending.load(std::memory_order_acquire) != 0)
         {
             state.control_cleanup_pending = true;
             ++http2_control_cleanup_count;
@@ -1232,7 +1232,7 @@ bool client_session::http2_try_push_content_raw(std::string_view frame, std::str
                                                 const std::shared_ptr<httppeer> &peer)
 {
     if (!peer || frame.size() < 9 || isclose.load(std::memory_order_relaxed) ||
-        http2_closing.load(std::memory_order_relaxed) || peer->h2send.stream_is_dead)
+        http2_closing.load(std::memory_order_relaxed) || peer->h2s().stream_is_dead)
         return false;
     h2_control_frame_t item;
     item.stream_peer = peer;
@@ -1240,14 +1240,14 @@ bool client_session::http2_try_push_content_raw(std::string_view frame, std::str
         item.content.assign(owned->begin(), owned->end());
     else
         item.content.assign(frame.begin(), frame.end());
-    peer->h2_control_frames_pending.fetch_add(1, std::memory_order_release);
+    peer->h2s().control_frames_pending.fetch_add(1, std::memory_order_release);
     try
     {
         std::lock_guard<std::mutex> lock{http2_send_control_frame_mutex};
         if (isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed) ||
-            peer->h2send.stream_is_dead)
+            peer->h2s().stream_is_dead)
         {
-            peer->h2_control_frames_pending.fetch_sub(1, std::memory_order_release);
+            peer->h2s().control_frames_pending.fetch_sub(1, std::memory_order_release);
             return false;
         }
         http2_send_control_frame_list.push_back(std::move(item));
@@ -1255,7 +1255,7 @@ bool client_session::http2_try_push_content_raw(std::string_view frame, std::str
     }
     catch (...)
     {
-        peer->h2_control_frames_pending.fetch_sub(1, std::memory_order_release);
+        peer->h2s().control_frames_pending.fetch_sub(1, std::memory_order_release);
         throw;
     }
     if (http2_need_wakeup)
@@ -1304,16 +1304,16 @@ unsigned int client_session::http2_send_content_frame(std::string_view frame,
     if (ftype != 0x00)
     {
         if (!peer || peer->stream_id != sid) return 0;
-        if (peer->h2send.stream_is_dead)
+        if (peer->h2s().stream_is_dead)
             return 0;
         std::string headers_frame(frame);
         if (http2_push_content_raw_sync(std::move(headers_frame), peer))
         {
-            peer->h2send.headers_sent.store(true, std::memory_order_release);
-            if (fflags & 0x01) peer->h2_end_stream_queued.store(true, std::memory_order_release);
+            peer->h2s().headers_sent.store(true, std::memory_order_release);
+            if (fflags & 0x01) peer->h2s().end_stream_queued.store(true, std::memory_order_release);
             return static_cast<unsigned int>(frame.size());
         }
-        if (!peer->h2send.stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
+        if (!peer->h2s().stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
             !http2_closing.load(std::memory_order_relaxed))
             h2_content_fail(this, peer, true);
         return 0;
@@ -1322,7 +1322,7 @@ unsigned int client_session::http2_send_content_frame(std::string_view frame,
     if (frame.size() - 9 != payload_len)
         return 0;
     const auto accepted = http2_send_data_payload(peer, frame.substr(9), fflags);
-    return peer && accepted == payload_len && !peer->h2send.stream_is_dead
+    return peer && accepted == payload_len && !peer->h2s().stream_is_dead
                ? static_cast<unsigned int>(frame.size())
                : 0;
 }
@@ -1340,18 +1340,18 @@ unsigned int client_session::http2_send_data_payload(const std::shared_ptr<httpp
     // 零长 DATA（END_STREAM 收尾）：不占窗口额度，整帧入链表。
     if (payload.empty())
     {
-        if (peer->h2send.stream_is_dead)
+        if (peer->h2s().stream_is_dead)
             return 0;
         char header[9];
         h2_write_data_header(header, sid, end_flags, 0);
         if (!http2_push_content_raw_sync(header, sizeof(header), peer))
         {
-            if (!peer->h2send.stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
+            if (!peer->h2s().stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
                 !http2_closing.load(std::memory_order_relaxed))
                 h2_content_fail(this, peer, true);
             return 0;
         }
-        if (end_flags & 0x01) peer->h2_end_stream_queued.store(true, std::memory_order_release);
+        if (end_flags & 0x01) peer->h2s().end_stream_queued.store(true, std::memory_order_release);
         return 0;
     }
 
@@ -1361,13 +1361,13 @@ unsigned int client_session::http2_send_data_payload(const std::shared_ptr<httpp
     while (off < payload.size())
     {
         if (isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed) ||
-            peer->h2send.stream_is_dead)
+            peer->h2s().stream_is_dead)
             return static_cast<unsigned int>(accepted);
         const unsigned int cap =
             std::min(remote_max_frame_size.load(), static_cast<unsigned int>(CONST_HTTP2_SEND_FRAME_BUF));
         const size_t want      = std::min(payload.size() - off, static_cast<size_t>(cap));
         unsigned long long got = 0;
-        if (!peer->h2send.stream_is_dead)
+        if (!peer->h2s().stream_is_dead)
         {
             // CAS 两级预留：本函数可从 ThreadPool 线程进入，与发送环并发（见 h2_reserve_credit）
             got = h2_reserve_credit(peer, want);
@@ -1379,7 +1379,7 @@ unsigned int client_session::http2_send_data_payload(const std::shared_ptr<httpp
         std::string chunk = h2_make_data_chunk(sid, last ? end_flags : static_cast<unsigned char>(end_flags & ~0x01), payload.data() + off, static_cast<unsigned int>(got));
         if (!http2_push_content_raw_sync(std::move(chunk), peer))
         {
-            const bool gone = peer->h2send.stream_is_dead || isclose.load(std::memory_order_relaxed) ||
+            const bool gone = peer->h2s().stream_is_dead || isclose.load(std::memory_order_relaxed) ||
                               http2_closing.load(std::memory_order_relaxed);
             if (!gone)
                 h2_content_fail(this, peer, true);
@@ -1388,7 +1388,7 @@ unsigned int client_session::http2_send_data_payload(const std::shared_ptr<httpp
         off += static_cast<size_t>(got);
         accepted += got;
         if (last && (end_flags & 0x01))
-            peer->h2_end_stream_queued.store(true, std::memory_order_release);
+            peer->h2s().end_stream_queued.store(true, std::memory_order_release);
         time_limit.store(timeid() + 16);
     }
     return static_cast<unsigned int>(accepted);
@@ -1411,15 +1411,15 @@ asio::awaitable<unsigned int> client_session::async_http2_send_content_frame(
     if (ftype != 0x00)
     {
         if (!peer || peer->stream_id != sid) co_return 0;
-        if (peer->h2send.stream_is_dead)
+        if (peer->h2s().stream_is_dead)
             co_return 0;
         if (co_await http2_push_content_raw(std::string(frame), peer))
         {
-            peer->h2send.headers_sent.store(true, std::memory_order_release);
-            if (fflags & 0x01) peer->h2_end_stream_queued.store(true, std::memory_order_release);
+            peer->h2s().headers_sent.store(true, std::memory_order_release);
+            if (fflags & 0x01) peer->h2s().end_stream_queued.store(true, std::memory_order_release);
             co_return static_cast<unsigned int>(frame.size());
         }
-        if (!peer->h2send.stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
+        if (!peer->h2s().stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
             !http2_closing.load(std::memory_order_relaxed))
             http2_content_stream_failed(peer, true);
         co_return 0;
@@ -1427,7 +1427,7 @@ asio::awaitable<unsigned int> client_session::async_http2_send_content_frame(
     if (frame.size() - 9 != payload_len)
         co_return 0;
     const auto accepted = co_await async_http2_send_data_payload(peer, frame.substr(9), fflags);
-    co_return peer && accepted == payload_len && !peer->h2send.stream_is_dead
+    co_return peer && accepted == payload_len && !peer->h2s().stream_is_dead
                    ? static_cast<unsigned int>(frame.size())
                    : 0;
 }
@@ -1444,16 +1444,16 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
 
     if (payload.empty())
     {
-        if (peer->h2send.stream_is_dead)
+        if (peer->h2s().stream_is_dead)
             co_return 0;
         char header[9];
         h2_write_data_header(header, sid, end_flags, 0);
         if (co_await http2_push_content_raw(header, sizeof(header), peer))
         {
-            if (end_flags & 0x01) peer->h2_end_stream_queued.store(true, std::memory_order_release);
+            if (end_flags & 0x01) peer->h2s().end_stream_queued.store(true, std::memory_order_release);
             co_return 0;
         }
-        if (!peer->h2send.stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
+        if (!peer->h2s().stream_is_dead && !isclose.load(std::memory_order_relaxed) &&
             !http2_closing.load(std::memory_order_relaxed))
             http2_content_stream_failed(peer, true);
         co_return 0;
@@ -1466,13 +1466,13 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
     while (off < payload.size())
     {
         if (isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed) ||
-            peer->h2send.stream_is_dead)
+            peer->h2s().stream_is_dead)
             co_return static_cast<unsigned int>(accepted);
         const unsigned int cap =
             std::min(remote_max_frame_size.load(), static_cast<unsigned int>(CONST_HTTP2_SEND_FRAME_BUF));
         const size_t want      = std::min(payload.size() - off, static_cast<size_t>(cap));
         unsigned long long got = 0;
-        if (!peer->h2send.stream_is_dead)
+        if (!peer->h2s().stream_is_dead)
         {
             // CAS 两级预留：与 ThreadPool 线程上的同步预留并发（见 h2_reserve_credit）
             got = h2_reserve_credit(peer, want);
@@ -1493,7 +1493,7 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
         std::string chunk = h2_make_data_chunk(sid, last ? end_flags : static_cast<unsigned char>(end_flags & ~0x01), payload.data() + off, static_cast<unsigned int>(got));
         if (!co_await http2_push_content_raw(std::move(chunk), peer))
         {
-            const bool gone = peer->h2send.stream_is_dead || isclose.load(std::memory_order_relaxed) ||
+            const bool gone = peer->h2s().stream_is_dead || isclose.load(std::memory_order_relaxed) ||
                               http2_closing.load(std::memory_order_relaxed);
             http2_content_stream_failed(peer, !gone);
             co_return static_cast<unsigned int>(accepted);
@@ -1501,7 +1501,7 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
         off += static_cast<size_t>(got);
         accepted += got;
         if (last && (end_flags & 0x01))
-            peer->h2_end_stream_queued.store(true, std::memory_order_release);
+            peer->h2s().end_stream_queued.store(true, std::memory_order_release);
         stall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(CONST_HTTP2_WINDOW_STALL_TIMEOUT);
         time_limit.store(timeid() + 16);
     }

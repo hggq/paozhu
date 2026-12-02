@@ -6,6 +6,7 @@
 //#include <sys/time.h>
 //#include <unistd.h>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 #include "datetime.h"
 
@@ -31,6 +32,68 @@ std::string get_gmttime(time_t inputtime)
 
     std::string temp(timestr);
     return temp;
+}
+
+// epoch 秒 → "Sun, 02 Dec 2026 12:34:56 GMT"（定长 29 字符，直接追加进 out）。
+// 日历换算用 Howard Hinnant civil_from_days（days 基准 1970-01-01，周四），
+// 全程无符号整数除法，无 libc 时区/.locale 查询、无锁、无堆分配、无静态状态。
+unsigned int http_header_get_gmttime(unsigned int inputtime, std::string &out)
+{
+    if (inputtime == 0)
+    {
+        inputtime = static_cast<unsigned int>(time(nullptr));
+    }
+
+    static const char wday[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char mon[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+    const unsigned int days = inputtime / 86400u;
+    unsigned int sod        = inputtime % 86400u;
+
+    const unsigned int z    = days + 719468u;
+    const unsigned int era  = z / 146097u;
+    const unsigned int doe  = z - era * 146097u;
+    const unsigned int yoe  = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    const unsigned int doy  = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    const unsigned int mp   = (5u * doy + 2u) / 153u;
+    const unsigned int dd   = doy - (153u * mp + 2u) / 5u + 1u;
+    const unsigned int mm   = mp + (mp < 10u ? 3u : (unsigned int)-9);
+    const unsigned int year = yoe + era * 400u + (mm <= 2u ? 1u : 0u);
+
+    const unsigned int hh = sod / 3600u;
+    sod %= 3600u;
+    const unsigned int mi = sod / 60u;
+    const unsigned int ss = sod % 60u;
+
+    char buf[29];
+    char *o   = buf;
+    memcpy(o, wday[(days + 4u) % 7u], 3);
+    o[3] = ',';
+    o[4] = ' ';
+    o[5] = static_cast<char>('0' + dd / 10u);
+    o[6] = static_cast<char>('0' + dd % 10u);
+    o[7] = ' ';
+    memcpy(o + 8, mon[mm - 1u], 3);
+    o[11] = ' ';
+    o[12] = static_cast<char>('0' + year / 1000u);
+    o[13] = static_cast<char>('0' + year / 100u % 10u);
+    o[14] = static_cast<char>('0' + year / 10u % 10u);
+    o[15] = static_cast<char>('0' + year % 10u);
+    o[16] = ' ';
+    o[17] = static_cast<char>('0' + hh / 10u);
+    o[18] = static_cast<char>('0' + hh % 10u);
+    o[19] = ':';
+    o[20] = static_cast<char>('0' + mi / 10u);
+    o[21] = static_cast<char>('0' + mi % 10u);
+    o[22] = ':';
+    o[23] = static_cast<char>('0' + ss / 10u);
+    o[24] = static_cast<char>('0' + ss % 10u);
+    o[25] = ' ';
+    memcpy(o + 26, "GMT", 3);
+
+    out.append(buf, 29);
+    return 29;
 }
 std::string get_utctime(time_t inputtime)
 {

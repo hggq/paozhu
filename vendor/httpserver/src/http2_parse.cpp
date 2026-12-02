@@ -161,7 +161,7 @@ void http2parse::clsoesend()
 {
     for (auto iter = http_data.begin(); iter != http_data.end();)
     {
-        if (iter->second->issend && !iter->second->h2send.stream_is_dead)
+        if (iter->second->issend && !iter->second->h2s().stream_is_dead)
         {
             try
             {
@@ -213,7 +213,7 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
             return;
         }
         auto live_iter = http_data.find(temp_pack_data.stream_id);
-        if (live_iter != http_data.end() && !live_iter->second->h2send.stream_is_dead &&
+        if (live_iter != http_data.end() && !live_iter->second->h2s().stream_is_dead &&
             !live_iter->second->isfinish)
         {
             // 这条流的本端状态是 open（头块已解完、请求体未收尾）——本帧是 trailers。
@@ -399,7 +399,7 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
         // 正文收集状态与窗口记账回收、置 isfinish、进派发队列。
         // 少了这一段，只靠 trailers 结束的请求（gRPC 一类）永远不派发。
         auto live_iter = http_data.find(trailer_sid);
-        if (live_iter != http_data.end() && !live_iter->second->h2send.stream_is_dead)
+        if (live_iter != http_data.end() && !live_iter->second->h2s().stream_is_dead)
         {
             auto post_iter = http_post_data.find(trailer_sid);
             if (post_iter != http_post_data.end())
@@ -443,9 +443,9 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
     steam_httppeer->httpv          = 2;
     steam_httppeer->begin_request_headers();
     steam_httppeer->socket_session = peer_session;
-    steam_httppeer->h2send.send_window.store(peer_session->remote_initial_window_size.load(std::memory_order_relaxed),
+    steam_httppeer->h2s().send_window.store(peer_session->remote_initial_window_size.load(std::memory_order_relaxed),
                                               std::memory_order_relaxed);
-    steam_httppeer->h2recv.recv_window = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
+    steam_httppeer->h2s().recv_window = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
     // isssl 的唯一事实来源是 socket（h1 侧也是从 socket 取值）。它原先由 :scheme 的头值反推，
     // 于是明文连接上对端发索引 7（:scheme https）就能把 is_ssl() 伪造成 true，TLS 连接上发索引 6
     // 又把真连接写成 false；而字面量形式的 :scheme 压根不落到那行，同一个请求两种编码两个答案。
@@ -654,8 +654,8 @@ void http2parse::headers_parse(const HTTP2_HEADER_FRAME_T &header_block_obj, std
             unsigned int live_streams = 0;
             for (const auto &entry : http_data)
             {
-                if (!entry.second->h2send.completion_done && !entry.second->h2send.stream_is_dead &&
-                    !entry.second->h2_end_stream_queued.load(std::memory_order_acquire))
+                if (!entry.second->h2s().completion_done && !entry.second->h2s().stream_is_dead &&
+                    !entry.second->h2s().end_stream_queued.load(std::memory_order_acquire))
                 {
                     live_streams++;
                 }
@@ -664,9 +664,9 @@ void http2parse::headers_parse(const HTTP2_HEADER_FRAME_T &header_block_obj, std
             {
                 if (http_data.find(weak_peer.first) != http_data.end()) continue;
                 auto peer = weak_peer.second.lock();
-                if (peer && !peer->h2send.completion_done && !peer->h2send.stream_is_dead &&
-                    !peer->h2send.rst_sent &&
-                    !peer->h2_end_stream_queued.load(std::memory_order_acquire))
+                if (peer && !peer->h2s().completion_done && !peer->h2s().stream_is_dead &&
+                    !peer->h2s().rst_sent &&
+                    !peer->h2s().end_stream_queued.load(std::memory_order_acquire))
                 {
                     live_streams++;
                 }
@@ -3373,7 +3373,8 @@ void http2parse::readwinupdate(const HTTP2_PACK_DATA_T &temp_pack_data)
         // 三道门，任一不过就丢弃这一帧：
         //  ① 偶数流 id 留给服务端发起的流，本实现不开 push，收到即非法；
         //  ② 大于本连接已见过的最大客户端流 id，说明这条流还没 OPEN；
-        //  ③ 本端根本没见过这条流，或它已经结束/被撤销。
+        //  ③ 本端根本没见过这条流，或它已经结束/被撤销：普通增量静默丢弃，
+        //     0 增量与必然溢出的增量仍按流级错误报 RST（见下面分支）。
         // 只丢弃、不创建状态：陌生流不能写入 peer 或发送窗口账本。
         // http_data（readheaders 收 HEADERS 时 emplace，分发时 extract 走）与
         // http_data_weak（分发末尾登记，响应结束后随 shared_ptr 释放而失效）并集，
@@ -3388,36 +3389,49 @@ void http2parse::readwinupdate(const HTTP2_PACK_DATA_T &temp_pack_data)
         {
             // RFC 9113 §5.1：idle 流（从未 OPEN 过，即 id 大于本连接见过的最大客户端流 id，
             // 或偶数/id=0 这类本端不应收到的流 id）上的 WINDOW_UPDATE 是连接级错误 PROTOCOL_ERROR。
-            // 已 OPEN 但已关闭的流（sid <= max_client_stream_id 且本端不再认得）走下面 ③ 的静默丢弃，
-            // 那是 RFC 允许的"对关闭流的所有帧都忽略"。
+            // 已 OPEN 但已关闭的流（sid <= max_client_stream_id 且本端不再认得）走下面 ③：
+            // 普通增量按 RFC 允许的"对关闭流忽略"，非法增量按流级错误报 RST。
             set_conn_error(40213, 0x1);
             return;
         }
         auto peer = find_stream(wu_sid);
-        if (!peer || peer->h2send.stream_is_dead)
+        if (!peer || peer->h2s().stream_is_dead)
         {
+            // 已结束/已被撤销的流：普通增量的 WU 按 RFC 9113 §5.1 允许忽略（静默丢弃），
+            // 不发 RST 也避免对 closed 流自造违规。但增量本身非法的帧必须照报流级错误
+            //（h2spec 6.9/2、6.9.1/3）：0 增量 → PROTOCOL_ERROR；单次增量超过
+            //「本端承诺的初始窗口（0xFFFFFF）起算」的最大合法值 → FLOW_CONTROL_ERROR。
+            if (ident_stream == 0)
+            {
+                set_stream_error(40218, wu_sid, 0x1);// 0x1 = PROTOCOL_ERROR
+                return;
+            }
+            if (ident_stream > CONST_HTTP2_MAX_WINDOW - CONST_HTTP2_LOCAL_INITIAL_WINDOW)
+            {
+                set_stream_error(40221, wu_sid, CONST_HTTP2_STREAM_ERROR_FLOW_CONTROL);
+                return;
+            }
             winupdate_dropped++;
             return;
         }
         if (ident_stream == 0)
         {
             // RFC 9113 §6.9.1：流窗口的 0 增量只重置这条流，不带走连接上其它在途的流。
-            // 放在存活判定之后：idle 流仍按 §5.1 走连接级 40213，已关闭的流按 §5.1 忽略，
-            // 对这两类回 RST 是本端自己造违规。
+            // 放在存活判定之后：idle 流仍按 §5.1 走连接级 40213，已关闭的流按上面分支报流级错误。
             set_stream_error(40218, wu_sid, 0x1);
             return;
         }
 
         {
             std::lock_guard<std::mutex> lock(peer_session->h2_send_window_mutex);
-            if (!h2_send_window_can_grow(peer->h2send.send_window.load(std::memory_order_relaxed),
-                                         peer->h2send.send_totoal_bytes.load(std::memory_order_relaxed),
+            if (!h2_send_window_can_grow(peer->h2s().send_window.load(std::memory_order_relaxed),
+                                         peer->h2s().send_totoal_bytes.load(std::memory_order_relaxed),
                                          ident_stream))
             {
                 set_stream_error(40221, wu_sid, CONST_HTTP2_STREAM_ERROR_FLOW_CONTROL);
                 return;
             }
-            peer->h2send.send_window.fetch_add(static_cast<std::int64_t>(ident_stream), std::memory_order_relaxed);
+            peer->h2s().send_window.fetch_add(static_cast<std::int64_t>(ident_stream), std::memory_order_relaxed);
         }
         // 流级窗口抬升：只唤醒 ring loop，由它重查该流额度。
         peer_session->wake_ring_consumer();
@@ -3554,9 +3568,9 @@ bool http2parse::cleanup_stream(unsigned int sid, bool send_rst, unsigned int rs
         }
     }
     const bool send_active = temp_peer &&
-        (temp_peer->h2send.send_queued || temp_peer->h2send.in_batch ||
-         temp_peer->h2send.refill_pending || temp_peer->h2send.refill_running ||
-         (temp_peer->h2send.rst_pending && !temp_peer->h2send.rst_sent));
+        (temp_peer->h2s().send_queued || temp_peer->h2s().in_batch ||
+         temp_peer->h2s().refill_pending || temp_peer->h2s().refill_running ||
+         (temp_peer->h2s().rst_pending && !temp_peer->h2s().rst_sent));
     if (temp_peer)
     {
         // 客户端 RST 只关闭本端发送；服务端 RST 由 http2_mark_peer_rst() 原子认领 isclose。
@@ -3572,9 +3586,9 @@ bool http2parse::cleanup_stream(unsigned int sid, bool send_rst, unsigned int rs
         if (temp_peer)
         {
             peer_session->http2_mark_peer_rst(temp_peer, rst_code);
-            rst_queued = send_active || temp_peer->h2send.rst_sent || temp_peer->h2send.rst_pending;
-            if (!rst_queued && temp_peer->h2send.completion_done &&
-                !temp_peer->h2send.rst_sent && !temp_peer->h2send.rst_pending)
+            rst_queued = send_active || temp_peer->h2s().rst_sent || temp_peer->h2s().rst_pending;
+            if (!rst_queued && temp_peer->h2s().completion_done &&
+                !temp_peer->h2s().rst_sent && !temp_peer->h2s().rst_pending)
             {
                 rst_queued = peer_session->push_rst_stream(sid, rst_code);
             }
@@ -3587,12 +3601,12 @@ bool http2parse::cleanup_stream(unsigned int sid, bool send_rst, unsigned int rs
     }
     // 标记控制帧链表中该流的残留 DATA/HEADERS；发送协程消费 RST 或链表排空后释放索引。
     if (temp_peer) peer_session->http2_mark_stream_dead(temp_peer);
-    if (temp_peer && temp_peer->h2send.control_cleanup_pending)
+    if (temp_peer && temp_peer->h2s().control_cleanup_pending)
     {
         http_data_weak.erase(sid);
         http_data[sid] = temp_peer;
     }
-    else if (temp_peer && (send_active || temp_peer->h2send.rst_pending))
+    else if (temp_peer && (send_active || temp_peer->h2s().rst_pending))
         http_data_weak.insert_or_assign(sid, temp_peer);
     else
         http_data_weak.erase(sid);
@@ -5622,7 +5636,7 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
         return;
     }
 
-    if (iter->second->h2send.stream_is_dead)
+    if (iter->second->h2s().stream_is_dead)
     {
         set_stream_error(40211, temp_pack_data.stream_id, 0x5);// 0x5 = STREAM_CLOSED
         if (cleanup_stream(temp_pack_data.stream_id, true, 0x5))
@@ -5759,7 +5773,7 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
     }
 
     auto *peer = iter->second.get();
-    if (fc_bytes > peer->h2recv.recv_window)
+    if (fc_bytes > peer->h2s().recv_window)
     {
         consume_conn_window(fc_bytes);
         set_stream_error(40210, temp_pack_data.stream_id, 0x3);
@@ -5768,8 +5782,8 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
     consume_conn_window(fc_bytes);
     if (peer->consume_recv_window(fc_bytes))
     {
-        peer->grant_recv_window(CONST_HTTP2_LOCAL_INITIAL_WINDOW - peer->h2recv.recv_window);
-        peer->h2recv.recv_window = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
+        peer->grant_recv_window(CONST_HTTP2_LOCAL_INITIAL_WINDOW - peer->h2s().recv_window);
+        peer->h2s().recv_window = CONST_HTTP2_LOCAL_INITIAL_WINDOW;
     }
 
     bool is_last_pack = last_pack;
@@ -6100,7 +6114,7 @@ std::shared_ptr<httppeer> http2parse::acquire_peer_from_pool()
         // pool_returned 表示「此刻停在池里」，不是对象的永久属性：归还点在 reset_for_reuse
         // 之后才置真，取出时必须清掉，否则本流的归还被身份闸门挡掉，peer 在控制帧还挂在
         // 链表上时就被销毁，尾部若干 DATA 帧静默丢失（无 RST、无 GOAWAY）。
-        p->h2send.pool_returned = false;
+        p->h2s().pool_returned = false;
         return p;
     }
     // 本连接池空了，兜底走全局 acquire_peer。返回的 shared_ptr 自带回收 deleter，
@@ -6114,17 +6128,17 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
     // 重复归还等于把同一个 peer 插两次进 idle，下一条流就会和旧流共用一个对象，
     // 所以在这里按身份挡一次：已交回池子（pool_returned）或 stream_id 已被
     // reset_for_reuse 归零/改成新流的 id，说明本次移交的已经不是这条流的持有者。
-    if (p->h2send.pool_returned || p->stream_id != sid)
+    if (p->h2s().pool_returned || p->stream_id != sid)
     {
         DEBUG_LOG("http2 release skipped stream %u peer %u", sid, p->stream_id);
         return;
     }
-    bool control_cleanup_pending = p->h2send.control_cleanup_pending;
+    bool control_cleanup_pending = p->h2s().control_cleanup_pending;
     if (!control_cleanup_pending && p->socket_session &&
-        p->h2_control_frames_pending.load(std::memory_order_acquire) != 0)
+        p->h2s().control_frames_pending.load(std::memory_order_acquire) != 0)
     {
         control_cleanup_pending = true;
-        p->h2send.control_cleanup_pending = true;
+        p->h2s().control_cleanup_pending = true;
         ++p->socket_session->http2_control_cleanup_count;
         p->socket_session->wake_ring_consumer();
     }
@@ -6140,15 +6154,15 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
     // 2) 禁止入池检查——reset_for_reuse 里没有这些检查，必须在这里前置。
     //    置 no_repool 后出作用域销毁：deleter 见真只销毁、不回全局池，
     //    防止在途定时器/fastcgi 回调的残留状态被新请求继承。
-    if (p->socket_session && p->h2send.send_queued && !p->h2send.in_batch &&
-        !p->h2send.refill_pending && !p->h2send.refill_running)
+    if (p->socket_session && p->h2s().send_queued && !p->h2s().in_batch &&
+        !p->h2s().refill_pending && !p->h2s().refill_running)
         p->socket_session->http2_complete_active_peer(p, false);
     if (p->timeloop_num.load() != 0 || p->timeloop_inflight)
     {
         peer_pool.discard_total++;
         p->no_repool = true;
         // 补读作业在线程池里拿着裸 FILE*，h2file 只能在 refill_running 结束后由 peer 析构关掉。
-        if (!p->h2send.refill_running)
+        if (!p->h2s().refill_running)
             p->h2file.reset();
         return;
     }
@@ -6158,14 +6172,14 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
     {
         peer_pool.discard_total++;
         p->no_repool = true;
-        if (!p->h2send.refill_running)
+        if (!p->h2s().refill_running)
             p->h2file.reset();
         return;
     }
 
-    if (p->h2send.send_queued || p->h2send.in_batch || p->h2send.refill_pending ||
-        p->h2send.refill_running ||
-        p->h2send.rst_pending)
+    if (p->h2s().send_queued || p->h2s().in_batch || p->h2s().refill_pending ||
+        p->h2s().refill_running ||
+        p->h2s().rst_pending)
     {
         peer_pool.discard_total++;
         p->no_repool = true;
@@ -6182,7 +6196,7 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
         return;
     }
     peer_pool.release_total++;
-    p->h2send.pool_returned = true;
+    p->h2s().pool_returned = true;
     peer_pool.idle.push_back(std::move(p));
 }
 }// namespace http
