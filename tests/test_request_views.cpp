@@ -24,15 +24,6 @@ bool points_into(std::string_view view, const std::string &owner)
     return ptr >= begin && ptr <= end && view.size() <= end - ptr;
 }
 
-void require_header_views(const http::httppeer &peer)
-{
-    for (const auto &[name, value] : peer.header)
-    {
-        REQUIRE(points_into(name, peer.rawheader));
-        REQUIRE(points_into(value, peer.rawheader));
-    }
-}
-
 void require_path_views(const std::string &urlpath, const std::vector<std::string_view> &pathinfos)
 {
     for (const auto &segment : pathinfos)
@@ -72,50 +63,41 @@ TEST_CASE(request_headers_http1_append_and_views)
 {
     http::httppeer peer;
     peer.begin_request_headers();
-    peer.add_request_header("Host", "example.com");
-    peer.add_request_header("X-MiXeD", "first");
+    peer.header.insert_or_assign("host", "example.com");
+    peer.header.insert_or_assign("x-mixed", "first");
 
-    // The public header map is published only after the complete block is parsed.
-    REQUIRE(peer.header.empty());
+    // header map 在解析行到达时直接填充，解析器写入前先 lower-case 键名。
+    // header map is filled as each parsed line arrives; the parser lowercases keys.
+    REQUIRE_EQ(peer.header.size(), std::size_t{2});
 
     // Duplicate names keep the last value.
-    peer.add_request_header("X-MIXED", "last");
-    peer.add_request_header("Cookie", "sid=abc; theme=dark");
-    peer.finalize_request_headers();
+    peer.header.insert_or_assign("x-mixed", "last");
+    peer.header.insert_or_assign("cookie", "sid=abc; theme=dark");
 
     REQUIRE_EQ(peer.get_header("host"), "example.com");
     REQUIRE_EQ(peer.get_header("X-MIXED"), "last");
-    REQUIRE(peer.header.find("cookie") == peer.header.end());
-    REQUIRE_EQ(peer.header.size(), std::size_t{2});
-    REQUIRE(peer.rawheader.find("host: example.com\r\n") != std::string::npos);
-    REQUIRE(peer.rawheader.find("cookie: sid=abc; theme=dark\r\n") != std::string::npos);
-    REQUIRE(peer.rawheader.find("x-mixed: first\r\n") != std::string::npos);
-    REQUIRE(peer.rawheader.find("x-mixed: last\r\n") != std::string::npos);
-    require_header_views(peer);
+    REQUIRE_EQ(peer.get_header("cookie"), "sid=abc; theme=dark");
+    REQUIRE_EQ(peer.header.size(), std::size_t{3});
 }
 
-TEST_CASE(request_headers_finalize_preserves_h2_fields_and_values)
+TEST_CASE(request_headers_preserve_h2_fields_and_values)
 {
     http::httppeer peer;
     peer.begin_request_headers();
-    peer.add_request_header(":method", "GET");
-    peer.add_request_header(":path", "/a?x=1");
-    peer.add_request_header(":authority", "example.com");
-    peer.add_request_header("X-Empty", "");
-    peer.add_request_header("X-Spaced", "  value: tail ");
-    peer.add_request_header("Cookie", "a=1");
-    REQUIRE(peer.header.empty());
-
-    peer.finalize_request_headers();
+    peer.header.insert_or_assign(":method", "GET");
+    peer.header.insert_or_assign(":path", "/a?x=1");
+    peer.header.insert_or_assign(":authority", "example.com");
+    peer.header.insert_or_assign("x-empty", "");
+    peer.header.insert_or_assign("x-spaced", "  value: tail ");
+    peer.header.insert_or_assign("cookie", "a=1");
 
     REQUIRE_EQ(peer.get_header(":method"), "GET");
     REQUIRE_EQ(peer.get_header(":path"), "/a?x=1");
     REQUIRE_EQ(peer.get_header(":authority"), "example.com");
     REQUIRE_EQ(peer.get_header("x-empty"), "");
     REQUIRE_EQ(peer.get_header("x-spaced"), "  value: tail ");
-    REQUIRE_EQ(peer.header.size(), std::size_t{5});
-    REQUIRE(peer.header.find("cookie") == peer.header.end());
-    require_header_views(peer);
+    REQUIRE_EQ(peer.get_header("cookie"), "a=1");
+    REQUIRE_EQ(peer.header.size(), std::size_t{6});
 }
 
 TEST_CASE(request_cors_origin_before_host_is_finalized)
@@ -126,42 +108,39 @@ TEST_CASE(request_cors_origin_before_host_is_finalized)
     auto &site = config.sitehostinfos.back();
     site.cors_origin_allowed.insert("http://example.com");
 
-    http::httppeer peer;
-    peer.httpv = 1;
-    peer.begin_request_headers();
-    peer.cors_origin_process("http://example.com");
-    peer.add_request_header("Origin", "http://example.com");
-    peer.add_request_header("Host", "example.com");
-    peer.host = "example.com";
-    peer.finalize_request_headers();
+    auto peer = std::make_shared<http::httppeer>();
+    http::httpparse parser;
+    parser.peer = peer;
+    peer->httpv = 1;
+    peer->begin_request_headers();
+    peer->cors_origin_process("http://example.com"); // host 未定 → 挂起
+    peer->header.insert_or_assign("origin", "http://example.com");
+    peer->header.insert_or_assign("host", "example.com");
 
-    REQUIRE_EQ(peer.send_header["Access-Control-Allow-Origin"], "http://example.com");
-    REQUIRE_EQ(peer.send_header["Vary"], "Origin");
+    // Host 头解析完成后由 getheaderhost() 补判挂起的 CORS
+    parser.getheaderhost("example.com");
+
+    REQUIRE_EQ(peer->send_header["Access-Control-Allow-Origin"], "http://example.com");
+    REQUIRE_EQ(peer->send_header["Vary"], "Origin");
 }
 
 TEST_CASE(request_headers_clear_and_reuse)
 {
     http::httppeer peer;
     peer.begin_request_headers();
-    peer.add_request_header("X-Old", std::string(4096, 'o'));
-    peer.finalize_request_headers();
+    peer.header.insert_or_assign("x-old", std::string(4096, 'o'));
     REQUIRE_EQ(peer.header.size(), std::size_t{1});
-    require_header_views(peer);
 
     peer.clear();
     REQUIRE(peer.header.empty());
-    REQUIRE(peer.rawheader.empty());
     REQUIRE(peer.pathinfos.empty());
 
-    // Never dereference views saved from the old request: clear() invalidates them.
-    // Rebuild and verify every new view belongs to the new rawheader.
+    // Rebuild after clear(): the new request's headers replace the old ones.
     peer.begin_request_headers();
-    peer.add_request_header("X-New", "new-value");
-    peer.finalize_request_headers();
+    peer.header.insert_or_assign("x-new", "new-value");
     REQUIRE_EQ(peer.get_header("x-new"), "new-value");
     REQUIRE(peer.get_header("x-old").empty());
     REQUIRE_EQ(peer.header.size(), std::size_t{1});
-    require_header_views(peer);
 
     std::string urlpath;
     REQUIRE(http::build_urlpath("/new/path", urlpath, peer.pathinfos));
@@ -231,26 +210,24 @@ TEST_CASE(urlpath_deep_parent_segments_do_not_escape_root)
     require_urlpath("/%2e%2e/%2e%2e/%2e%2e/root", "/root");
 }
 
-TEST_CASE(request_headers_many_appends_keep_finalized_views)
+TEST_CASE(request_headers_many_appends_keep_values)
 {
     http::httppeer peer;
     constexpr std::size_t count = 2048;
     peer.begin_request_headers();
     for (std::size_t i = 0; i < count; ++i)
     {
-        peer.add_request_header("X-Header-" + std::to_string(i), "value-" + std::to_string(i));
+        peer.header.insert_or_assign("x-header-" + std::to_string(i), "value-" + std::to_string(i));
     }
-    peer.add_request_header("Cookie", "bulk=1");
-    peer.finalize_request_headers();
+    peer.header.insert_or_assign("cookie", "bulk=1");
 
-    REQUIRE_EQ(peer.header.size(), count);
-    REQUIRE(peer.header.find("cookie") == peer.header.end());
+    REQUIRE_EQ(peer.header.size(), count + 1);
+    REQUIRE_EQ(peer.get_header("cookie"), "bulk=1");
     for (std::size_t i = 0; i < count; ++i)
     {
         const auto name = "x-header-" + std::to_string(i);
         REQUIRE_EQ(peer.get_header(name), "value-" + std::to_string(i));
     }
-    require_header_views(peer);
 }
 
 TEST_CASE(querystring_view_tracks_url_and_clear_invalidates_it)
@@ -526,6 +503,65 @@ TEST_CASE(http1_response_date_is_generated_once_per_header)
     const std::string second = peer.make_http1_header();
     REQUIRE_EQ(count_date(second), std::size_t{1});
     REQUIRE(peer.send_header.empty());
+}
+
+TEST_CASE(http1_whole_header_block_in_one_packet_parses_every_line)
+{
+    auto peer = std::make_shared<http::httppeer>();
+    http::httpparse parser;
+    parser.setpeer(peer);
+
+    // \r\n\r\n 的前半就是最后一条头行的终止符，历史上单包快路径按 hdr_end 收敛，
+    // 整条 Cookie: b=2 连同 has_host 这类判据一起被丢掉，readoffset 也不前进。
+    const std::string raw =
+        "GET /a HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\nCookie: a=1\r\nCookie: b=2\r\n\r\n";
+    parser.process(reinterpret_cast<const unsigned char *>(raw.data()), raw.size());
+
+    REQUIRE_EQ(parser.error, 0u);
+    REQUIRE(parser.isfinish_header);
+    REQUIRE_EQ(peer->urlpath, "/a");
+    REQUIRE_EQ(peer->host, "example.com");
+    REQUIRE_EQ(peer->get_header("accept"), "*/*");
+    REQUIRE_EQ(peer->get_header("cookie"), "a=1; b=2");
+    REQUIRE_EQ(peer->cookie["a"], "1");
+    REQUIRE_EQ(peer->cookie["b"], "2");
+}
+
+TEST_CASE(http1_header_block_split_across_packets_matches_single_packet)
+{
+    auto peer = std::make_shared<http::httppeer>();
+    http::httpparse parser;
+    parser.setpeer(peer);
+
+    const std::string raw =
+        "GET /a HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\nCookie: a=1\r\nCookie: b=2\r\n\r\n";
+    const std::size_t cut = raw.find("Accept");
+    parser.process(reinterpret_cast<const unsigned char *>(raw.data()), static_cast<unsigned int>(cut));
+    REQUIRE_EQ(parser.error, 0u);
+    REQUIRE(!parser.isfinish_header);
+
+    parser.process(reinterpret_cast<const unsigned char *>(raw.data() + cut),
+                   static_cast<unsigned int>(raw.size() - cut));
+    REQUIRE_EQ(parser.error, 0u);
+    REQUIRE(parser.isfinish_header);
+    REQUIRE_EQ(peer->host, "example.com");
+    REQUIRE_EQ(peer->get_header("accept"), "*/*");
+    REQUIRE_EQ(peer->get_header("cookie"), "a=1; b=2");
+}
+
+TEST_CASE(http1_bare_lf_and_lone_cr_in_header_block_are_rejected)
+{
+    for (const std::string &raw : {std::string("GET / HTTP/1.1\r\nA\n: b\r\n\r\n"),
+                                   std::string("GET / HTTP/1.1\r\nA: b\r\r\n\r\n")})
+    {
+        auto peer = std::make_shared<http::httppeer>();
+        http::httpparse parser;
+        parser.setpeer(peer);
+        parser.process(reinterpret_cast<const unsigned char *>(raw.data()),
+                       static_cast<unsigned int>(raw.size()));
+        REQUIRE(parser.error > 0u);
+        REQUIRE(!parser.isfinish_header);
+    }
 }
 
 TEST_MAIN()

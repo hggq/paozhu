@@ -967,7 +967,7 @@ asio::awaitable<void> httpserver::send_cors_domain(std::shared_ptr<httppeer> pee
     //   explicit cors_domain = "*" → "*"
     //   whitelist match             → echo the request Origin as-is
     //   no match / site has no whitelist → omit ACAO (preflight fails; default deny).
-    std::string_view req_origin = peer->get_header("origin");
+    std::string req_origin = peer->get_header("origin");
     std::string allow_origin;
     bool site_credentials = false;
     // Method list and credentials flag both come from this site's config; hold the
@@ -988,7 +988,7 @@ asio::awaitable<void> httpserver::send_cors_domain(std::shared_ptr<httppeer> pee
     // cors_allow_methods); str_casecmp is case-insensitive.
     if (site_cors != nullptr && !allow_origin.empty())
     {
-        std::string_view req_method = peer->get_header("access-control-request-method");
+        std::string req_method = peer->get_header("access-control-request-method");
         if (!req_method.empty())
         {
             bool method_allowed = false;
@@ -1025,7 +1025,7 @@ asio::awaitable<void> httpserver::send_cors_domain(std::shared_ptr<httppeer> pee
     // If the request has none (purely safelisted headers), reply "*" as fallback.
     // Request header names are lowercased during parsing (http_parse.cpp); get_header()
     // also looks up lowercased keys — consistent between h1 and h2.
-    std::string_view req_headers_view = peer->get_header("access-control-request-headers");
+    std::string req_headers_view = peer->get_header("access-control-request-headers");
     if (!req_headers_view.empty())
     {
         peer->set_header("Access-Control-Allow-Headers", std::string(req_headers_view));
@@ -2100,27 +2100,29 @@ void httpserver::add_error_lists(const std::string &log_item)
 // }
 asio::awaitable<size_t> httpserver::co_client_session_task(std::shared_ptr<client_session> peer_session, asio::use_awaitable_t<> h)
 {
-    auto timer = std::make_shared<asio::steady_timer>(co_await asio::this_coro::executor);
-    timer->expires_after(std::chrono::seconds(30));
-    std::atomic_store(&peer_session->http2_consumer_timer, timer);
-    peer_session->http2_need_wakeup.store(true, std::memory_order_release);
-
-    bool should_wait = false;
+    auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
+                       std::shared_ptr<client_session> in_session) mutable
     {
-        std::unique_lock lk(peer_session->send_ring_queue->send_mutex);
-        should_wait = peer_session->send_ring_queue->head_.load(std::memory_order_acquire) ==
-                          peer_session->send_ring_queue->tail_.load(std::memory_order_acquire) &&
-                      !peer_session->half_close && !peer_session->isclose && !peer_session->iserror;
-    }
-    if (should_wait)
-    {
-        auto [wait_ec] = co_await timer->async_wait(asio::as_tuple(asio::use_awaitable));
-        (void)wait_ec;
-    }
-
-    peer_session->http2_need_wakeup.store(false, std::memory_order_release);
-    std::atomic_store(&peer_session->http2_consumer_timer, std::shared_ptr<asio::steady_timer>{});
-    co_return 1;
+        {
+            std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+            in_session->user_code_handler_call.push_back(std::move(handler));
+        }
+        // 登记先于复查，post_write 的"发布帧"与"取续体"同在 send_mutex 临界区：
+        // 它先入环则这里看到非空、立刻自唤；它后入环则它那边取得刚登记的续体。
+        // 两条路都封死了，不需要超时兜底。关闭判据一起复查，否则 stop 先到会把续体留到这。
+        bool has_item = false;
+        {
+            std::unique_lock lk(in_session->send_ring_queue->send_mutex);
+            has_item = in_session->send_ring_queue->head_.load(std::memory_order_acquire) !=
+                           in_session->send_ring_queue->tail_.load(std::memory_order_acquire) ||
+                       in_session->half_close || in_session->isclose || in_session->iserror;
+        }
+        if (has_item)
+        {
+            in_session->wake_ring_consumer();
+        }
+    };
+    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, peer_session);
 }
 
 asio::awaitable<size_t> httpserver::co_user_fastcgi_task(std::shared_ptr<httppeer> peer, asio::use_awaitable_t<> h)
@@ -2461,23 +2463,36 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                     }
                                     if (!ec)
                                     {
-                                        char buf[HTTP1_OPTIMISTIC_WRITE_LIMIT];
-                                        std::memcpy(buf, htmlcontent.data(), htmlcontent.size());
-                                        std::memcpy(buf + htmlcontent.size(), tempcompress.data(), tempcompress.size());
-                                        std::size_t written = sock->write_some(asio::buffer(buf, total), ec);
-                                        if (written == total)
+                                        // 头 + 体两段交给一次 writev：既不 memcpy 拼合并缓冲
+                                        // （那块 char[4096] 压在协程帧上，每条在途响应都占着），
+                                        // 也比分两次 write_some 少一次系统调用。
+                                        const std::size_t hsz = htmlcontent.size();
+                                        const std::size_t bsz = tempcompress.size();
+                                        std::size_t hn = sock->write_some(
+                                            std::array<asio::const_buffer, 2>{
+                                                asio::const_buffer(htmlcontent.data(), hsz),
+                                                asio::const_buffer(tempcompress.data(), bsz)},
+                                            ec);
+                                        if (hn > 0)
                                         {
+                                            // writev 按序列顺序填充，一个偏移就定得出两段各自还剩多少；
+                                            // 零长度段 asio 会跳过（实测 write_some / async_write 都正常），
+                                            // 所以补发只有一条形状，不必分"停在头里"和"越过头界"。
+                                            if (hn < hsz + bsz)
+                                            {
+                                                const std::size_t hoff = hn < hsz ? hn : hsz;
+                                                const std::size_t boff = hn - hoff;
+                                                co_await asio::async_write(*sock,
+                                                    std::array<asio::const_buffer, 2>{
+                                                        asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
+                                                        asio::const_buffer(tempcompress.data() + boff, bsz - boff)},
+                                                    asio::use_awaitable);
+                                            }
                                             DEBUG_LOG("---  http1 compress fast-path --------");
                                             clear_peer_data(peer);
                                             co_return;
                                         }
-                                        if (written > 0)
-                                        {
-                                            co_await asio::async_write(*sock, asio::buffer(buf + written, total - written), asio::use_awaitable);
-                                            DEBUG_LOG("---  http1 compress fast-path partial --------");
-                                            clear_peer_data(peer);
-                                            co_return;
-                                        }
+                                        // hn == 0：一个字节都没进内核（含 would_block），整段落回发送环
                                     }
                                 }
                             }
@@ -2545,22 +2560,32 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                     }
                     if (!ec)
                     {
-                        char buf[HTTP1_OPTIMISTIC_WRITE_LIMIT];
-                        std::memcpy(buf, htmlcontent.data(), htmlcontent.size());
-                        std::memcpy(buf + htmlcontent.size(), peer->output.data(), peer->output.size());
-                        std::size_t written = sock->write_some(asio::buffer(buf, total), ec);
-                        if (written == total)
+                        // 头 + 体一次 writev，不拼合并缓冲；剩余按落点自己切
+                        const std::size_t hsz = htmlcontent.size();
+                        const std::size_t bsz = peer->output.size();
+                        std::size_t hn = sock->write_some(
+                            std::array<asio::const_buffer, 2>{
+                                asio::const_buffer(htmlcontent.data(), hsz),
+                                asio::const_buffer(peer->output.data(), bsz)},
+                            ec);
+                        if (hn > 0)
                         {
+                            // 一个偏移定出两段剩余，零长度段由 asio 跳过，补发只此一种形状
+                            if (hn < hsz + bsz)
+                            {
+                                const std::size_t hoff = hn < hsz ? hn : hsz;
+                                const std::size_t boff = hn - hoff;
+                                co_await asio::async_write(*sock,
+                                    std::array<asio::const_buffer, 2>{
+                                        asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
+                                        asio::const_buffer(peer->output.data() + boff, bsz - boff)},
+                                    asio::use_awaitable);
+                            }
                             DEBUG_LOG("---  http1 output fast-path --------");
                             clear_peer_data(peer);
                             co_return;
                         }
-                        if (written > 0)
-                        {
-                            co_await asio::async_write(*sock, asio::buffer(buf + written, total - written), asio::use_awaitable);
-                            clear_peer_data(peer);
-                            co_return;
-                        }
+                        // hn == 0：没进内核，整段落回发送环
                     }
                 }
                 co_await peer_session->async_send_writer(htmlcontent, peer->output);
@@ -2731,6 +2756,9 @@ void httpserver::add_nullptrlog(const std::string &logstrb)
 // 不执行 HTTP/2 的控制帧优先、peer 轮转、死流复查和窗口补量。
 asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_session> peer_session)
 {
+    // 一条连接一段连续暂存缓冲：每轮只做 clear+append，容量按实际批次自己长上去。
+    // 不预 reserve：连接多数时候只发几十上百字节，先占 16 KiB 会把空闲连接的内存抬起来。
+    std::vector<unsigned char> sendbuf;
     try
     {
         while (isstop == false && !peer_session->iserror.load(std::memory_order_acquire))
@@ -2754,13 +2782,20 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
             }
             if (ring_empty)
             {
+                // 空环即要挂起 = 连接进入空闲：把突发留下的巨容量还给分配器。
+                // 每轮只做 clear()，size 归零但 capacity 不退，一次 1 MB 批写就让这条
+                // 连接常驻 1 MB 到断开，与上面"空闲连接不预占内存"的意图相反。
+                // 放在挂起点而不是每批之后：还在连着发就不必反复 free + 重新长上去。
+                if (sendbuf.capacity() > SEND_BUF_RELEASE_LIMIT)
+                {
+                    std::vector<unsigned char>().swap(sendbuf);
+                }
                 co_await co_client_session_task(peer_session);
             }
             if (isstop) break;
 
-            // 批量合并发送：一次 writev 最多发出 12 帧，减少 async_write 调度开销
-            constexpr unsigned int BATCH_MAX = 6;
-
+            // 批量合并发送：醒来后一次把环里现存的帧全部拷进连续缓冲，槽位当场归还，不等 socket 写完。
+            // 不设帧数配额——环容量（32 槽，最多 31 帧）就是天然上限。
             for (;;)
             {
                 // 关闭只在空环分支处理；非空环继续排空，避免外层无 await 忙循环。
@@ -2768,48 +2803,89 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                     break;
 
                 send_ring_cache *q = peer_session->send_ring_queue.get();
-                unsigned char for_head    = 0;
-                unsigned int  batch_n     = 0;
+                unsigned char upto = 0;
+                unsigned long long sent_bytes = 0;
                 {
                     std::unique_lock lk(q->send_mutex);
                     unsigned char h = q->head_.load(std::memory_order_acquire);
                     unsigned char t = q->tail_.load(std::memory_order_acquire);
                     if (h == t)
                         break;
-                    for_head = h;
-                    // 从 head_ 连续探测到 tail_，或凑满 BATCH_MAX 帧
+                    // 从 head_ 连续拷到 tail_，全部一次带走
                     // （head_/tail_ 是 unsigned char，capacity_ 是 2 的幂且 <= 255，
                     // 用 capacity_-1 做掩码即可循环下标）
-                    while (h != t && batch_n < BATCH_MAX)
+                    sendbuf.clear();
+                    unsigned char i = h;
+                    do
                     {
-                        h = (h + 1) & (q->capacity_ - 1);
-                        ++batch_n;
-                    }
+                        const std::string &slot = q->data[i];
+                        sendbuf.insert(sendbuf.end(),
+                                       reinterpret_cast<const unsigned char *>(slot.data()),
+                                       reinterpret_cast<const unsigned char *>(slot.data()) + slot.size());
+                        sent_bytes += slot.size();
+                        i = (i + 1) & (q->capacity_ - 1);
+                    } while (i != t);
+                    upto = t;
+                    // 出环即扣减：bytes 计的是"还在环里排队"的字节，帧已经拷进消费者自己的
+                    // 连续缓冲，就不该再占闸口。扣在 async_write 之后等于让已经离环的字节在
+                    // 整个发送期间（对端慢、TCP 窗口关时是毫秒级）继续占用 1 MiB 额度，
+                    // 生产者这段时间进不了环，环排空后就再也填不上。
+                    // 扣减与 head_ 发布在同一个临界区：生产者锁内读 head_ 决定成败，
+                    // 锁外的字节预检只可能读到偏高的旧值，偏保守，下一帧即修正。
+                    unsigned long long left = q->bytes.load(std::memory_order_relaxed);
+                    if (left >= sent_bytes)
+                        q->bytes.fetch_sub(sent_bytes, std::memory_order_relaxed);
+                    else
+                        q->bytes.store(0, std::memory_order_relaxed);
+                    q->head_.store(upto, std::memory_order_release);
                 }
-                if (batch_n == 0)
-                    break;
 
-                // 组装 buffer 序列（槽里的 string 在 head_ 前进前不会被生产者覆盖，安全）
-                std::vector<asio::const_buffer> bufs;
-                bufs.reserve(batch_n);
-                unsigned long long sent_bytes = 0;
-                unsigned char idx = for_head;
-                for (unsigned int i = 0; i < batch_n; ++i)
+                if (sendbuf.empty())
                 {
-                    const std::string &slot = q->data[idx];
-                    bufs.emplace_back(slot.data(), slot.size());
-                    sent_bytes += slot.size();
-                    idx = (idx + 1) & (q->capacity_ - 1);
+                    // 环里的槽全是空帧：一个字节都不必写。回到环头，真空了就由外层挂起。
+                    // 不拿 0 长度缓冲去 async_write——SSL 支会走一次 SSL_write(0)，可能推出空记录。
+                    continue;
                 }
 
                 if (peer_session->isssl)
-                    co_await asio::async_write(*peer_session->sslsocket, bufs, asio::use_awaitable);
+                    co_await asio::async_write(*peer_session->sslsocket,
+                                               asio::const_buffer(sendbuf.data(), sendbuf.size()),
+                                               asio::use_awaitable);
                 else
-                    co_await asio::async_write(*peer_session->socket, bufs, asio::use_awaitable);
-
-                if (q->bytes.load(std::memory_order_relaxed) >= sent_bytes)
-                    q->bytes.fetch_sub(sent_bytes, std::memory_order_relaxed);
-                q->head_.store(idx, std::memory_order_release);
+                {
+                    auto *sock = peer_session->socket.get();
+                    std::size_t need = sendbuf.size();
+                    std::size_t off = 0;
+#ifdef BENCHMARK
+                    // 与 http1 输出快路同形：小批先试一次非阻塞 write_some，内核缓冲接得下
+                    // 就省掉一次协程挂起 + 反应器往返。本协程是 plain 会话唯一的写者，
+                    // 此刻不存在在途 async_write，所以同步写不会与异步写交错。
+                    if (sock != nullptr && need > 0 && need <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
+                    {
+                        asio::error_code ec;
+                        // accept 出来的 socket 是阻塞模式；改不动就不进快路，免得 sync 写停摆
+                        if (!sock->non_blocking())
+                        {
+                            sock->non_blocking(true, ec);
+                        }
+                        if (!ec)
+                        {
+                            std::size_t written = sock->write_some(asio::const_buffer(sendbuf.data(), need), ec);
+                            // would_block 时 written 为 0，整段交给下面的 async_write
+                            if (!ec)
+                            {
+                                off = written;
+                            }
+                        }
+                    }
+#endif
+                    if (off < need)
+                    {
+                        co_await asio::async_write(*sock,
+                                                   asio::const_buffer(sendbuf.data() + off, need - off),
+                                                   asio::use_awaitable);
+                    }
+                }
             }
         }
         co_return;
@@ -3383,7 +3459,7 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
     // 会被 url / host / User-Agent（各自可达 16KB）冲出去，帧长度也不能截断成 8 位。
     // 这里三个字段都是 HPACK 7 位长度前缀的字符串(≤127)，先算总需求长度，
     // 单字段超长或超出缓冲一律返回 0（调用方按握手失败关连接）。
-    const std::string_view user_agent = peer->get_header("User-Agent");
+    const std::string user_agent = peer->get_header("User-Agent");
 
     if (peer->url.size() > 127 || peer->host.size() > 127 || user_agent.size() > 127)
     {
@@ -5864,7 +5940,7 @@ asio::awaitable<unsigned int> httpserver::client_mqtt_loop(unsigned int readnum,
             // 续灌挂起队列：收到帧 = 对端刚消费/确认过报文，它的发送环多半腾了槽。
             // 环腾槽本身没有通知分发协程的通道，这一拍就是 QoS1/2 的回灌事件源。
             sess->flush_pending();
-            if (peer_session->http2_need_wakeup)
+            if (peer_session->plain_ring_needs_wake())
             {
                 peer_session->wake_ring_consumer();
             }
@@ -6443,7 +6519,7 @@ void httpserver::websocket_loop(int fps)
                 auto &peer = item.first;
                 try
                 {
-                    if (peer->session_sock && peer->session_sock->http2_need_wakeup)
+                    if (peer->session_sock && peer->session_sock->plain_ring_needs_wake())
                     {
                         peer->session_sock->wake_ring_consumer();
                     }
@@ -6567,7 +6643,7 @@ void httpserver::websocket_loop(int fps)
                 try
                 {
                     // 发送环兜底唤醒（丢唤醒的最后一道防线）
-                    if (item.trans->http2_need_wakeup)
+                    if (item.trans->plain_ring_needs_wake())
                     {
                         item.trans->wake_ring_consumer();
                     }

@@ -56,10 +56,8 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     std::string make_http2_header(unsigned char flag_code = 0, bool index_headers = true);
     std::string make_http1_header();
     void set_header(const std::string &, const std::string &);
-    std::string_view get_header(std::string_view);
+    std::string get_header(std::string_view);
     void begin_request_headers();
-    void add_request_header(std::string_view name, std::string_view value);
-    void finalize_request_headers();
     // 追加式写 Vary（逗号列表）：Vary 是"多值声明"，覆盖式 set_header 会把别处已经声明的
     // 那几项冲掉（CORS 的 Origin 与业务的 Accept-Language 互相吃掉），合并时按 token 去重
     void add_vary(std::string_view values);
@@ -241,8 +239,7 @@ class httppeer : public std::enable_shared_from_this<httppeer>
 
     std::string chartset;
     std::string rawcontent;
-    std::string rawheader;
-    std::map<std::string_view, std::string_view, std::less<>> header;
+    std::map<std::string, std::string> header;
     http::obj_val get;
     http::obj_val post;
     http::obj_val files;

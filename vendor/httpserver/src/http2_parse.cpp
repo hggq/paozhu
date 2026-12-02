@@ -679,8 +679,6 @@ void http2parse::headers_parse(const HTTP2_HEADER_FRAME_T &header_block_obj, std
         }
     }
 
-    steam_httppeer->finalize_request_headers();
-
     if (steam_httppeer->h2_authority_seen && steam_httppeer->h2_host_seen)
     {
         const auto authority = steam_httppeer->header.find(":authority");
@@ -740,6 +738,18 @@ void http2parse::cookie_process([[maybe_unused]] const std::string &header_name,
     unsigned int i = 0, linesize = static_cast<unsigned int>(header_value.size());
     std::string buffer_key;
     std::string buffer_value;
+
+    // 空 cookie 头忽略，不在 header 里留空的 "cookie" 键，否则 FastCGI 会多带一个空 HTTP_COOKIE
+    if (header_value.empty())
+    {
+        return;
+    }
+    // 多个 cookie 头合并进 header["cookie"]，先到的在前、以 "; " 连接
+    if (!steam_httppeer->header["cookie"].empty())
+    {
+        steam_httppeer->header["cookie"].append("; ");
+    }
+    steam_httppeer->header["cookie"].append(header_value);
 
     for (; i < linesize; i++)
     {
@@ -1658,10 +1668,10 @@ bool http2parse::host_header_set(std::string &header_value, std::shared_ptr<http
         }
         steam_httppeer->h2_authority_seen = true;
         // 只有 :authority、没有 Host 时恢复旧 header["host"] 别名；
-        // 若 Host 先到，真实 Host 头已进 rawheader；若 Host 后到，它会覆盖这条别名。
+        // 若 Host 先到，真实 Host 头已进 header map；若 Host 后到，它会覆盖这条别名。
         if (!steam_httppeer->h2_host_seen)
         {
-            steam_httppeer->add_request_header("host", header_value);
+            steam_httppeer->header.insert_or_assign("host", header_value);
         }
     }
     else
@@ -1860,7 +1870,12 @@ void http2parse::header_process(std::string header_name, std::string header_valu
         return;
     }
 
-    steam_httppeer->add_request_header(header_name, header_value);
+    // cookie 不在这里入表：多个 cookie 头由 cookie_process() 以 "; " 合并进 header["cookie"]，
+    // 与历史口径一致（直接 insert 会让后到的 cookie 头覆盖先到的）。
+    if (header_name != "cookie")
+    {
+        steam_httppeer->header.insert_or_assign(header_name, header_value);
+    }
 
     // ---- RFC 7540 §8.1.2 跨状态计数（单元素校验已过，这里只计状态）----
     // 伪头在普通头之后出现 → PROTOCOL_ERROR（h2spec 8.1.2.1 #4）

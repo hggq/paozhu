@@ -813,7 +813,7 @@ void httppeer::cors_origin_process(std::string_view request_origin)
 {
     // host 还没解析到时按协议分流：
     //   h1：HTTP/1 不保证头顺序，Origin 早于 Host 是合法的，此刻 host_index 仍是回落值，
-    //        按它判定会拿错站点白名单，所以只挂标记，由 finalize_request_headers() 补判。
+    //        按它判定会拿错站点白名单，所以只挂标记，由 getheaderhost() 补判。
     //   h2：RFC 7540 要求伪头排在普通头之前，走到这里要么客户端违序、要么整单没带
     //       :authority，两种情况路由都按回落的默认站点（index 0）走，CORS 跟着同一口径当场判定。
     if (host.empty() && httpv != 2)
@@ -888,7 +888,7 @@ bool httppeer::find_host_index()
         host_index = 0;
     }
     // 本函数只负责定位 host_index。Origin 早于 Host 到达时 cors_origin_process() 会挂起，
-    // 由 finalize_request_headers() 在 host_index 确定后补判（h2 的 :authority 必在普通头之前，
+    // 由 h1 的 getheaderhost() 在 host_index 确定后补判（h2 的 :authority 必在普通头之前，
     // 挂起分支带 httpv 守卫，h2 走的是当场判定）。
     return found;
 }
@@ -1305,82 +1305,21 @@ void httppeer::add_vary(std::string_view values)
 void httppeer::begin_request_headers()
 {
     header.clear();
-    if (rawheader.capacity() < 512)
-    {
-        rawheader.reserve(512);
-    }
-    rawheader.clear();
 }
 
-void httppeer::add_request_header(std::string_view name, std::string_view value)
+std::string httppeer::get_header(std::string_view key_name)
 {
-    for (char c : name)
+    std::string key;
+    key.resize(key_name.size());
+    std::transform(key_name.begin(), key_name.end(), key.begin(),
+                   [](unsigned char c)
+                   { return static_cast<char>(std::tolower(c)); });
+    auto iter = header.find(key);
+    if (iter != header.end())
     {
-        rawheader.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        return iter->second;
     }
-    rawheader.append(": ");
-    rawheader.append(value);
-    rawheader.append("\r\n");
-}
-
-void httppeer::finalize_request_headers()
-{
-    header.clear();
-    std::size_t line_begin = 0;
-    while (line_begin < rawheader.size())
-    {
-        std::size_t line_end = rawheader.find("\r\n", line_begin);
-        if (line_end == std::string::npos)
-        {
-            line_end = rawheader.size();
-        }
-        const std::string_view line(rawheader.data() + line_begin, line_end - line_begin);
-        const std::size_t colon = line.find(':', !line.empty() && line.front() == ':' ? 1 : 0);
-        if (colon != std::string_view::npos)
-        {
-            std::string_view name = line.substr(0, colon);
-            std::size_t value_begin = colon + 1;
-            if (value_begin < line.size() && line[value_begin] == ' ')
-            {
-                ++value_begin;
-            }
-            const std::string_view value = line.substr(value_begin);
-            if (name != "cookie")
-            {
-                header.insert_or_assign(name, value);
-            }
-        }
-        if (line_end == rawheader.size())
-        {
-            break;
-        }
-        line_begin = line_end + 2;
-    }
-
-    if (cors_origin_pending)
-    {
-        cors_origin_pending = false;
-        auto iter = header.find("origin");
-        if (iter != header.end())
-        {
-            cors_origin_allow(iter->second);
-        }
-    }
-}
-
-std::string_view httppeer::get_header(std::string_view key_name)
-{
-    char key[128];
-    if (key_name.size() >= sizeof(key))
-    {
-        return {};
-    }
-    for (std::size_t i = 0; i < key_name.size(); ++i)
-    {
-        key[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(key_name[i])));
-    }
-    auto iter = header.find(std::string_view(key, key_name.size()));
-    return iter == header.end() ? std::string_view{} : iter->second;
+    return "";
 }
 
 void httppeer::set_cookie(std::string key,
@@ -2454,7 +2393,6 @@ void httppeer::clear()
     chartset.clear();
     rawcontent.clear();
     header.clear();
-    rawheader.clear();
     get.clear();
     post.clear();
     files.clear();

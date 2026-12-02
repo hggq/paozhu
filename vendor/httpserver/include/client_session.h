@@ -78,40 +78,13 @@ std::string h2_make_data_chunk(unsigned int sid, unsigned char flags, const char
 
 inline constexpr std::size_t HTTP1_OPTIMISTIC_WRITE_LIMIT = 4096;
 
-inline asio::awaitable<std::size_t> http1_optimistic_write(asio::ip::tcp::socket &socket, std::string_view data)
-{
-    if (data.empty() || data.size() > HTTP1_OPTIMISTIC_WRITE_LIMIT || !socket.is_open())
-    {
-        co_return 0;
-    }
-    if (!socket.non_blocking())
-    {
-        asio::error_code ec;
-        socket.non_blocking(true, ec);
-        if (ec)
-        {
-            co_return 0;
-        }
-    }
-
-    asio::error_code ec;
-    auto written = socket.write_some(asio::buffer(data.data(), data.size()), ec);
-    if (written == data.size())
-    {
-        co_return written;
-    }
-    if (written > 0)
-    {
-        co_await asio::async_write(socket,
-                                   asio::buffer(data.data() + written, data.size() - written),
-                                   asio::use_awaitable);
-        co_return data.size();
-    }
-    co_return 0;
-}
-
 // post_write 字节闸：单连接发送环积压总量上限（累计闸——环空时任何单帧放行）。
 inline constexpr unsigned long long SEND_RING_BYTE_LIMIT = 1024 * 1024;
+
+// 普通环消费者的连续暂存缓冲在连接进入空闲（挂起）时的一次性释放阈值。
+// 与发送环巨槽规则同源（见 send_ring_cache::reset），比它低一档：环槽随对象池复用，
+// 这里每连接一份，长连多，留太大就等于把突发峰值乘上连接数常驻。
+inline constexpr std::size_t SEND_BUF_RELEASE_LIMIT = 65536;
 
 static std::string make_h2c_switch101_response();
 struct http2parse;
@@ -185,6 +158,11 @@ class client_session : public std::enable_shared_from_this<client_session>
     // void append(const unsigned char *buffer, unsigned int buffersize);
 
     void wake_ring_consumer();
+    // 兜底 tick（WebSocket / MQTT / 原生 Socket 的框架循环）判定：环里还压着货，或连接已进关闭态，
+    // 才值得投一次唤醒；没人挂着时 wake_ring_consumer 自己会空转返回。
+    // 这里不能拿 http2_need_wakeup 当门——它只由 http2_wait_send_event（HTTP/2 消费者）置位，
+    // 普通环消费者经 co_client_session_task 挂起，该旗标恒为 false，兜底唤醒就成了死码。
+    bool plain_ring_needs_wake();
 
     // ---- h2 发送原语 ----
     // 普通响应注册为待发送 peer，由唯一发送协程按轮转顺序构造 HEADERS/DATA；
@@ -230,6 +208,9 @@ class client_session : public std::enable_shared_from_this<client_session>
     bool http2_has_pending_peers();
     bool http2_has_queued_peers();
     asio::awaitable<void> http2_wait_send_event(std::chrono::nanoseconds wait_time);
+    // 把本 awaitable 的续体挂到 user_code_handler_call 上，由 wake_ring_consumer 取走恢复。
+    // 不做登记后复查，调用方自己保证不丢唤醒（同锁发布或兜底 tick）。
+    asio::awaitable<size_t> co_ring_park(asio::use_awaitable_t<> h = {});
 
     bool http2_apply_initial_window_size(unsigned int size, const http2parse &parser);
 
@@ -282,7 +263,14 @@ class client_session : public std::enable_shared_from_this<client_session>
     std::atomic_bool http2_need_wakeup = false;
     std::atomic_bool http2_control_write_active = false;
     std::unique_ptr<send_ring_cache> send_ring_queue = nullptr;
-    std::shared_ptr<asio::steady_timer> http2_consumer_timer;
+
+    // 普通环消费者（WebSocket / MQTT / 原生 Socket）的挂起续体：co_client_session_task
+    // 把 awaitable handler 存这里，post_write 在发布帧的同一临界区内取走并唤醒。
+    // 登记先于环复查、唤醒与发布同锁 ⇒ 不存在"查空→挂起"与"入队→查旗"的丢唤醒窗口，
+    // 所以入环这条路上不需要超时兜底。只剩"只改状态、不入环"的转换（关闭/出错）没有同锁配对，
+    // 由框架 tick 拿 plain_ring_needs_wake 补一拍。HTTP/2 消费者共用同一续体槽，自带兜底 tick。
+    std::mutex wake_ring_consumer_mutex;
+    std::list<asio::detail::awaitable_handler<asio::any_io_executor, size_t>> user_code_handler_call;
 
     // 关闭旗：置位后发送生产者在循环边界静音退出，不再有新发送。
     std::atomic_bool http2_closing{false};

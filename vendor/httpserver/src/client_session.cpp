@@ -809,10 +809,33 @@ bool client_session::http2_send_queue_add(std::shared_ptr<httppeer> peer)
 
 void client_session::wake_ring_consumer()
 {
-    auto timer = std::atomic_load(&http2_consumer_timer);
-    if (!timer) return;
-    auto executor = timer->get_executor();
-    asio::post(executor, [timer = std::move(timer)]() mutable { timer->cancel(); });
+    // 有挂起的续体就投到 strand 上，不就地执行——调用方可能正持着 send_mutex，
+    // 而消费者醒来第一件事就是再拿这把锁，inline 唤醒会自锁。
+    // 槽空即无人等：入环/入链/WINDOW_UPDATE 每处都可以无条件调用，不需要额外旗标。
+    std::unique_lock lk(wake_ring_consumer_mutex);
+    if (user_code_handler_call.empty()) return;
+    auto handle = std::move(user_code_handler_call.front());
+    user_code_handler_call.pop_front();
+    lk.unlock();
+    asio::post(strand_,
+               [handle = std::move(handle)]() mutable
+               {
+                   handle(1);
+               });
+}
+
+bool client_session::plain_ring_needs_wake()
+{
+    // 只看原子量，不碰 send_mutex：兜底一拍补的是"发布与取续体之间丢掉的那一次唤醒"，
+    // 读到偏旧的相等值，下一拍或下一次入环的无条件唤醒照样修正。
+    const send_ring_cache *q = send_ring_queue.get();
+    if (q != nullptr &&
+        q->head_.load(std::memory_order_acquire) != q->tail_.load(std::memory_order_acquire))
+    {
+        return true;
+    }
+    // 关闭态下消费者醒来才会退出循环；半关闭一定先置过 isclose（见 async_stop），所以不单查。
+    return isclose.load(std::memory_order_acquire) || iserror.load(std::memory_order_acquire);
 }
 
 void client_session::http2_mark_peer_rst(const std::shared_ptr<httppeer> &peer, unsigned int error_code)
@@ -965,16 +988,36 @@ bool client_session::http2_has_queued_peers()
     return !http2_send_queue.empty() || http2_rst_retry_count.load(std::memory_order_acquire) > 0;
 }
 
+// 把当前 awaitable 的续体存进槽里挂起，唤醒方取走即恢复。
+// 这里不做"登记后复查"，所以唤醒可能早于登记而丢失；调用方要么与发布同锁登记
+// （见 httpserver::co_client_session_task），要么自带兜底（见 http2_wait_send_event）。
+asio::awaitable<size_t> client_session::co_ring_park(asio::use_awaitable_t<> h)
+{
+    auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
+                       std::shared_ptr<client_session> in_session) mutable
+    {
+        std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+        in_session->user_code_handler_call.push_back(std::move(handler));
+    };
+    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, shared_from_this());
+}
+
 asio::awaitable<void> client_session::http2_wait_send_event(std::chrono::nanoseconds wait_time)
 {
+    auto self = shared_from_this();
     auto timer = std::make_shared<asio::steady_timer>(co_await asio::this_coro::executor);
     timer->expires_after(wait_time);
-    std::atomic_store(&http2_consumer_timer, timer);
+    // 兜底 tick：到点后自己走一遍唤醒路径。续体槽只有一份，谁取到谁醒——生产者抢先取走时
+    // 这次 tick 就是空转，不会把消费者唤两次；反过来没有生产者唤醒时，最多延迟 wait_time。
+    timer->async_wait([timer, self](const asio::error_code &ec)
+    {
+        if (!ec) self->wake_ring_consumer();
+    });
     http2_need_wakeup.store(true, std::memory_order_release);
-    auto [wait_ec] = co_await timer->async_wait(asio::as_tuple(asio::use_awaitable));
+    // 续体入槽即挂起：定时器指针不再发布给生产者，跨线程的 shared_ptr 原子读写就此消失。
+    co_await co_ring_park();
+    timer->cancel();
     http2_need_wakeup.store(false, std::memory_order_release);
-    std::atomic_store(&http2_consumer_timer, std::shared_ptr<asio::steady_timer>{});
-    (void)wait_ec;
 }
 
 static std::int64_t h2_window_remaining(std::int64_t total_window, std::uint64_t sent_bytes)
@@ -1680,6 +1723,8 @@ void client_session::cancel()
         socket->cancel(ec);
     }
     isclose = true;
+    // 挂起中的消费者不看 socket 事件，只被入环/关闭唤醒；置完旗必须补一枪。
+    wake_ring_consumer();
 }
 
 void client_session::half_stop()
@@ -1687,6 +1732,7 @@ void client_session::half_stop()
     if (iserror)
     {
         isclose = true;
+        wake_ring_consumer();
     }
 }
 static void drain_transport_input(asio::ip::tcp::socket::lowest_layer_type &socket)
@@ -2101,6 +2147,10 @@ bool client_session::post_write(std::string_view msg)
     // 先记账再入环：帧一旦发布到环上，消费者就可能写完并做减法；若在 push 之后才累加，
     // 消费者读到的旧值会让这一帧的字节永久留在 bytes 里，累计过闸后本连接再也写不出去。
     // 关闭复查与发布共用 send_mutex：消费者若已决定在空环时退出，就不能再随后发布成功。
+    // 关闭复查、帧发布、取续体三件事在同一个临界区里做完：
+    // 消费者那边是"先登记续体、再复查环空"，所以它后登记则这里取得续体，
+    // 它先复查则这里刚发布的帧会被它看到——入环唤醒不需要内存序推理，也不会丢。
+    // 锁内只 post 不 inline 执行，消费者醒来再拿这把锁才不会自锁。
     {
         std::unique_lock lk(q->send_mutex);
         if (isclose || iserror)
@@ -2117,9 +2167,6 @@ bool client_session::post_write(std::string_view msg)
             send_ring_overflow_count.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-    }
-    if (http2_need_wakeup)
-    {
         wake_ring_consumer();
     }
     return true;

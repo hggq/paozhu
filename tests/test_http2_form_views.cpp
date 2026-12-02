@@ -430,12 +430,11 @@ TEST_CASE(http2_request_header_host_alias_restored)
     peer->begin_request_headers();
 
     std::string authority = "example.com";
-    peer->add_request_header(":authority", authority);
+    peer->header.insert_or_assign(":authority", authority);
     REQUIRE(parser.host_header_set(authority, peer, true));
-    peer->add_request_header(":method", "GET");
-    peer->add_request_header("cookie", "a=1");
+    peer->header.insert_or_assign(":method", "GET");
+    parser.cookie_process("cookie", "a=1", peer);
     parse_query(parser, peer, "/a/%41?x=1");
-    peer->finalize_request_headers();
 
     REQUIRE_EQ(parser.error, 0u);
     REQUIRE_EQ(peer->get_header("host"), authority);
@@ -444,13 +443,7 @@ TEST_CASE(http2_request_header_host_alias_restored)
     REQUIRE(peer->header.find("querystring") == peer->header.end());
     REQUIRE_EQ(peer->urlpath, "/a/A");
     REQUIRE_EQ(peer->querystring, "x=1");
-    REQUIRE(peer->header.find("cookie") == peer->header.end());
-
-    for (const auto &[name, value] : peer->header)
-    {
-        REQUIRE(points_into(name, peer->rawheader));
-        REQUIRE(points_into(value, peer->rawheader));
-    }
+    REQUIRE_EQ(peer->get_header("cookie"), "a=1");
 }
 
 namespace http::httpserver

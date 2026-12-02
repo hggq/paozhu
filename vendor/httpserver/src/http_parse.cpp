@@ -1160,7 +1160,31 @@ void httpparse::process_header_line(std::string_view line_str)
         return value;
     };
 
-    peer->add_request_header(header_key, header_value);
+    std::string key;
+    key.resize(header_key.size());
+    std::transform(header_key.begin(), header_key.end(), key.begin(),
+                   [](unsigned char c)
+                   { return static_cast<char>(std::tolower(c)); });
+    if (key == "cookie")
+    {
+        // 多条 Cookie 头合并进同一个值，先到的在前、以 "; " 连接，与 h2 的 cookie_process()
+        // 同一口径；insert_or_assign 会让后到的头覆盖先到的，FastCGI 的 HTTP_COOKIE 就丢了
+        // 前几条。头名已 lower-case，COOKIE / Cookie 都落到同一条。
+        // 空 Cookie 头忽略，不建空的 "cookie" 键，避免 FastCGI 多带空 HTTP_COOKIE
+        if (!header_value.empty())
+        {
+            std::string &merged = peer->header[key];
+            if (!merged.empty())
+            {
+                merged.append("; ");
+            }
+            merged.append(header_value);
+        }
+    }
+    else
+    {
+        peer->header.insert_or_assign(std::move(key), std::string(header_value));
+    }
 
     switch (header_key.size())
     {
@@ -1952,6 +1976,18 @@ void httpparse::getheaderhost(std::string_view header_value)
         return;
     }
     peer->find_host_index();
+    // Origin 早于 Host 到达时（HTTP/1 不保证头顺序），cors_origin_process() 因 host 未定
+    // 而挂起，这里在 host_index 确定后补判一次。OPTIONS 预检的 Allow-Origin 由
+    // send_cors_domain() 按站点白名单重新判定并覆盖，不受此处影响。
+    if (peer->cors_origin_pending)
+    {
+        peer->cors_origin_pending = false;
+        auto iter                 = peer->header.find("origin");
+        if (iter != peer->header.end())
+        {
+            peer->cors_origin_allow(iter->second);
+        }
+    }
     if (ishasport == 1)
     {
         // 端口只能是 1~5 位十进制数字，冒号后为空或混入其他字符都按非法 Host 处理
@@ -2005,7 +2041,6 @@ void httpparse::read_http_header_block(const unsigned char *buffer, unsigned int
                     return;
                 }
                 isfinish_header = true;
-                peer->finalize_request_headers();
                 return;
             }
             process_header_line(header_line);
@@ -2045,7 +2080,6 @@ void httpparse::read_http_header_block(const unsigned char *buffer, unsigned int
                         return;
                     }
                     isfinish_header = true;
-                    peer->finalize_request_headers();
                     return;
                 }
                 http_content_length += header_line.size() + 2;
@@ -4434,7 +4468,6 @@ void httpparse::process(const unsigned char *buffer, unsigned int buffersize)
         }
         else
         {
-            //full http header block
             read_http_header_block(buffer, buffersize);
             if (http_content_length > CONST_HTTP_HEADER_BODY_SIZE)
             {
@@ -4458,7 +4491,7 @@ void httpparse::process(const unsigned char *buffer, unsigned int buffersize)
                     return;
                 }
                 // CORS：OPTIONS 预检的 ACAO 由 send_cors_domain() 按白名单判定输出；
-                // 普通请求的 ACAO 在 finalize_request_headers() 中判定，Origin 早于 Host 时也在那里补判
+                // 普通请求的 ACAO 在解析期由 cors_origin_process() 判定，Origin 早于 Host 时由 getheaderhost() 补判
                 // 响应头用的 peer->keepalive 取自 state.keepalive，两处关闭判断用同一个值，不各看一半
                 peer->keepalive = peer->state.keepalive;
                 if (method == HEAD_METHOD::POST || method == HEAD_METHOD::QUERY)
