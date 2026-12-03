@@ -359,7 +359,7 @@ namespace http
         reg_raw("", "/testalipaycancel", nullptr, nullptr, test_alipay_cancel, nullptr, 0, 0, 0, ""); // controller/src/test_alipay.cpp:1131
         reg_raw("", "/testalipayrefund", nullptr, nullptr, test_alipay_refund, nullptr, 0, 0, 0, ""); // controller/src/test_alipay.cpp:1187
         reg_raw("", "/test_chunked", nullptr, nullptr, test_chunked, nullptr, 0, 0, 0, ""); // controller/src/test_chunked.cpp:16
-        reg_raw("", "/test_chunkedfile", nullptr, nullptr, test_chunkedfile, nullptr, 0, 0, 0, ""); // controller/src/test_chunked.cpp:39
+        reg_raw("", "/test_chunkedfile", nullptr, nullptr, test_chunkedfile, nullptr, 0, 0, 0, ""); // controller/src/test_chunked.cpp:47
         reg_raw("", "/test_cols", nullptr, nullptr, test_cols, nullptr, 0, 0, 0, ""); // controller/src/test_cols.cpp:18
         reg_raw("", "/deepseek_api", nullptr, nullptr, test_deepseek_api, nullptr, 0, 0, 0, ""); // controller/src/test_deepseekapi.cpp:12
         reg_raw("", "/test_dir_name", nullptr, nullptr, test_dir_name, nullptr, 0, 0, 0, ""); // controller/src/test_dir_name.cpp:9
@@ -571,7 +571,7 @@ namespace http
         reg_raw("", "/testalipayaquery", nullptr, nullptr, nullptr, test_alipay_aquery, 0, 0, 0, ""); // controller/src/test_alipay.cpp:1104
         reg_raw("", "/alipaynotify", nullptr, nullptr, nullptr, test_alipay_notify, 0, 0, 0, ""); // controller/src/test_alipay.cpp:1260
         reg_raw("", "/alipayreturn", nullptr, nullptr, nullptr, test_alipay_return, 0, 0, 0, ""); // controller/src/test_alipay.cpp:1317
-        reg_raw("", "/test_chunked_async", nullptr, nullptr, nullptr, test_chunked_async, 0, 0, 0, ""); // controller/src/test_chunked.cpp:90
+        reg_raw("", "/test_chunked_async", nullptr, nullptr, nullptr, test_chunked_async, 0, 0, 0, ""); // controller/src/test_chunked.cpp:98
         reg_raw("", "/testcohandle", nullptr, nullptr, nullptr, test_co_handle, 0, 0, 0, ""); // controller/src/test_co_handle.cpp:8
         reg_raw("", "/test_cols_co", nullptr, nullptr, nullptr, test_cols_co, 0, 0, 0, ""); // controller/src/test_cols.cpp:113
         reg_raw("", "/test_leftjoin", nullptr, nullptr, nullptr, test_leftjoin, 0, 0, 0, ""); // controller/src/test_cols.cpp:172
