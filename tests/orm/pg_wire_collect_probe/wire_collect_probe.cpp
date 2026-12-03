@@ -720,14 +720,9 @@ int main(int argc, char **argv)
                 }
                 else
                 {
-                    asio::steady_timer wake_delay(*ioc);
-                    auto waiter = std::make_shared<orm::orm_conn_waiter>(wake_delay.get_executor());
-                    std::atomic_bool waiter_woke{false};
-                    waiter->timer.expires_after(std::chrono::hours(1));
-                    waiter->timer.async_wait([&, waiter](const asio::error_code &)
-                    {
-                        waiter_woke.store(true);
-                    });
+                    auto waiter = std::make_shared<orm::orm_conn_waiter>();
+                    waiter->ex       = (*ioc).get_executor();
+                    waiter->deadline = std::chrono::steady_clock::now() + std::chrono::hours(1);
                     auto &slot = reserved_link.conn_obj->slots[reserved_conn->conn_link->slot_index];
                     {
                         std::lock_guard<std::mutex> lock(slot->select_mutex);
@@ -736,19 +731,22 @@ int main(int argc, char **argv)
                     }
                     reserved_conn->isclose = true;
                     reserved_link.conn_obj->release_pg_select_reservation(reserved_conn);
-                    wake_delay.expires_after(std::chrono::milliseconds(10));
-                    co_await wake_delay.async_wait(asio::use_awaitable);
+                    // 坏连接不做交接：唤醒 = 从等待队列摘出，协程回循环重试。
+                    // 未挂起的 waiter 没有 parked，摘队（listed=false）即唤醒的凭据。
+                    bool woken_for_retry = !waiter->listed;
                     bool still_queued = false;
                     for (const auto &idle : slot->pg_select_pool)
                         still_queued = still_queued || idle == reserved_conn;
-                    if (!waiter_woke.load() || still_queued)
+                    if (!woken_for_retry || still_queued)
                     {
                         std::printf("FAIL closed_reservation_wakes_waiter woke=%d queued=%d\n",
-                                    waiter_woke.load(), still_queued);
+                                    woken_for_retry, still_queued);
                         ++failures;
                     }
                     else
+                    {
                         std::printf("PASS closed_reservation_wakes_waiter\n");
+                    }
                 }
             }
 

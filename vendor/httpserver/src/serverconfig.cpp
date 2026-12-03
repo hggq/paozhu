@@ -535,9 +535,36 @@ std::string serverconfig::getsitepath(const std::string &host)
     }
     return sitepath;
 }
-void serverconfig::init_path()
+void serverconfig::init_path(const std::string &explicit_path)
 {
-    if (configfile.empty())
+    // 显式传入的路径优先：支持 server.conf 文件或 conf 目录。解析成功直接预置
+    // configfile；失败则清空，且不进入下面的 cwd/系统默认探测链，避免命令行
+    // 参数无效时静默读回另一份配置。
+    // Explicit argument wins. Resolve a file or conf directory first; on failure
+    // leave configfile empty and skip the default search chain below.
+    bool explicit_invalid = false;
+    if (!explicit_path.empty())
+    {
+        std::error_code ec;
+        fs::path candidate(explicit_path);
+        if (fs::is_directory(candidate, ec) && !ec)
+        {
+            fs::path conf_file = candidate / "conf" / "server.conf";
+            if (!fs::is_regular_file(conf_file, ec) || ec)
+                conf_file = candidate / "server.conf";
+            candidate = conf_file;
+        }
+        if (fs::is_regular_file(candidate, ec) && !ec)
+        {
+            configfile = candidate.string();
+        }
+        else
+        {
+            configfile.clear();
+            explicit_invalid = true;
+        }
+    }
+    if (configfile.empty() && !explicit_invalid)
     {
         std::string currentpath;
         fs::path cpath = fs::current_path();
@@ -593,7 +620,7 @@ void serverconfig::init_path()
             }
         }
     }
-    else
+    else if (!configfile.empty())
     {
         fs::path cpath = configfile;
 
@@ -1581,12 +1608,12 @@ bool serverconfig::loadserverglobalconfig()
         
         if (socket_accept_num < 1)
         {
-            socket_accept_num = 1;
+            socket_accept_num = 0;
         }
 
-        if (socket_accept_num > 12)
+        if (socket_accept_num > 8)
         {
-            socket_accept_num = 12;
+            socket_accept_num = 8;
         }
     }
     else

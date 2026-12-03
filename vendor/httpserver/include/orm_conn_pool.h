@@ -9,6 +9,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <map>
 #include <list>
@@ -28,9 +29,16 @@ namespace orm
 bool str_casecmp(std::string_view str1, std::string_view str2);
 
 // 异步取连接配额打满时挂在本角色等待队列上，归还连接时按 FIFO 交接或唤醒一个。
-// timer 挂调用方 executor；唤醒经 post-cancel 投回同一 executor，续体仍落在
-// 调用方 ioc（线程亲和与旧退避定时器一致）。队列由本角色的 edit_mutex /
-// select_mutex 保护（与空闲队列同锁），不另设锁。
+// 挂起走续体槽：协程把 awaitable handler 登记进 parked（角色锁内与 state 复核原子完成），
+// 唤醒方在角色锁内领取 state、锁外取走续体投回 waiter 自己的 executor（续体落在调用方
+// ioc，线程亲和与旧退避定时器一致）。唤醒早于登记时，登记方的复核必见 state 已变，自唤醒；
+// 唤醒晚于登记时，直接取走续体——两条路都封死，不需要定时器作为唤醒通道。
+// 队列由本角色的 edit_mutex / select_mutex 保护（与空闲队列同锁），不另设锁。
+//
+// 超时：waiter 不再自带 steady_timer（每次等待的定时器入队/摘除约 400ns，全落在饱和
+// 背压路径上），改为每槽每角色一条共享 deadline 定时器：入队时保证队首 waiter 的
+// deadline 被挂上，到点线程扫掉过期队首并唤醒，再挂下一条。交接与超时对队列节点的
+// 竞争由同一把角色锁串行——摘出队列者拥有本次唤醒，续体恰好投递一次。
 //
 // 交接（handoff）：back_* 归还健康连接时，若队列里有仍在等的 waiter，锁内把连接直接
 // 放进它的 handoff 槽并置 delivered，不再落回公共池：一条连接要么在池里，要么在某个
@@ -47,16 +55,18 @@ struct orm_conn_waiter
         abandoned
     };
 
-    asio::steady_timer timer;
+    // 续体投递的执行域，取协程调用方的 executor；入队前写入，之后只读
+    asio::any_io_executor ex;
+    // 本角色等待预算的绝对到期点（= 协程侧 wait_deadline），共享定时器按它扫队首
+    std::chrono::steady_clock::time_point deadline{};
     std::list<std::shared_ptr<orm_conn_waiter>>::iterator it;
     bool listed   = false;
     state_t state = state_t::waiting;
+    // 协程续体槽：仅当仍在 waiting 且已挂起时非空；唤醒方在角色锁外取走即可保证恰好一次
+    std::optional<asio::detail::awaitable_handler<asio::any_io_executor, asio::error_code>> parked;
     // 交接槽：mysql/pg 各一个，同一时刻至多一个非空，归属由 state == delivered 表示
     std::shared_ptr<mysql_conn_base> mysql_handoff;
     std::shared_ptr<pg_conn_base> pg_handoff;
-    explicit orm_conn_waiter(asio::steady_timer::executor_type ex) : timer(std::move(ex))
-    {
-    }
 };
 
 // 一条 tag 的连接队列按 io_context 拆成 N 个槽，槽按 io_context 下标对齐。
@@ -87,6 +97,13 @@ struct orm_slot
     // 配额打满时的等待队列，复用上面同角色的 mutex 保护（与空闲队列同锁）。
     std::list<std::shared_ptr<orm_conn_waiter>> edit_waiters;
     std::list<std::shared_ptr<orm_conn_waiter>> select_waiters;
+
+    // 每角色一条共享 deadline 定时器（绑本槽 io_context，首次挂臂时惰性创建）：
+    // 只负责扫过期队首，不再是唤醒通道。*_running 与队列同角色锁保护。
+    std::unique_ptr<asio::steady_timer> edit_deadline_timer;
+    std::unique_ptr<asio::steady_timer> select_deadline_timer;
+    bool edit_deadline_running   = false;
+    bool select_deadline_running = false;
 
     // 计数与在途建连都按角色分开，下标同 conf_data：0=edit(main)，1=select(second)。
     // orm.conf 每个角色各写一条 maxpool（默认 5 / 20），共用一份计数会让 select 池

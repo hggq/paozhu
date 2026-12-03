@@ -2313,6 +2313,11 @@ bool httppeer::consume_recv_window(unsigned int bytes)
 // ---- 流级发送状态自管 ----
 void httppeer::enter_send_batch()              { h2s().in_batch = true; }
 void httppeer::leave_send_batch()             { h2s().in_batch = false; }
+void httppeer::consume_control_frame()
+{
+    assert(h2s().control_frames_pending.load(std::memory_order_acquire) > 0);
+    h2s().control_frames_pending.fetch_sub(1, std::memory_order_release);
+}
 void httppeer::mark_refill_running()          { h2s().refill_running = true; }
 void httppeer::clear_control_cleanup_pending()   { h2s().control_cleanup_pending = false; }
 

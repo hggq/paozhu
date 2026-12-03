@@ -574,7 +574,7 @@ asio::awaitable<void> client_session::co_send_setting()
     // 承诺值和入站执行同源：超过承诺的流按流级 REFUSED_STREAM 拒绝（http2_parse.cpp），
     // CONST_HTTP2_MAX_STREAMS=2048 只是头部块未完成等异常路径的连接级兜底。
     unsigned char _recvack[] = {0x00, 0x00, 0x0C, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, CONST_HTTP2_MAX_CONCURRENT_STREAMS, 0x00, 0x04, 0x00, 0xFF, 0xFF, 0xFF};
-    if (push_control_frame(_recvack, 21) && http2_need_wakeup)
+    if (push_control_frame(_recvack, 21))
     {
         wake_ring_consumer();
     }
@@ -644,8 +644,7 @@ asio::awaitable<void> client_session::async_send_goway(unsigned int last_stream_
     if (!isclose.load(std::memory_order_relaxed) && !iserror.load(std::memory_order_relaxed) &&
         push_control_frame(fr, sizeof(fr)))
     {
-        if (http2_need_wakeup)
-            wake_ring_consumer();
+        wake_ring_consumer();
         // 调用方随后会 cancel()，必须等 GOAWAY 真正写出或达到排空预算。
         if (!co_await flush_http2_send_queue(false))
         {
@@ -661,7 +660,7 @@ asio::awaitable<void> client_session::async_send_goway(unsigned int last_stream_
 void client_session::send_recv_setting()
 {
     unsigned char _recvack[] = {0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00};
-    if (push_control_frame(_recvack, 9) && http2_need_wakeup)
+    if (push_control_frame(_recvack, 9))
     {
         wake_ring_consumer();
     }
@@ -684,8 +683,7 @@ bool client_session::push_window_update_conn(unsigned int up_num)
 
     if (!push_control_frame(_recvack, 13))
         return false;
-    if (http2_need_wakeup)
-        wake_ring_consumer();
+    wake_ring_consumer();
     return true;
 }
 
@@ -712,8 +710,7 @@ bool client_session::push_window_update_stream(unsigned int stmid, unsigned int 
 
     if (!push_control_frame(_recvack, 13))
         return false;
-    if (http2_need_wakeup)
-        wake_ring_consumer();
+    wake_ring_consumer();
     return true;
 }
 
@@ -739,7 +736,7 @@ bool client_session::push_rst_stream(unsigned int sid, unsigned int code,
     frame[12] = static_cast<unsigned char>(code & 0xFF);
     if (!push_control_frame(frame, sizeof(frame), peer))
         return false;
-    if (http2_need_wakeup) wake_ring_consumer();
+    wake_ring_consumer();
     return true;
 }
 
@@ -988,36 +985,37 @@ bool client_session::http2_has_queued_peers()
     return !http2_send_queue.empty() || http2_rst_retry_count.load(std::memory_order_acquire) > 0;
 }
 
-// 把当前 awaitable 的续体存进槽里挂起，唤醒方取走即恢复。
-// 这里不做"登记后复查"，所以唤醒可能早于登记而丢失；调用方要么与发布同锁登记
-// （见 httpserver::co_client_session_task），要么自带兜底（见 http2_wait_send_event）。
-asio::awaitable<size_t> client_session::co_ring_park(asio::use_awaitable_t<> h)
+// HTTP/2 消费者唯一挂起点，照 co_client_session_task 的续体槽模式做：登记先于复查。
+// 生产者的"发布 → wake_ring_consumer"与本函数的"登记 → 复查"都串行过
+// wake_ring_consumer_mutex：唤醒早于登记时，锁序把它的发布同步到复查之前，复查必见事件；
+// 唤醒晚于登记时，它直接取走刚登记的续体。两条路都封死，
+// 不再需要 steady_timer 兜底 tick（之前每轮挂起建定时器、入队再取消，空闲 2ms 一拍，
+// HTTP/2 开销被定时器翻倍）。入队与窗口事件只发生在连接 strand 上，从批量扫描判空到
+// 这里没有挂起点，插不进别的协程；且全流停等时队列恒非空，拿它当复查判据会空转，故不查。
+asio::awaitable<void> client_session::http2_wait_send_event()
 {
+    auto self = shared_from_this();
     auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
                        std::shared_ptr<client_session> in_session) mutable
     {
-        std::unique_lock lk(in_session->wake_ring_consumer_mutex);
-        in_session->user_code_handler_call.push_back(std::move(handler));
+        {
+            std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+            in_session->user_code_handler_call.push_back(std::move(handler));
+        }
+        bool has_event = in_session->http2_control_frames_ready.load(std::memory_order_acquire) ||
+                         in_session->http2_rst_retry_count.load(std::memory_order_acquire) > 0 ||
+                         in_session->http2_control_cleanup_count.load(std::memory_order_acquire) > 0 ||
+                         in_session->http2_closing.load(std::memory_order_acquire) ||
+                         in_session->isclose.load(std::memory_order_acquire) ||
+                         in_session->iserror.load(std::memory_order_acquire);
+        if (has_event)
+        {
+            in_session->wake_ring_consumer();
+        }
     };
-    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, shared_from_this());
-}
-
-asio::awaitable<void> client_session::http2_wait_send_event(std::chrono::nanoseconds wait_time)
-{
-    auto self = shared_from_this();
-    auto timer = std::make_shared<asio::steady_timer>(co_await asio::this_coro::executor);
-    timer->expires_after(wait_time);
-    // 兜底 tick：到点后自己走一遍唤醒路径。续体槽只有一份，谁取到谁醒——生产者抢先取走时
-    // 这次 tick 就是空转，不会把消费者唤两次；反过来没有生产者唤醒时，最多延迟 wait_time。
-    timer->async_wait([timer, self](const asio::error_code &ec)
-    {
-        if (!ec) self->wake_ring_consumer();
-    });
-    http2_need_wakeup.store(true, std::memory_order_release);
-    // 续体入槽即挂起：定时器指针不再发布给生产者，跨线程的 shared_ptr 原子读写就此消失。
-    co_await co_ring_park();
-    timer->cancel();
-    http2_need_wakeup.store(false, std::memory_order_release);
+    asio::use_awaitable_t<> token;
+    co_await asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, token, self);
+    co_return;
 }
 
 static std::int64_t h2_window_remaining(std::int64_t total_window, std::uint64_t sent_bytes)
@@ -1093,6 +1091,42 @@ unsigned long long client_session::h2_reserve_credit(const std::shared_ptr<httpp
     // 流级不够或流已死：把会话级预留原样退回。
     http2_send_reserved.fetch_sub(got, std::memory_order_relaxed);
     return 0;
+}
+
+void client_session::h2_refund_session_reserved(unsigned long long amount)
+{
+    const auto reserved_now = http2_send_reserved.load(std::memory_order_relaxed);
+    if (amount > reserved_now)
+    {
+        // 冲账大于会话预留总额：口径已经对不上，钳制只防无符号回绕
+        DEBUG_LOG("http2 refund credit %llu over session reserved %llu",
+                  static_cast<unsigned long long>(amount),
+                  static_cast<unsigned long long>(reserved_now));
+    }
+    http2_send_reserved.fetch_sub(std::min<unsigned long long>(amount, reserved_now),
+                                  std::memory_order_relaxed);
+}
+
+void client_session::h2_commit_send_credit(const std::shared_ptr<httppeer> &peer, unsigned long long written)
+{
+    if (!peer || written == 0) return;
+    // strand 内串行 + atomic；total 必须先于 reserved 释放：
+    // 提交瞬态只能让 visible 显得偏小（保守），不能让 strand 外的
+    // 同步流式预留（h2_reserve_credit CAS 路径）读到虚增额度。
+    http2_send_totoal_bytes.fetch_add(written, std::memory_order_relaxed);
+    peer->h2s().send_totoal_bytes.fetch_add(written, std::memory_order_relaxed);
+    const auto peer_reserved = peer->h2s().send_reserved.load(std::memory_order_relaxed);
+    const auto stream_reserved = std::min<std::uint64_t>(peer_reserved, written);
+    if (stream_reserved != written)
+    {
+        // 写出量超出该 peer 自己的预留：这段字节没在它账上足额预留过
+        DEBUG_LOG("http2 commit credit peer %u reserved %llu < written %llu",
+                  peer->stream_id,
+                  static_cast<unsigned long long>(peer_reserved),
+                  static_cast<unsigned long long>(written));
+    }
+    peer->h2s().send_reserved.fetch_sub(stream_reserved, std::memory_order_relaxed);
+    h2_refund_session_reserved(stream_reserved);
 }
 
 bool client_session::http2_apply_initial_window_size(unsigned int size, const http2parse &parser)
@@ -1258,8 +1292,7 @@ bool client_session::http2_try_push_content_raw(std::string_view frame, std::str
         peer->h2s().control_frames_pending.fetch_sub(1, std::memory_order_release);
         throw;
     }
-    if (http2_need_wakeup)
-        wake_ring_consumer();
+    wake_ring_consumer();
     return true;
 }
 

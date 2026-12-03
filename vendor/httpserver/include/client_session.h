@@ -160,8 +160,7 @@ class client_session : public std::enable_shared_from_this<client_session>
     void wake_ring_consumer();
     // 兜底 tick（WebSocket / MQTT / 原生 Socket 的框架循环）判定：环里还压着货，或连接已进关闭态，
     // 才值得投一次唤醒；没人挂着时 wake_ring_consumer 自己会空转返回。
-    // 这里不能拿 http2_need_wakeup 当门——它只由 http2_wait_send_event（HTTP/2 消费者）置位，
-    // 普通环消费者经 co_client_session_task 挂起，该旗标恒为 false，兜底唤醒就成了死码。
+    // HTTP/2 消费者不需要补这一拍：http2_wait_send_event 登记后同锁复查事件源，没有丢唤醒窗口。
     bool plain_ring_needs_wake();
 
     // ---- h2 发送原语 ----
@@ -207,10 +206,14 @@ class client_session : public std::enable_shared_from_this<client_session>
     void http2_cancel_all_pending_peers(bool wake = true);
     bool http2_has_pending_peers();
     bool http2_has_queued_peers();
-    asio::awaitable<void> http2_wait_send_event(std::chrono::nanoseconds wait_time);
-    // 把本 awaitable 的续体挂到 user_code_handler_call 上，由 wake_ring_consumer 取走恢复。
-    // 不做登记后复查，调用方自己保证不丢唤醒（同锁发布或兜底 tick）。
-    asio::awaitable<size_t> co_ring_park(asio::use_awaitable_t<> h = {});
+    // HTTP/2 消费者唯一挂起点，照 co_client_session_task 的续体槽模式做：登记先于复查，
+    // 生产者"发布→无条件唤醒"与本函数"登记→复查"串行过 wake_ring_consumer_mutex——
+    // 唤醒早于登记则复查必见事件、立刻自唤，晚于登记则取走刚登记的续体，两条路都封死。
+    // 不用 steady_timer：之前每轮挂起都建定时器、入队再取消，2ms 兜底 tick 让
+    // HTTP/2 的空闲开销翻倍，封死丢唤醒窗口后这层兜底整个删掉。
+    // 复查刻意不含 http2_send_queue 非空：入队只发生在连接 strand 上，从批量扫描
+    // 判空到登记之间没有挂起点插不进别的协程；全流停等时队列恒非空，纳入反而会空转。
+    asio::awaitable<void> http2_wait_send_event();
 
     bool http2_apply_initial_window_size(unsigned int size, const http2parse &parser);
 
@@ -224,6 +227,12 @@ class client_session : public std::enable_shared_from_this<client_session>
     // Two-level (session + stream) CAS credit reservation, shared by pool-thread sync payloads
     // and the ring batch slicer.
     unsigned long long h2_reserve_credit(const std::shared_ptr<httppeer> &peer, unsigned long long want);
+    // 写出成功后的额度冲账：会话+流两级预留按写出量归还。
+    // Commit written bytes: add to total before releasing reserved, so the transient never
+    // inflates visible credit for out-of-strand reservers (h2_reserve_credit CAS path).
+    void h2_commit_send_credit(const std::shared_ptr<httppeer> &peer, unsigned long long written);
+    // 带钳制地归还会话预留：丢弃帧冲账与 h2_commit_send_credit 共用。
+    void h2_refund_session_reserved(unsigned long long amount);
     bool http2_try_push_content_raw(std::string_view frame, std::string *owned, const std::shared_ptr<httppeer> &peer);
     bool http2_push_content_raw_sync(std::string &&frame, const std::shared_ptr<httppeer> &peer);
     bool http2_push_content_raw_sync(const char *frame, unsigned int frame_size, const std::shared_ptr<httppeer> &peer);
@@ -262,7 +271,6 @@ class client_session : public std::enable_shared_from_this<client_session>
 
     // 普通协议发送环拒绝的帧数；HTTP/2 已改走控制帧链表，不再计入这里。
     std::atomic<unsigned long long> send_ring_overflow_count = 0;
-    std::atomic_bool http2_need_wakeup = false;
     std::atomic_bool http2_control_write_active = false;
     std::unique_ptr<send_ring_cache> send_ring_queue = nullptr;
 
@@ -270,7 +278,9 @@ class client_session : public std::enable_shared_from_this<client_session>
     // 把 awaitable handler 存这里，post_write 在发布帧的同一临界区内取走并唤醒。
     // 登记先于环复查、唤醒与发布同锁 ⇒ 不存在"查空→挂起"与"入队→查旗"的丢唤醒窗口，
     // 所以入环这条路上不需要超时兜底。只剩"只改状态、不入环"的转换（关闭/出错）没有同锁配对，
-    // 由框架 tick 拿 plain_ring_needs_wake 补一拍。HTTP/2 消费者共用同一续体槽，自带兜底 tick。
+    // 由框架 tick 拿 plain_ring_needs_wake 补一拍。
+    // HTTP/2 消费者共用同一续体槽：http2_wait_send_event 登记后在同锁内复查控制链表、
+    // RST/清理计数与关闭旗标，生产者发布后无条件唤醒，同样不需要超时兜底。
     std::mutex wake_ring_consumer_mutex;
     std::list<asio::detail::awaitable_handler<asio::any_io_executor, size_t>> user_code_handler_call;
 

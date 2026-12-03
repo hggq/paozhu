@@ -42,6 +42,10 @@ namespace orm
 {
 namespace
 {
+// 角色下标：与 conf_data / orm_slot 的两套计数一致
+constexpr unsigned int LINK_EDIT   = 0;
+constexpr unsigned int LINK_SELECT = 1;
+
 // 锁内调用：弹出队首仍在等待（state == waiting）的 waiter（FIFO）。返回给调用方
 // 在解锁后唤醒，避免持锁投递。队列里若残留已离开等待的条目（超时/销毁与交接撞车），
 // 按状态位跳过并顺手摘掉，不靠指针判空。
@@ -99,14 +103,115 @@ std::shared_ptr<ConnT> leave_waiter_queue(std::list<std::shared_ptr<orm_conn_wai
     w->state = orm_conn_waiter::state_t::abandoned;
     return orphan;
 }
-// 解锁后调用：投到 waiter 自己的 executor 取消定时器，续体落回它自己的 ioc。
-// shared_ptr 捕获保证 waiter 活到 cancel 执行完毕。
+// 锁外调用：waiter 已被领取（delivered/超时摘除/重试出队），取走它登记的续体投回调用方
+// executor。shared_ptr 捕获保证 waiter 活到投递执行完毕。
+// parked 为空说明唤醒早于挂起——登记方在角色锁内复核 state+listed 会自唤醒，两条路恰好投递一次。
 void wake_conn_waiter(std::shared_ptr<orm_conn_waiter> w)
 {
-    if (w)
+    if (w && w->parked)
     {
-        asio::post(w->timer.get_executor(), [w] { w->timer.cancel(); });
+        asio::post(w->ex, [h = std::move(*w->parked)]() mutable { h(asio::error_code{}); });
+        // 移走后续体即作废：置空槽位，杜绝任何二次唤醒把 moved-from handler 再投一次。
+        w->parked.reset();
     }
+}
+// ---- 每槽每角色一条共享 deadline 定时器 ----
+// waiter 不再自带定时器：饱和路径上每次等待的 timer 入队/摘除约 400ns，纯浪费。
+// 唤醒已走续体槽，这里只兜超时：入队时保证队首的 deadline 被挂上，到点线程扫掉
+// 过期队首并 wake，再挂下一条。*_running 与队列同角色锁保护；定时器绑本槽
+// io_context，惰性创建。槽析构时 ~steady_timer 取消在途 async_wait，并把
+// operation_aborted 回调投进仍在运行的 ioc——回调捕获的是裸 orm_slot*，届时槽内存已释放，
+// 所以 sweep 首行必须凭 ec 丢弃这类回调（armed 期间无其他取消源：running 旗标与队列
+// 同角色锁保护，expires_at 只在未挂起时改写）。
+void sweep_role_deadline(const asio::error_code &ec, orm_slot *slot, unsigned int role);
+// 角色锁内调用
+void arm_role_deadline(orm_slot *slot, unsigned int role)
+{
+    std::list<std::shared_ptr<orm_conn_waiter>> *q =
+        (role == LINK_EDIT) ? &slot->edit_waiters : &slot->select_waiters;
+    bool *running = (role == LINK_EDIT) ? &slot->edit_deadline_running : &slot->select_deadline_running;
+    auto *timer   = (role == LINK_EDIT) ? &slot->edit_deadline_timer : &slot->select_deadline_timer;
+    if (*running || q->empty())
+    {
+        return;
+    }
+    if (!*timer)
+    {
+        *timer = std::make_unique<asio::steady_timer>(*slot->io_context);
+    }
+    (*timer)->expires_at(q->front()->deadline);
+    *running = true;
+    (*timer)->async_wait([slot, role](const asio::error_code &ec) { sweep_role_deadline(ec, slot, role); });
+}
+// 本槽 io_context 线程回调：唤醒过期队首，重挂下一个队首。
+// 被唤醒的协程回到等待循环头部按 wait_deadline 抛超时，语义与旧逐 waiter 定时器一致。
+void sweep_role_deadline(const asio::error_code &ec, orm_slot *slot, unsigned int role)
+{
+    // 非 success 只可能来自定时器析构/ioc 关闭时的取消：槽可能已释放，不得触碰任何成员。
+    if (ec)
+    {
+        return;
+    }
+    std::mutex *mtx = (role == LINK_EDIT) ? &slot->edit_mutex : &slot->select_mutex;
+    std::list<std::shared_ptr<orm_conn_waiter>> *q =
+        (role == LINK_EDIT) ? &slot->edit_waiters : &slot->select_waiters;
+    bool *running = (role == LINK_EDIT) ? &slot->edit_deadline_running : &slot->select_deadline_running;
+    std::vector<std::shared_ptr<orm_conn_waiter>> expired;
+    {
+        std::lock_guard<std::mutex> lock(*mtx);
+        *running = false;
+        auto now = std::chrono::steady_clock::now();
+        auto it  = q->begin();
+        while (it != q->end())
+        {
+            auto w = *it;
+            if (w->state != orm_conn_waiter::state_t::waiting)
+            {
+                w->listed = false;
+                it        = q->erase(it);
+                continue;
+            }
+            if (w->deadline > now)
+            {
+                break;// 队首未过期；FIFO 后续更晚，重挂它即可
+            }
+            w->listed = false;
+            w->state  = orm_conn_waiter::state_t::abandoned;
+            it        = q->erase(it);
+            expired.push_back(std::move(w));
+        }
+        arm_role_deadline(slot, role);// 队列还有下一条就重挂
+    }
+    for (auto &w : expired)
+    {
+        wake_conn_waiter(w);
+    }
+}
+// 协程挂起点：登记先于领取——state 复核与 parked 写入在同一把角色锁内完成。
+// 领取方必在角色锁内把 waiter 摘出队列（pop_conn_waiter 置 listed=false），
+// 交接/超时/纯重试唤醒若发生在登记之前，这里自唤醒；发生在之后，唤醒方取走刚登记的续体。
+// 只看 state 不够：重试式唤醒（坏连接回收、建连失败退名额）不改 state，凭 listed 判归属。
+asio::awaitable<void> co_park_conn_waiter(std::shared_ptr<orm_conn_waiter> w, std::mutex &mtx)
+{
+    auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, asio::error_code> &&handler,
+                       std::shared_ptr<orm_conn_waiter> in_w, std::mutex *in_mtx) mutable
+    {
+        bool parked = false;
+        {
+            std::lock_guard<std::mutex> lock(*in_mtx);
+            if (in_w->state == orm_conn_waiter::state_t::waiting && in_w->listed)
+            {
+                in_w->parked.emplace(std::move(handler));
+                parked = true;
+            }
+        }
+        if (!parked)
+        {
+            asio::post(in_w->ex, [h = std::move(handler)]() mutable { h(asio::error_code{}); });
+        }
+    };
+    asio::use_awaitable_t<> token;
+    co_await asio::async_initiate<asio::use_awaitable_t<>, void(asio::error_code)>(initiate, token, std::move(w), &mtx);
 }
 // 跨槽借一条空闲连接：只取其他槽池里现成的，不新建。
 // Borrow one idle connection from another slot; never creates a new one.
@@ -478,10 +583,6 @@ std::vector<orm_conn_t> get_orm_config_file(const std::string &filename)
 
 namespace
 {
-// 角色下标：与 conf_data / orm_slot 的两套计数一致
-constexpr unsigned int LINK_EDIT   = 0;
-constexpr unsigned int LINK_SELECT = 1;
-
 // 槽数组是否已经与本次传入的 ioc 集合一一对齐。重新 init 时若对齐就保留现有连接，
 // 避免同一 tag 的 edit/select 两次配置互相清池。
 bool pool_slots_match(const orm_conn_pool &pool,
@@ -1274,7 +1375,7 @@ asio::awaitable<std::shared_ptr<mysql_conn_base>> orm_conn_pool::async_get_mysql
             }
 
             // 配额打满：查空闲与注册 waiter 在同一把锁内完成，避免登记前漏掉归还。
-            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；定时器只作 deadline 兜底。
+            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；每槽共享定时器只兜 deadline。
             auto now = std::chrono::steady_clock::now();
             if (now >= wait_deadline)
             {
@@ -1286,11 +1387,12 @@ asio::awaitable<std::shared_ptr<mysql_conn_base>> orm_conn_pool::async_get_mysql
                                          " connecting=" + std::to_string(slot.connecting[LINK_EDIT].load(std::memory_order_relaxed)) +
                                          " wait_ms=" + std::to_string(CONST_ORM_CONN_WAIT_MS));
             }
-            auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(wait_deadline - now);
-            w           = std::make_shared<orm_conn_waiter>(ex);
-            w->timer.expires_after(remain < std::chrono::milliseconds(1) ? std::chrono::milliseconds(1) : remain);
+            w           = std::make_shared<orm_conn_waiter>();
+            w->ex       = ex;
+            w->deadline = wait_deadline;
             w->it     = slot.edit_waiters.insert(slot.edit_waiters.end(), w);
             w->listed = true;
+            arm_role_deadline(&slot, LINK_EDIT);
         }
 
         // 从这里开始挂起：协程若被销毁，guard 负责摘掉队列登记并归还已交接的连接
@@ -1299,11 +1401,10 @@ asio::awaitable<std::shared_ptr<mysql_conn_base>> orm_conn_pool::async_get_mysql
                 slot.edit_mutex, slot.edit_waiters, slot.mysql_edit_pool,
                 slot.idle_count[LINK_EDIT], &orm_conn_waiter::mysql_handoff, w);
 
-            asio::error_code ec;
-            co_await w->timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            co_await co_park_conn_waiter(w, slot.edit_mutex);
 
             std::unique_lock<std::mutex> lock(slot.edit_mutex);
-            // 先看交接槽再看超时：定时器到期与 back_* 交接可能同时发生，
+            // 先看交接槽再看超时：deadline 清扫与 back_* 交接都从队列摘人，先到先得，
             // 连接一旦交到我手里就必须收下，否则它就没有归处了。
             if (w->state == orm_conn_waiter::state_t::delivered)
             {
@@ -1427,7 +1528,7 @@ asio::awaitable<std::shared_ptr<mysql_conn_base>> orm_conn_pool::async_get_mysql
             }
 
             // 配额打满：查空闲与注册 waiter 在同一把锁内完成，避免登记前漏掉归还。
-            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；定时器只作 deadline 兜底。
+            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；每槽共享定时器只兜 deadline。
             auto now = std::chrono::steady_clock::now();
             if (now >= wait_deadline)
             {
@@ -1439,11 +1540,12 @@ asio::awaitable<std::shared_ptr<mysql_conn_base>> orm_conn_pool::async_get_mysql
                                          " connecting=" + std::to_string(slot.connecting[LINK_SELECT].load(std::memory_order_relaxed)) +
                                          " wait_ms=" + std::to_string(CONST_ORM_CONN_WAIT_MS));
             }
-            auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(wait_deadline - now);
-            w           = std::make_shared<orm_conn_waiter>(ex);
-            w->timer.expires_after(remain < std::chrono::milliseconds(1) ? std::chrono::milliseconds(1) : remain);
+            w           = std::make_shared<orm_conn_waiter>();
+            w->ex       = ex;
+            w->deadline = wait_deadline;
             w->it     = slot.select_waiters.insert(slot.select_waiters.end(), w);
             w->listed = true;
+            arm_role_deadline(&slot, LINK_SELECT);
         }
 
         // 从这里开始挂起：协程若被销毁，guard 负责摘掉队列登记并归还已交接的连接
@@ -1452,11 +1554,10 @@ asio::awaitable<std::shared_ptr<mysql_conn_base>> orm_conn_pool::async_get_mysql
                 slot.select_mutex, slot.select_waiters, slot.mysql_select_pool,
                 slot.idle_count[LINK_SELECT], &orm_conn_waiter::mysql_handoff, w);
 
-            asio::error_code ec;
-            co_await w->timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            co_await co_park_conn_waiter(w, slot.select_mutex);
 
             std::unique_lock<std::mutex> lock(slot.select_mutex);
-            // 先看交接槽再看超时：定时器到期与 back_* 交接可能同时发生，
+            // 先看交接槽再看超时：deadline 清扫与 back_* 交接都从队列摘人，先到先得，
             // 连接一旦交到我手里就必须收下，否则它就没有归处了。
             if (w->state == orm_conn_waiter::state_t::delivered)
             {
@@ -1874,7 +1975,7 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_edit_
             }
 
             // 配额打满：查空闲与注册 waiter 在同一把锁内完成，避免登记前漏掉归还。
-            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；定时器只作 deadline 兜底。
+            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；每槽共享定时器只兜 deadline。
             auto now = std::chrono::steady_clock::now();
             if (now >= wait_deadline)
             {
@@ -1886,11 +1987,12 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_edit_
                                          " connecting=" + std::to_string(slot.connecting[LINK_EDIT].load(std::memory_order_relaxed)) +
                                          " wait_ms=" + std::to_string(CONST_ORM_CONN_WAIT_MS));
             }
-            auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(wait_deadline - now);
-            w           = std::make_shared<orm_conn_waiter>(ex);
-            w->timer.expires_after(remain < std::chrono::milliseconds(1) ? std::chrono::milliseconds(1) : remain);
+            w           = std::make_shared<orm_conn_waiter>();
+            w->ex       = ex;
+            w->deadline = wait_deadline;
             w->it     = slot.edit_waiters.insert(slot.edit_waiters.end(), w);
             w->listed = true;
+            arm_role_deadline(&slot, LINK_EDIT);
         }
 
         // 从这里开始挂起：协程若被销毁，guard 负责摘掉队列登记并归还已交接的连接
@@ -1899,11 +2001,10 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_edit_
                 slot.edit_mutex, slot.edit_waiters, slot.pg_edit_pool,
                 slot.idle_count[LINK_EDIT], &orm_conn_waiter::pg_handoff, w);
 
-            asio::error_code ec;
-            co_await w->timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            co_await co_park_conn_waiter(w, slot.edit_mutex);
 
             std::unique_lock<std::mutex> lock(slot.edit_mutex);
-            // 先看交接槽再看超时：定时器到期与 back_* 交接可能同时发生，
+            // 先看交接槽再看超时：deadline 清扫与 back_* 交接都从队列摘人，先到先得，
             // 连接一旦交到我手里就必须收下，否则它就没有归处了。
             if (w->state == orm_conn_waiter::state_t::delivered)
             {
@@ -2038,7 +2139,7 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_selec
             }
 
             // 配额打满：查空闲与注册 waiter 在同一把锁内完成，避免登记前漏掉归还。
-            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；定时器只作 deadline 兜底。
+            // 唤醒来源：归还健康连接、建连失败退回名额、坏连接回收、清槽；每槽共享定时器只兜 deadline。
             auto now = std::chrono::steady_clock::now();
             if (now >= wait_deadline)
             {
@@ -2050,11 +2151,12 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_selec
                                          " connecting=" + std::to_string(slot.connecting[LINK_SELECT].load(std::memory_order_relaxed)) +
                                          " wait_ms=" + std::to_string(CONST_ORM_CONN_WAIT_MS));
             }
-            auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(wait_deadline - now);
-            w           = std::make_shared<orm_conn_waiter>(ex);
-            w->timer.expires_after(remain < std::chrono::milliseconds(1) ? std::chrono::milliseconds(1) : remain);
+            w           = std::make_shared<orm_conn_waiter>();
+            w->ex       = ex;
+            w->deadline = wait_deadline;
             w->it     = slot.select_waiters.insert(slot.select_waiters.end(), w);
             w->listed = true;
+            arm_role_deadline(&slot, LINK_SELECT);
         }
 
         // 从这里开始挂起：协程若被销毁，guard 负责摘掉队列登记并归还已交接的连接
@@ -2063,11 +2165,10 @@ asio::awaitable<std::shared_ptr<pg_conn_base>> orm_conn_pool::async_get_pg_selec
                 slot.select_mutex, slot.select_waiters, slot.pg_select_pool,
                 slot.idle_count[LINK_SELECT], &orm_conn_waiter::pg_handoff, w);
 
-            asio::error_code ec;
-            co_await w->timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            co_await co_park_conn_waiter(w, slot.select_mutex);
 
             std::unique_lock<std::mutex> lock(slot.select_mutex);
-            // 先看交接槽再看超时：定时器到期与 back_* 交接可能同时发生，
+            // 先看交接槽再看超时：deadline 清扫与 back_* 交接都从队列摘人，先到先得，
             // 连接一旦交到我手里就必须收下，否则它就没有归处了。
             if (w->state == orm_conn_waiter::state_t::delivered)
             {

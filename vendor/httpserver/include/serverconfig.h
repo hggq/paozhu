@@ -105,7 +105,10 @@ class serverconfig
     bool load_webpay_file(const std::string &filename = "");
 #endif
     bool checkmaindomain(const char *);
-    void init_path();
+    // explicit_path 非空时优先使用它（server.conf 文件或 conf 目录），无效则不回落
+    // cwd/系统默认探测链；为空时沿用默认探测，或解析已预置的 configfile。
+    // Explicit path takes precedence and never falls back to the default search chain.
+    void init_path(const std::string &explicit_path = "");
     unsigned int get_co_thread_num();
     unsigned int get_ssl_port();
     unsigned int get_port();

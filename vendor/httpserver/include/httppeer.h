@@ -220,6 +220,8 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     // 便于以后加断言或扩展。
     void enter_send_batch();
     void leave_send_batch();
+    // 消费一枚控制帧链表条目：写出、丢弃、异常补清都走这一处递减。
+    void consume_control_frame();
     void mark_refill_running();
     void clear_control_cleanup_pending();
 

@@ -3459,7 +3459,7 @@ void http2parse::readping(const HTTP2_PACK_DATA_T &temp_pack_data)
             _recvack[i + 9] = temp_pack_data.payload[i];
         }
     }
-    if (peer_session->push_control_frame(_recvack, 17) && peer_session->http2_need_wakeup)
+    if (peer_session->push_control_frame(_recvack, 17))
     {
         peer_session->wake_ring_consumer();
     }
