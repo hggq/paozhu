@@ -152,6 +152,10 @@ class httpparse
 
     std::unique_ptr<std::FILE, int (*)(FILE *)> uprawfile;
     bool raw_spilled = false;   // posttype 5 是否已 spill 到磁盘
+    // posttype==3 是否由「无 Content-Type 的首字节嗅探」置位，而非客户端声明。
+    // 嗅探只是启发式：猜错（JSON 解析抛异常 / 超内存上限）按 raw 回落，不报 40081；
+    // CT 显式声明 application/json 时仍是协议错误口径。
+    bool json_sniffed = false;
     std::shared_ptr<httppeer> peer;
     std::unique_ptr<websocket_t> websocket{nullptr};
     std::unique_ptr<HTTP_POST_DATA_T> temp_post_data{nullptr};

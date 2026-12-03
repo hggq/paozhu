@@ -5409,7 +5409,8 @@ void http2parse::post_data_process(HTTP2_POST_DATA_T &temp_post_data, unsigned c
                 }
                 else if (first == '{' || first == '[')
                 {
-                    temp_post_data.posttype = 3;// json
+                    temp_post_data.posttype   = 3;// json
+                    temp_post_data.json_sniffed = true;// 无 CT 的猜测，非客户端声明
                 }
                 else if (first == '<')
                 {
@@ -5527,7 +5528,19 @@ void http2parse::post_data_process(HTTP2_POST_DATA_T &temp_post_data, unsigned c
             temp_post_data.peer->rawcontent.append(temp_post_data.content);
             if (temp_post_data.peer->rawcontent.size() > CONST_HTTP_JSON_POST_SIZE)
             {
-                error = 40170;
+                if (!temp_post_data.json_sniffed)
+                {
+                    error = 40170;
+                    return;
+                }
+                // 无 CT 嗅探猜出的 JSON 超内存上限：猜错不是协议错误，降为 raw 落盘。
+                // 先回退本段 append，再交给 readrawfileformdata 刷内存前缀并续写本段。
+                temp_post_data.peer->json.clear();
+                temp_post_data.peer->rawcontent.resize(
+                    temp_post_data.peer->rawcontent.size() - temp_post_data.content.size());
+                temp_post_data.json_sniffed = false;
+                temp_post_data.posttype     = 5;
+                readrawfileformdata(temp_post_data, islast_pack);
                 return;
             }
             if (islast_pack)
@@ -5544,8 +5557,20 @@ void http2parse::post_data_process(HTTP2_POST_DATA_T &temp_post_data, unsigned c
                     // 出口只到这一条流：正文是不是合法 JSON 是这条流自己的事，
                     // 不是连接级协议违例，不能 GOAWAY 带走同连接上其它在途流。
                     // RST 用 PROTOCOL_ERROR(0x1)：正文不是合法 JSON 属于这条流的报文错误。
-                    set_stream_error(40170, temp_post_data.stream_id, 0x1);
-                    return;
+                    if (!temp_post_data.json_sniffed)
+                    {
+                        set_stream_error(40170, temp_post_data.stream_id, 0x1);
+                        return;
+                    }
+                    // 无 CT 的嗅探只是启发式，猜错不 RST 流：rawcontent 已是完整原始
+                    // body，按 case 5 内存分支口径收尾交还业务。
+                    temp_post_data.json_sniffed = false;
+                    temp_post_data.posttype     = 5;
+                    temp_post_data.peer->json.clear();
+                    temp_post_data.cur_length += temp_post_data.content.size();
+                    temp_post_data.peer->files["rawcontent"].set_object();
+                    temp_post_data.peer->files["rawcontent"]["size"] =
+                        temp_post_data.peer->rawcontent.size();
                 }
             }
             break;

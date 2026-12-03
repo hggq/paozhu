@@ -3978,7 +3978,8 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
         }
         else if (first == '{' || first == '[')
         {
-            posttype = 3;// json
+            posttype      = 3;// json
+            json_sniffed  = true;// 无 CT 的猜测，非客户端声明
         }
         else if (first == '<')
         {
@@ -4135,7 +4136,33 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
                 // 否则异常沿协程栈上抛会丢弃甚至崩溃该连接处理协程（DoS 向量）。
                 // 复用 40081（JSON 体积错误）作为解析失败的统一出口，已由
                 // server 侧 http1_send_bad_request 映射为 400 响应。
-                error = 40081;
+                // 例外：无 CT 的嗅探只是启发式，猜错不是协议错误——rawcontent
+                // 已是完整原始 body，按 raw 分支口径收尾交还给业务。
+                if (!json_sniffed)
+                {
+                    error = 40081;
+                    return;
+                }
+                json_sniffed = false;
+                posttype     = 5;
+                peer->json.clear();
+                if (peer->rawcontent.size() > CONST_HTTP_RAW_POST_SIZE)
+                {
+                    read_rawfile_formdata(std::string_view());
+                    if (error > 0)
+                    {
+                        return;
+                    }
+                }
+                if (uprawfile)
+                {
+                    uprawfile.reset();
+                }
+                peer->files["rawcontent"].set_object();
+                peer->files["rawcontent"]["size"] =
+                    raw_spilled ? (request_chunked ? chunk_total : http_content_length)
+                                : peer->rawcontent.size();
+                peer->isfinish = true;
                 return;
             }
             peer->isfinish = true;
@@ -4143,8 +4170,34 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
 
         if (peer->rawcontent.size() > CONST_HTTP_JSON_POST_SIZE)
         {
-            error = 40081;
-            return;
+            if (!json_sniffed)
+            {
+                error = 40081;
+                return;
+            }
+            // 嗅探出的 JSON 超内存上限：降为 raw 落盘。先回退本段 append，
+            // 再交给 read_rawfile_formdata 刷内存前缀并续写本段，口径与 case 5 一致。
+            peer->json.clear();
+            peer->rawcontent.resize(peer->rawcontent.size() - len);
+            json_sniffed = false;
+            posttype     = 5;
+            read_rawfile_formdata(std::string_view((const char *)data, len));
+            if (error > 0)
+            {
+                return;
+            }
+            if (is_final)
+            {
+                if (uprawfile)
+                {
+                    uprawfile.reset();
+                }
+                peer->files["rawcontent"].set_object();
+                peer->files["rawcontent"]["size"] =
+                    raw_spilled ? (request_chunked ? chunk_total : http_content_length)
+                                : peer->rawcontent.size();
+                peer->isfinish = true;
+            }
         }
         break;
     case 4:
@@ -4600,6 +4653,7 @@ void httpparse::clear()
     readoffset = 0;
     uprawfile.reset(nullptr);
     raw_spilled = false;
+    json_sniffed = false;
     error  = 0;
     method = HEAD_METHOD::UNKNOW;
 

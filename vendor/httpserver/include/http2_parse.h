@@ -224,6 +224,9 @@ struct HTTP2_POST_DATA_T
     bool multipart_closed             = false;
     // posttype 5 是否已 spill 到磁盘（小 body 留 peer->rawcontent）
     bool raw_spilled                  = false;
+    // posttype==3 是否由「无 Content-Type 的首字节嗅探」置位（同 h1 httpparse::json_sniffed）：
+    // 猜错时按 raw 回落，不 RST 流；CT 显式声明 application/json 仍走 40170。
+    bool json_sniffed                 = false;
 
     HTTP2_POST_DATA_T() : fp(nullptr, std::fclose) {};
 };
