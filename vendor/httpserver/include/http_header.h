@@ -365,6 +365,9 @@ struct httpinfo
     long long content_length;
 };
 extern std::map<unsigned int, std::string> http_status_static_table;
+// 非插入式查状态短语：表里没有的码按类兜底（4xx→"Client Error" / 5xx→"Server Error"…）。
+// 不用 operator[]——那会往全局 map 插条目，多线程并发请求同一缺码即数据竞态。
+const std::string &http_status_reason(unsigned int code);
 std::string make_header_etag(unsigned long long, unsigned long long);
 // bool make_file_mime(std::string &, const std::string &filename);
 

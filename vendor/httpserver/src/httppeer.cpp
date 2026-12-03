@@ -1486,14 +1486,14 @@ std::list<std::string> httppeer::cookietoheader()
     return send_cookie_lists;
 }
 void httppeer::scheme(unsigned char code) { isssl = (code == 1) ? 1 : 0; }
-void httppeer::length(unsigned long long num) { content_length = num; }
+void httppeer::length(unsigned long long num) { content_length = num; isset_length = true; }
 std::string httppeer::make_http1_header()
 {
     std::string http1header;
     http1header.append("HTTP/1.1 ");
     http1header.append(std::to_string(status_code));
     http1header.push_back(' ');
-    http1header.append(http_status_static_table[status_code]);
+    http1header.append(http_status_reason(status_code));
     http1header.append("\r\n");
 
     http1header.append("Date: ");
@@ -2356,7 +2356,7 @@ bool httppeer::h2_send_data_payload(std::string_view data)
     while (off < data.size())
     {
         if (sess->isclose.load(std::memory_order_relaxed) || sess->http2_closing.load(std::memory_order_relaxed) ||
-            h2s().stream_is_dead)
+            h2s().stream_is_dead || h2s().completion_done.load(std::memory_order_relaxed))
             return false;
         const auto amount = std::min<std::size_t>(data.size() - off, 4U * 1024U * 1024U);
         const auto accepted = sess->http2_send_data_payload(shared_from_this(), data.substr(off, amount), 0x00);
@@ -2426,7 +2426,7 @@ void httppeer::clear()
     compress = 0;
 
     stream_id   = 0;
-    status_code = 0;
+    status_code = 200;// 复位到默认 200（与声明处一致），keep-alive 下一请求不带上一条的状态
     // 挂着间隔任务（timeloop_num>0）的 peer，这三个调度字段不属于"本次请求的状态"：
     // keep-alive 的每一次请求结束都会调这里，无条件清零等于把业务刚登记的间隔任务抹掉，
     // 下一秒的 tick 就把这条任务从 clientlooptasks 里 erase——登记和执行两头都还在，任务本身留不下来。
@@ -2438,6 +2438,8 @@ void httppeer::clear()
     request_time = 0;
     //unsigned int time_limit             = 0;
     content_length = 0;
+    // 响应侧的 length() 三态同样逐请求清零，keep-alive 下一条请求重新判定。
+    isset_length = false;
     // chunked 请求会回填 content_length 并置位，这里必须一起复位，
     // 否则 keep-alive 的下一条请求会继承"有 Content-Length"的旧状态。
     // Chunked requests backfill content_length and set this flag; reset it here or the
@@ -2674,17 +2676,28 @@ range_parse_t parse_range_header(std::string_view header_value, headstate_t &sta
 // ---------------- 常规发送（Content-Length） ----------------
 void httppeer::send_make_header()
 {
-    status(200);
     if (!isset_type())
     {
         type("application/octet-stream");
     }
     set_header("Cache-Control", "no-cache");
+    // 未设 length() 时头生成即转 chunked 语义：h1 写 TE: chunked，正文由 send_make_body
+    // 逐块成帧；h2 只省略 CL（线上不出现 chunked 成帧，流由 END_STREAM 收尾）。
+    // 兜底方向对"后面其实没有正文"的调用同样安全：h1 收一个零长终止块，h2 空 DATA 即结束。
+    // 304/204/1xx 无正文，排除在外（镜像 make_http1_header 的 CL 排除表）：给它们写
+    // TE: chunked 再补终止块等于给无正文响应灌了消息体（RFC 9110 §15.4.5 / 9112 §6.1）。
+    const bool bodyless = is_bodyless_status();
+    if (!isset_length && !bodyless)
+    {
+        ischunked = true;
+    }
 
     std::string header_str;
     if (httpv == 2)
     {
-        header_str = make_http2_header(0, false);
+        // 无正文状态：END_STREAM 直接落 HEADERS，流就此收尾；后续 body/end 一律跳过，
+        // 不再补空 DATA（END_STREAM 之后再发 DATA 会被对端判 PROTOCOL_ERROR）。
+        header_str = make_http2_header(bodyless ? HTTP2_HEADER_END_STREAM : 0, false);
     }
     else
     {
@@ -2700,11 +2713,36 @@ void httppeer::send_make_header()
 
 void httppeer::send_make_body(std::string_view data)
 {
+    // 304/204/1xx 无消息体：业务即便误调正文也一律不发（h2 流已在 HEADERS 收尾）。
+    if (is_bodyless_status())
+    {
+        return;
+    }
     if (httpv == 2)
     {
         if (socket_session)
         {
             h2_send_data_payload(data);
+        }
+    }
+    else if (ischunked)
+    {
+        // fallback：send_make_header 未见到 length()，头已声明 chunked，正文必须逐块成帧
+        if (data.empty())
+        {
+            return;
+        }
+        if (socket_session)
+        {
+            std::string chunk;
+            chunk.reserve(data.size() + 16);
+            std::ostringstream ss;
+            ss << std::hex << data.size();
+            chunk.append(ss.str());
+            chunk.append("\r\n");
+            chunk.append(data);
+            chunk.append("\r\n");
+            socket_session->send_writer(chunk);
         }
     }
     else
@@ -2718,11 +2756,26 @@ void httppeer::send_make_body(std::string_view data)
 
 void httppeer::send_make_end()
 {
+    // 无正文状态：h2 流已在 HEADERS 带 END_STREAM 收尾，h1 无终止块可写，直接跳过；
+    // 仍置 ischunked = true 让 server.cpp 短路返回，不再补任何帧。
+    if (is_bodyless_status())
+    {
+        ischunked = true;
+        return;
+    }
     if (httpv == 2)
     {
         if (socket_session)
         {
             socket_session->http2_send_data_payload(shared_from_this(), std::string_view(), HTTP2_DATA_END_STREAM);
+        }
+    }
+    else if (ischunked)
+    {
+        // fallback 模式补零长终止块
+        if (socket_session)
+        {
+            socket_session->send_writer(std::string_view("0\r\n\r\n"));
         }
     }
     // HTTP/1.1: Content-Length 模式下，浏览器按长度读取完毕自动结束，无需额外操作
@@ -2732,17 +2785,23 @@ void httppeer::send_make_end()
 
 asio::awaitable<void> httppeer::async_send_make_header()
 {
-    status(200);
     if (!isset_type())
     {
         type("application/octet-stream");
     }
     set_header("Cache-Control", "no-cache");
+    // 同 send_make_header()：未设 length() 即转 chunked 语义；304/204/1xx 无正文，排除。
+    const bool bodyless = is_bodyless_status();
+    if (!isset_length && !bodyless)
+    {
+        ischunked = true;
+    }
 
     std::string header_str;
     if (httpv == 2)
     {
-        header_str = make_http2_header(0, false);
+        // 无正文状态：END_STREAM 落 HEADERS，后续 body/end 跳过，不补空 DATA。
+        header_str = make_http2_header(bodyless ? HTTP2_HEADER_END_STREAM : 0, false);
     }
     else
     {
@@ -2759,11 +2818,36 @@ asio::awaitable<void> httppeer::async_send_make_header()
 
 asio::awaitable<void> httppeer::async_send_make_body(std::string_view data)
 {
+    // 304/204/1xx 无消息体：误调正文也一律不发（h2 流已在 HEADERS 收尾）。
+    if (is_bodyless_status())
+    {
+        co_return;
+    }
     if (httpv == 2)
     {
         if (socket_session)
         {
             co_await socket_session->async_http2_send_data_payload(shared_from_this(), data, 0x00);
+        }
+    }
+    else if (ischunked)
+    {
+        // fallback：头已声明 chunked，正文逐块成帧
+        if (data.empty())
+        {
+            co_return;
+        }
+        if (socket_session)
+        {
+            std::string chunk;
+            chunk.reserve(data.size() + 16);
+            std::ostringstream ss;
+            ss << std::hex << data.size();
+            chunk.append(ss.str());
+            chunk.append("\r\n");
+            chunk.append(data);
+            chunk.append("\r\n");
+            co_await socket_session->async_send_writer(chunk);
         }
     }
     else
@@ -2778,11 +2862,25 @@ asio::awaitable<void> httppeer::async_send_make_body(std::string_view data)
 
 asio::awaitable<void> httppeer::async_send_make_end()
 {
+    // 无正文状态：h2 流已在 HEADERS 收尾，h1 无终止块，跳过；仍置 ischunked 短路返回。
+    if (is_bodyless_status())
+    {
+        ischunked = true;
+        co_return;
+    }
     if (httpv == 2)
     {
         if (socket_session)
         {
             co_await socket_session->async_http2_send_data_payload(shared_from_this(), std::string_view(), HTTP2_DATA_END_STREAM);
+        }
+    }
+    else if (ischunked)
+    {
+        // fallback 模式补零长终止块
+        if (socket_session)
+        {
+            co_await socket_session->async_send_writer(std::string_view("0\r\n\r\n"));
         }
     }
     ischunked = true;
@@ -2792,7 +2890,6 @@ asio::awaitable<void> httppeer::async_send_make_end()
 // ---------------- 流式发送（chunked transfer） ----------------
 void httppeer::send_chunk_header()
 {
-    status(200);
     if (!isset_type())
     {
         type("application/octet-stream");
@@ -2870,7 +2967,6 @@ void httppeer::send_chunk_end()
 
 asio::awaitable<void> httppeer::async_send_chunk_header()
 {
-    status(200);
     if (!isset_type())
     {
         type("application/octet-stream");
@@ -2951,7 +3047,6 @@ asio::awaitable<void> httppeer::async_send_chunk_end()
 
 asio::awaitable<void> httppeer::async_make_sse_header()
 {
-    status(200);
     type("text/event-stream");
     set_header("Cache-Control", "no-cache");
     set_header("Last-Modified", get_gmttime((unsigned long long)fileinfo.st_mtime));
@@ -2982,7 +3077,6 @@ asio::awaitable<void> httppeer::async_make_sse_header()
 
 void httppeer::make_sse_header()
 {
-    status(200);
     type("text/event-stream");
     set_header("Cache-Control", "no-cache");
     set_header("Last-Modified", get_gmttime((unsigned long long)fileinfo.st_mtime));

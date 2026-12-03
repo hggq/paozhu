@@ -46,6 +46,12 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     void send_files(std::string);
     void status(unsigned int);
     unsigned int get_status();
+    // 304/204/1xx 无消息体（RFC 9110 §15.4.5 / §15.3.5 / §15.2）：send_make_* 家族据此
+    // 跳过正文与收尾帧；h2 改由 HEADERS 直接带 END_STREAM 收尾，不再补空 DATA。
+    bool is_bodyless_status() const
+    {
+        return status_code == 304 || status_code == 204 || (status_code >= 100 && status_code < 200);
+    }
     void type(const std::string &);
     void length(unsigned long long);
     void scheme(unsigned char);
@@ -285,7 +291,9 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     unsigned char compress   = 0;
     unsigned int host_index  = 0;
     unsigned int stream_id   = 0;
-    unsigned int status_code = 0;
+    // 默认 200：业务未显式 status() 时即按 200 回，clear() 也复位到 200。
+    // 这是「默认值」而非「无条件覆盖」——业务设过的 404/500 等保持不变。
+    unsigned int status_code = 200;
     unsigned int mask_code   = 0;//本次请求注册函数掩码，可以存放权限等，方便业务代码与pre hook通信;
     // 仅 HTTP/2 用：站点上传限额在头块阶段就判掉这条请求时，这里存要回的状态码（0 = 不拒）。
     // 非 0 即代表「正文一帧都不收」：读循环按它直接派发状态页，解析器按它丢弃后到的 DATA。
@@ -310,6 +318,11 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     unsigned int request_time = 0;
     //unsigned int time_limit             = 0;
     unsigned long long content_length   = 0;
+    // 响应侧 length() 是否被调用过的三态旗标，send_make_* 家族据此选形：
+    // 未设 → 头生成时转 chunked 语义（h1 写 TE: chunked 并逐块成帧；h2 只省略 CL）。
+    // 先写 CL: 0 再补正文是 wire 违规（RFC 9110 长度必须吻合 / h2 判 PROTOCOL_ERROR）。
+    // 勿与请求侧的 ishas_content_length 混用。
+    bool isset_length                   = false;
     unsigned long long sessionfile_time = 0;
     unsigned long long upload_length    = 0;
 
@@ -366,7 +379,10 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         bool rst_pending            = false;
         bool rst_sent               = false;
         unsigned int rst_error_code = 0;
-        bool completion_done        = false;
+        // strand 写（complete 在 h2_send_window_mutex 下置位，reset 复位）；池线程在
+        // h2_reserve_credit / 正文循环里读它作为完成闸（与 http2_send_queue_add 对齐），
+        // 所以必须是 atomic。relaxed 即可：闸只收窄竞态窗口，账目闭环靠 exchange。
+        std::atomic<bool> completion_done        = false;
         bool send_queued            = false;
         bool in_batch               = false;
         // 已交回本连接池 idle：入队即移交后同一 peer 有两个归还点，靠它挡住第二次归还。

@@ -1076,7 +1076,11 @@ unsigned long long client_session::h2_reserve_credit(const std::shared_ptr<httpp
     auto scur = peer->h2s().send_reserved.load(std::memory_order_relaxed);
     for (;;)
     {
-        const auto stream_available = peer->h2s().stream_is_dead
+        // completion_done 与 http2_send_queue_add 的入口闸对齐：成功路径 complete(true)
+        // 只置 completion_done 不置 stream_is_dead，池线程若不查它，complete 之后仍可
+        // 预留出无人提交/归还的会话级额度（exchange 已跑完，后续 complete 短路）。
+        const auto stream_available = (peer->h2s().stream_is_dead ||
+                                       peer->h2s().completion_done.load(std::memory_order_relaxed))
                                           ? 0
                                           : h2_window_visible(peer->h2s().send_window.load(std::memory_order_relaxed),
                                                               peer->h2s().send_totoal_bytes.load(std::memory_order_relaxed),
@@ -1397,7 +1401,7 @@ unsigned int client_session::http2_send_data_payload(const std::shared_ptr<httpp
     while (off < payload.size())
     {
         if (isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed) ||
-            peer->h2s().stream_is_dead)
+            peer->h2s().stream_is_dead || peer->h2s().completion_done.load(std::memory_order_relaxed))
             return static_cast<unsigned int>(accepted);
         const unsigned int cap =
             std::min(remote_max_frame_size.load(), static_cast<unsigned int>(CONST_HTTP2_SEND_FRAME_BUF));
@@ -1502,7 +1506,7 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
     while (off < payload.size())
     {
         if (isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed) ||
-            peer->h2s().stream_is_dead)
+            peer->h2s().stream_is_dead || peer->h2s().completion_done.load(std::memory_order_relaxed))
             co_return static_cast<unsigned int>(accepted);
         const unsigned int cap =
             std::min(remote_max_frame_size.load(), static_cast<unsigned int>(CONST_HTTP2_SEND_FRAME_BUF));
