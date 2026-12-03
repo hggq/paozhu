@@ -6119,7 +6119,7 @@ std::shared_ptr<httppeer> http2parse::acquire_peer_from_pool()
     }
     // 本连接池空了，兜底走全局 acquire_peer。返回的 shared_ptr 自带回收 deleter，
     // 之后无论经本连接池 release 还是被丢弃，最终都走 deleter 决定回池还是销毁。
-    return httpserver::acquire_peer();
+    return httpserver::acquire_peer(peer_session->ioc_index);
 }
 
 void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer> p)

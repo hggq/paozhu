@@ -161,29 +161,27 @@ class httpserver
     void http2_compress_output(std::shared_ptr<httppeer> &peer, std::string &out_content, unsigned long long &out_len);
     void clear_peer_data(std::shared_ptr<httppeer> &peer);
 
-    // 取一个可跨连接复用的 httppeer。最后一个引用放开时走 reset_for_reuse() 回池，
+    // 取一个可跨连接复用的 httppeer。最后一个引用放开时走 reset_for_reuse() 回同槽，
     // 池满或置了 no_repool 丢弃旗则在锁外销毁。http1 / rpc / HTTP/2 连接级各取一个，
     // HTTP/2 每条流经本连接池 acquire_peer_from_pool 兜底调用这里。
-    static std::shared_ptr<httppeer> acquire_peer();
+    // ioc_index 决定从 peer_pool_slots[ioc_index] 取，回收时 deleter 闭包放回同槽。
+    static std::shared_ptr<httppeer> acquire_peer(unsigned int ioc_index);
 #ifdef BENCHMARK
-    static constexpr std::size_t PEER_POOL_MAX = 4096;
+    static constexpr std::size_t PEER_POOL_MAX = 8192;
 #else
     static constexpr std::size_t PEER_POOL_MAX = 1024;
 #endif
-    static std::mutex peer_pool_mutex;
-    // 存 shared_ptr 而不是 unique_ptr：HTTP/2 本连接池流转的是 shared_ptr，
-    // 连接关闭时 deleter 自动把对象送回来；shared→unique 的所有权提取做不到，
-    // 池子统一 shared 才能让 h1/h2 走同一条回收路径。
-    // (Stores shared_ptr: the h2 per-connection pool hands out shared_ptr and the
-    // deleter returns objects on connection close; shared->unique extraction is
-    // impossible, so one pooled type for all paths.)
-    static std::vector<std::shared_ptr<httppeer>> peer_pool;
-    // 进程退出时置真：静态 peer_pool 析构会逐个释放元素并触发回收 deleter，
-    // deleter 若照旧 push_back 就是在往正在析构的 vector 里塞对象（UB）。
-    // 置真后 deleter 只销毁不回池。定义顺序必须早于 peer_pool，析构才晚于它。
-    // Set at shutdown: destroying the static pool fires each peer's deleter, and
-    // re-pooling into a vector under destruction is UB; the deleter then only destroys.
-    static std::atomic<bool> peer_pool_closed;
+    // 每 io_context 一个槽：acquire_peer 按 ioc_index 取槽内池，
+    // per_ioc_thread_num=1 时槽内天然串行无竞争，>1 时每槽一把锁竞争面缩小 N 倍。
+    struct PeerPoolSlot {
+        std::mutex mu;
+        std::vector<std::shared_ptr<httppeer>> pool;
+        // 进程退出时置真：静态槽析构会逐个释放元素并触发回收 deleter，
+        // deleter 若照旧 push_back 就是在往正在析构的 vector 里塞对象（UB）。
+        // 置真后 deleter 只销毁不回池。
+        std::atomic<bool> closed{false};
+    };
+    static std::vector<std::unique_ptr<PeerPoolSlot>> peer_pool_slots;
 
     asio::awaitable<void> http2_send_file_range(std::shared_ptr<httppeer> peer);
 
@@ -379,17 +377,21 @@ class httpserver
                 websocketthreads[i].join();
             }
         }
-        // 池里的 peer 在线程都 join 完之后、其它成员析构之前放掉。
+        // 每槽里的 peer 在线程都 join 完之后、其它成员析构之前放掉。
         // 先 swap 出来再销毁：~httppeer 可能再释放一个 peer，攥着同一把非递归 mutex 会死锁。
-        // 先置 closed 旗：clear() 触发每个元素的回收 deleter，见旗只销毁不回池——
-        // 否则对象会被塞回 peer_pool，留到静态析构阶段再踩一遍正在析构的 vector。
-        peer_pool_closed.store(true);
-        std::vector<std::shared_ptr<httppeer>> pool_drain;
+        // 先置各槽 closed 旗：clear() 触发每个元素的回收 deleter，见旗只销毁不回池——
+        // 否则对象会被塞回正在析构的 vector。
+        for (auto &slot : peer_pool_slots)
         {
-            std::lock_guard<std::mutex> lock(peer_pool_mutex);
-            pool_drain.swap(peer_pool);
+            slot->closed.store(true);
+            std::vector<std::shared_ptr<httppeer>> pool_drain;
+            {
+                std::lock_guard<std::mutex> lock(slot->mu);
+                pool_drain.swap(slot->pool);
+            }
+            pool_drain.clear();
         }
-        pool_drain.clear();
+        peer_pool_slots.clear();
     }
 
   public:

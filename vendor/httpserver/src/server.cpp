@@ -1130,24 +1130,22 @@ void httpserver::http2_compress_output(std::shared_ptr<httppeer> &peer, std::str
         peer->length(peer->output.size());
     }
 }
-std::mutex httpserver::peer_pool_mutex;
-// closed 旗定义在 peer_pool 之前：静态析构按定义逆序，peer_pool 先析构时旗仍然存活
-std::atomic<bool> httpserver::peer_pool_closed{false};
-std::vector<std::shared_ptr<httppeer>> httpserver::peer_pool;
+std::vector<std::unique_ptr<httpserver::PeerPoolSlot>> httpserver::peer_pool_slots;
 
-std::shared_ptr<httppeer> httpserver::acquire_peer()
+std::shared_ptr<httppeer> httpserver::acquire_peer(unsigned int ioc_index)
 {
+    auto &slot = peer_pool_slots[ioc_index];
     {
-        std::lock_guard<std::mutex> lock(peer_pool_mutex);
-        if (!peer_pool.empty())
+        std::lock_guard<std::mutex> lock(slot->mu);
+        if (!slot->pool.empty())
         {
-            auto p = std::move(peer_pool.back());
-            peer_pool.pop_back();
+            auto p = std::move(slot->pool.back());
+            slot->pool.pop_back();
             // 池里取出的对象自带回收 deleter，直接传出去
             return p;
         }
     }
-    return std::shared_ptr<httppeer>(new httppeer(), [](httppeer *p)
+    return std::shared_ptr<httppeer>(new httppeer(), [ioc_index](httppeer *p)
                                      {
                                          // hold 先接管所有权，且声明在锁的外层：复位和销毁都可能析构协程帧、
                                          // 帧里再释放一个 peer，攥着同一把非递归 mutex 会死锁。
@@ -1156,12 +1154,13 @@ std::shared_ptr<httppeer> httpserver::acquire_peer()
                                          // 这种对象绝不能进池被新请求继承，只销毁。
                                          bool discard = hold->no_repool;
                                          hold->reset_for_reuse();
-                                         if (!discard && !peer_pool_closed.load())
+                                         auto &slot = peer_pool_slots[ioc_index];
+                                         if (!discard && !slot->closed.load())
                                          {
-                                             std::lock_guard<std::mutex> lock(peer_pool_mutex);
-                                             if (peer_pool.size() < PEER_POOL_MAX)
+                                             std::lock_guard<std::mutex> lock(slot->mu);
+                                             if (slot->pool.size() < PEER_POOL_MAX / peer_pool_slots.size())
                                              {
-                                                 peer_pool.push_back(std::move(hold));
+                                                 slot->pool.push_back(std::move(hold));
                                              }
                                          }
                                          // 走到这里 hold 还非空就是丢弃或池满（或 push_back 抛了），在锁外销毁。
@@ -3522,7 +3521,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
 {
     try
     {
-        std::shared_ptr<httppeer> peer = acquire_peer();
+        std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
         // 提前绑定当前连接：CORS 预检在 http1loop 之前就会用它回包，无条件覆盖池化 peer 可能残留的旧连接。
         // Bind the current session early: the CORS preflight writes before http1loop, and this overwrites any stale one.
         peer->socket_session = peer_session;
@@ -3771,7 +3770,7 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
     try
     {
         DEBUG_LOG("client_http2_loop");
-        std::shared_ptr<httppeer> peer = acquire_peer();
+        std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
         peer_session->time_limit.store(timeid());
         peer->client_ip = peer_session->getremoteip();
         // 这个 peer 只用于连接级错误时的提示响应。必须绑定 socket_session：
@@ -4815,7 +4814,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
 
 asio::awaitable<unsigned int> httpserver::client_rpc_loop(unsigned int readnum, std::shared_ptr<client_session> peer_session)
 {
-    std::shared_ptr<httppeer> peer = acquire_peer();
+    std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
     std::shared_ptr<rpc_parse> rpc = std::make_shared<rpc_parse>();
 
     peer->socket_session = peer_session->shared_from_this();
@@ -8363,8 +8362,10 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
             co_return;
         try
         {
-            asio::io_context &session_ioc = pick_session_io_context();
-            auto peer_session = std::make_shared<client_session>(session_ioc);
+            auto idx = accept_session_ioc_cursor.fetch_add(1, std::memory_order_relaxed);
+            auto slot = idx % io_contexts.size();
+            auto &session_ioc = *io_contexts[slot];
+            auto peer_session = std::make_shared<client_session>(session_ioc, slot);
 
             asio::error_code ec;
             auto accepted = co_await acceptor->async_accept(
@@ -8453,8 +8454,10 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
             co_return;
         try
         {
-            asio::io_context &session_ioc = pick_session_io_context();
-            auto peer_session = std::make_shared<client_session>(session_ioc);
+            auto idx = accept_session_ioc_cursor.fetch_add(1, std::memory_order_relaxed);
+            auto slot = idx % io_contexts.size();
+            auto &session_ioc = *io_contexts[slot];
+            auto peer_session = std::make_shared<client_session>(session_ioc, slot);
 
             asio::error_code ec;
             auto accepted = co_await acceptor->async_accept(
@@ -8538,20 +8541,19 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
     {
 #ifdef BENCHMARK
         // 压测首批连接前移走对象构造与复位成本；正式模式仍按需创建。
+        // 按槽分别预热：每槽各预热 prewarm_count / slot_count 个，让它们自然析构进槽。
         {
             constexpr std::size_t prewarm_count = 1024;
+            const std::size_t slot_count = peer_pool_slots.size();
+            const std::size_t per_slot = prewarm_count / slot_count;
+            for (std::size_t si = 0; si < slot_count; ++si)
             {
-                std::lock_guard<std::mutex> pool_lock(peer_pool_mutex);
-                if (peer_pool.capacity() < prewarm_count)
+                std::vector<std::shared_ptr<httppeer>> prewarmed;
+                prewarmed.reserve(per_slot);
+                for (std::size_t i = 0; i < per_slot; ++i)
                 {
-                    peer_pool.reserve(prewarm_count);
+                    prewarmed.push_back(acquire_peer(static_cast<unsigned int>(si)));
                 }
-            }
-            std::vector<std::shared_ptr<httppeer>> prewarmed_peers;
-            prewarmed_peers.reserve(prewarm_count);
-            for (std::size_t i = 0; i < prewarm_count; ++i)
-            {
-                prewarmed_peers.push_back(acquire_peer());
             }
         }
 #endif
@@ -11057,6 +11059,15 @@ void httpserver::run(const std::string &sysconfpath)
             std::string startup_orm_log;
             startup_orm_init(io_contexts, startup_orm_log);
         }
+
+        // peer_pool 按 io_contexts 分槽：每个 ioc 一个 PeerPoolSlot
+        peer_pool_slots.clear();
+        peer_pool_slots.reserve(io_contexts.size());
+        for (std::size_t i = 0; i < io_contexts.size(); ++i)
+        {
+            peer_pool_slots.emplace_back(std::make_unique<PeerPoolSlot>());
+        }
+
         startup_ready = true;
 
         // 每个 ioc 一份 work_guard：少了它该 ioc 的 run() 立刻返回，

@@ -91,7 +91,7 @@ struct http2parse;
 class client_session : public std::enable_shared_from_this<client_session>
 {
   public:
-    client_session(asio::io_context &);
+    client_session(asio::io_context &, unsigned int ioc_index);
     ~client_session();
     unsigned int send_writer(const std::string &msg, const std::shared_ptr<httppeer> &peer = {});
     unsigned int send_writer(std::string_view msg, const std::shared_ptr<httppeer> &peer = {});
@@ -251,6 +251,8 @@ class client_session : public std::enable_shared_from_this<client_session>
     std::unique_ptr<asio::ip::tcp::socket> socket                       = nullptr;
     std::unique_ptr<asio::ssl::stream<asio::ip::tcp::socket>> sslsocket = nullptr;
     asio::strand<asio::io_context::executor_type> strand_;
+    // 本连接绑定的 io_context 下标，作为 peer_pool 分槽索引
+    unsigned int ioc_index = 0;
 
     std::atomic<unsigned int> last_time_interval = 0;
     std::atomic<unsigned int> remote_initial_window_size = 65535;

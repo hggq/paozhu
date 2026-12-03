@@ -58,7 +58,7 @@ static std::string make_h2c_switch101_response()
     return response;
 }
 
-client_session::client_session(asio::io_context &io_context) : strand_(asio::make_strand(io_context))
+client_session::client_session(asio::io_context &io_context, unsigned int idx) : strand_(asio::make_strand(io_context)), ioc_index(idx)
 {
     auto &cc    = get_client_data_cache();
     _cache_data = cc.get_data_ptr();
