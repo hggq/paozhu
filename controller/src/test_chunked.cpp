@@ -20,8 +20,16 @@ std::string test_chunked(std::shared_ptr<httppeer> peer)
     peer->status(200);
     peer->send_chunk_header();
 
-    peer->send_chunk_body("<html><body>\n");
-    peer->send_chunk_body("<h1>Chunked Transfer 测试</h1>\n");
+    peer->send_chunk_body(
+        "<!doctype html><html><head>"
+        "<meta charset=\"utf-8\">"
+        "<style>"
+        "body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;"
+        "max-width:480px;margin:40px auto;padding:0 16px;color:#1a1a1a;line-height:1.6}"
+        "h2{font-size:1.25em;margin:0 0 16px;font-weight:600;color:#d8422f}"
+        "p{margin:6px 0;color:#444}"
+        "</style></head><body>\n");
+    peer->send_chunk_body("<h2>Chunked Transfer 流式输出…</h2>\n");
 
     for (int i = 1; i <= 5; i++)
     {
