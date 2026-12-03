@@ -5543,6 +5543,9 @@ void http2parse::post_data_process(HTTP2_POST_DATA_T &temp_post_data, unsigned c
                 readrawfileformdata(temp_post_data, islast_pack);
                 return;
             }
+            // 本段留在内存：照 case 5 口径逐段记 cur_length。溢出回落后
+            // readrawfileformdata 以 cur_length 为已落盘前缀记账，漏记会少算文件 size。
+            temp_post_data.cur_length += temp_post_data.content.size();
             if (islast_pack)
             {
                 try
@@ -5563,11 +5566,11 @@ void http2parse::post_data_process(HTTP2_POST_DATA_T &temp_post_data, unsigned c
                         return;
                     }
                     // 无 CT 的嗅探只是启发式，猜错不 RST 流：rawcontent 已是完整原始
-                    // body，按 case 5 内存分支口径收尾交还业务。
+                    // body，按 case 5 内存分支口径收尾交还业务。cur_length 已在入口
+                    // 逐段记满本段，这里不再补加；size 直接取 rawcontent.size()。
                     temp_post_data.json_sniffed = false;
                     temp_post_data.posttype     = 5;
                     temp_post_data.peer->json.clear();
-                    temp_post_data.cur_length += temp_post_data.content.size();
                     temp_post_data.peer->files["rawcontent"].set_object();
                     temp_post_data.peer->files["rawcontent"]["size"] =
                         temp_post_data.peer->rawcontent.size();

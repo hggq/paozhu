@@ -4124,6 +4124,40 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
     case 3:
         // json
         peer->rawcontent.append((char *)data, len);
+        // 超限判定在解析之前，与 h2 post_data_process case 3 同序：
+        // 嗅探 JSON 超内存上限直接降级落盘，不再白做 from_json。
+        if (peer->rawcontent.size() > CONST_HTTP_JSON_POST_SIZE)
+        {
+            if (!json_sniffed)
+            {
+                error = 40081;
+                return;
+            }
+            // 嗅探出的 JSON 超内存上限：降为 raw 落盘。先回退本段 append，
+            // 再交给 read_rawfile_formdata 刷内存前缀并续写本段，口径与 case 5 一致。
+            peer->json.clear();
+            peer->rawcontent.resize(peer->rawcontent.size() - len);
+            json_sniffed = false;
+            posttype     = 5;
+            read_rawfile_formdata(std::string_view((const char *)data, len));
+            if (error > 0)
+            {
+                return;
+            }
+            if (is_final)
+            {
+                if (uprawfile)
+                {
+                    uprawfile.reset();
+                }
+                peer->files["rawcontent"].set_object();
+                peer->files["rawcontent"]["size"] =
+                    raw_spilled ? (request_chunked ? chunk_total : http_content_length)
+                                : peer->rawcontent.size();
+                peer->isfinish = true;
+            }
+            return;
+        }
         if (is_final)
         {
             try
@@ -4166,38 +4200,6 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
                 return;
             }
             peer->isfinish = true;
-        }
-
-        if (peer->rawcontent.size() > CONST_HTTP_JSON_POST_SIZE)
-        {
-            if (!json_sniffed)
-            {
-                error = 40081;
-                return;
-            }
-            // 嗅探出的 JSON 超内存上限：降为 raw 落盘。先回退本段 append，
-            // 再交给 read_rawfile_formdata 刷内存前缀并续写本段，口径与 case 5 一致。
-            peer->json.clear();
-            peer->rawcontent.resize(peer->rawcontent.size() - len);
-            json_sniffed = false;
-            posttype     = 5;
-            read_rawfile_formdata(std::string_view((const char *)data, len));
-            if (error > 0)
-            {
-                return;
-            }
-            if (is_final)
-            {
-                if (uprawfile)
-                {
-                    uprawfile.reset();
-                }
-                peer->files["rawcontent"].set_object();
-                peer->files["rawcontent"]["size"] =
-                    raw_spilled ? (request_chunked ? chunk_total : http_content_length)
-                                : peer->rawcontent.size();
-                peer->isfinish = true;
-            }
         }
         break;
     case 4:
@@ -4553,6 +4555,18 @@ void httpparse::process(const unsigned char *buffer, unsigned int buffersize)
                 {
                     error = 40235;
                     return;
+                }
+                // HTTP/1.0 的 Host 可选：不带 Host 的请求永远进不了 getheaderhost() 的补判，
+                // 头块结束在这里按回落站点（host_index 复位值 0）补一次，保住旧 finalize
+                // 的语义；带 Host 的请求此刻 pending 已清，这里不重复判定。
+                if (peer->cors_origin_pending)
+                {
+                    peer->cors_origin_pending = false;
+                    auto iter                 = peer->header.find("origin");
+                    if (iter != peer->header.end())
+                    {
+                        peer->cors_origin_allow(iter->second);
+                    }
                 }
                 // CORS：OPTIONS 预检的 ACAO 由 send_cors_domain() 按白名单判定输出；
                 // 普通请求的 ACAO 在解析期由 cors_origin_process() 判定，Origin 早于 Host 时由 getheaderhost() 补判

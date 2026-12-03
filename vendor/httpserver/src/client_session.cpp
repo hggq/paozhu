@@ -940,8 +940,12 @@ void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> 
         // Retain lock: protects the atomic refund sequence (load + fetch_sub on http2_send_reserved).
         std::lock_guard<std::mutex> lock(h2_send_window_mutex);
         if (state.completion_done) return;
-        const auto reserved_now = http2_send_reserved.load(std::memory_order_relaxed);
-        const auto peer_reserved = state.send_reserved.load(std::memory_order_relaxed);
+        // exchange 而非 load + store(0)：h2_reserve_credit 先 CAS 会话级、后 CAS 流级，
+        // exchange 能读到的流级预留必已计入会话级，按其实际值归还即可。exchange 之后才
+        // 落地的预留两级同额，由发送方 commit/cancel 自行冲账。load 后 store(0) 会把
+        // 交错进来的新预留在流级抹掉、会话级却留着，会话窗口按差额永久漏额度。
+        const auto peer_reserved = state.send_reserved.exchange(0, std::memory_order_relaxed);
+        const auto reserved_now  = http2_send_reserved.load(std::memory_order_relaxed);
         if (peer_reserved > reserved_now)
         {
             // 归还量超出会话预留总额：这份预留已被别的路径冲过，钳制只防无符号回绕
@@ -954,7 +958,6 @@ void client_session::http2_complete_active_peer(const std::shared_ptr<httppeer> 
         if (refund != 0)
             http2_send_reserved.fetch_sub(refund, std::memory_order_relaxed);
         state.in_batch = false;
-        state.send_reserved.store(0, std::memory_order_relaxed);
         state.completion_done = true;
         peer->isfinish = success;
     }

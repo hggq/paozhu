@@ -216,6 +216,9 @@ static void h2_distribute_frames(std::size_t n_peers, unsigned int budget, unsig
         const std::size_t remaining_peers = n_peers - i;
         unsigned int frames = (remaining + remaining_peers - 1) / remaining_peers;
         if ((frames & 1U) != 0) ++frames;
+        // 奇偶钳制在 budget 为奇数时会让 frames 超出 remaining，无钳制则 unsigned 回绕；
+        // 当前调用方（H2_BATCH_MAX*2）恒为偶数，这里只兜底不变量被改坏的情况。
+        if (frames > remaining) frames = remaining;
         out[i] = static_cast<unsigned char>(frames);
         remaining -= frames;
     }
@@ -226,7 +229,9 @@ static unsigned int h2_count_frames(std::string_view blob)
 {
     unsigned int frames = 0;
     std::size_t offset = 0;
-    while (offset < blob.size())
+    // blob 由 9 字节帧头 + 长度的完整帧拼成；不足一个帧头的尾部直接丢弃，
+    // 不读 offset+1/+2，防止截断 blob 越界。
+    while (offset + 9 <= blob.size())
     {
         const auto length = (static_cast<std::size_t>(static_cast<unsigned char>(blob[offset])) << 16) |
                             (static_cast<std::size_t>(static_cast<unsigned char>(blob[offset + 1])) << 8) |
@@ -1209,6 +1214,11 @@ std::vector<std::unique_ptr<httpserver::PeerPoolSlot>> httpserver::peer_pool_slo
 
 std::shared_ptr<httppeer> httpserver::acquire_peer(unsigned int ioc_index)
 {
+    // run() 尚未填槽（测试代码/静态对象提前取 peer）：没有池可用，直接造裸对象。
+    if (ioc_index >= peer_pool_slots.size())
+    {
+        return std::shared_ptr<httppeer>(new httppeer());
+    }
     auto &slot = peer_pool_slots[ioc_index];
     {
         std::lock_guard<std::mutex> lock(slot->mu);
@@ -1225,6 +1235,12 @@ std::shared_ptr<httppeer> httpserver::acquire_peer(unsigned int ioc_index)
                                          // hold 先接管所有权，且声明在锁的外层：复位和销毁都可能析构协程帧、
                                          // 帧里再释放一个 peer，攥着同一把非递归 mutex 会死锁。
                                          std::shared_ptr<httppeer> hold(p);
+                                         // ~httpserver 已 clear() 槽、外部引用此刻才放掉：
+                                         // 空 vector 取下标是 UB，size()==0 还会除零，只销毁不回池。
+                                         if (ioc_index >= peer_pool_slots.size())
+                                         {
+                                             return;
+                                         }
                                          // 丢弃旗先读再复位：置真说明还有在途定时器/fastcgi 回调，
                                          // 这种对象绝不能进池被新请求继承，只销毁。
                                          bool discard = hold->no_repool;
@@ -8495,14 +8511,18 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
         {
             constexpr std::size_t prewarm_count = 1024;
             const std::size_t slot_count = peer_pool_slots.size();
-            const std::size_t per_slot = prewarm_count / slot_count;
-            for (std::size_t si = 0; si < slot_count; ++si)
+            // run() 尚未填槽时 acquire_peer 只会造裸对象并立刻销毁，跳过预热。
+            if (slot_count > 0)
             {
-                std::vector<std::shared_ptr<httppeer>> prewarmed;
-                prewarmed.reserve(per_slot);
-                for (std::size_t i = 0; i < per_slot; ++i)
+                const std::size_t per_slot = prewarm_count / slot_count;
+                for (std::size_t si = 0; si < slot_count; ++si)
                 {
-                    prewarmed.push_back(acquire_peer(static_cast<unsigned int>(si)));
+                    std::vector<std::shared_ptr<httppeer>> prewarmed;
+                    prewarmed.reserve(per_slot);
+                    for (std::size_t i = 0; i < per_slot; ++i)
+                    {
+                        prewarmed.push_back(acquire_peer(static_cast<unsigned int>(si)));
+                    }
                 }
             }
         }
@@ -11026,6 +11046,11 @@ void httpserver::run(const std::string &sysconfpath)
             workers.emplace_back(one_ioc->get_executor());
         }
 
+        // 到场计数栅栏：每条 run 线程进 ioc->run() 前报到一次，端口开放前等到全员到场，
+        // 用确定性判定替代原来的固定启动 sleep。
+        unsigned int runthreads_arrived = 0;
+        std::mutex arrived_mu;
+        std::condition_variable arrived_cv;
         for (std::size_t i = 0; i < io_contexts.size(); ++i)
         {
             unsigned int per_ioc_num = sysconfigpath.per_ioc_thread_num;
@@ -11037,8 +11062,13 @@ void httpserver::run(const std::string &sysconfpath)
             for (std::size_t j = 0; j < per_ioc_num; ++j)
             {
                 runthreads.emplace_back(
-                    [ioc = io_contexts[i], this]()
+                    [ioc = io_contexts[i], this, &runthreads_arrived, &arrived_mu, &arrived_cv]()
                     {
+                        {
+                            std::lock_guard<std::mutex> lock(arrived_mu);
+                            ++runthreads_arrived;
+                        }
+                        arrived_cv.notify_all();
 #ifdef DEBUG
                         std::ostringstream oss;
                         oss << std::this_thread::get_id();
@@ -11060,6 +11090,8 @@ void httpserver::run(const std::string &sysconfpath)
                     });
             }
         }
+        // 期望数在这里快照：httpwatch 之后会增删 runthreads，栅栏只等本批 ioc run 线程。
+        const unsigned int runthreads_expected = static_cast<unsigned int>(runthreads.size());
 #ifdef ENABLE_REDIS
         // 这批线程就是 redis 协程路跑在上面的人手，池的线程数统计照它来（跑在线程上，不由池自己管）。
         pz::redis::get_redis_pool().set_worker_count(static_cast<unsigned int>(runthreads.size()));
@@ -11170,8 +11202,18 @@ void httpserver::run(const std::string &sysconfpath)
         }
 #endif
 
-        // 给启动期线程和常驻任务留出调度时间，避免端口刚开放就承接压测流量。
-        
+        // 端口开放前等 run 线程全员到场（替代原 150ms 固定 sleep）：
+        // 线程启动是毫秒级，5s 上限纯兜底——超时不拦启动，只留痕。
+        {
+            std::unique_lock<std::mutex> arrived_lock(arrived_mu);
+            if (!arrived_cv.wait_for(arrived_lock, std::chrono::seconds(5),
+                                     [&]() { return runthreads_arrived >= runthreads_expected || isstop.load(); }))
+            {
+                std::cerr << "paozhu warn: only " << runthreads_arrived << "/" << runthreads_expected
+                          << " frame threads reported within 5s" << std::endl;
+            }
+        }
+
         runtime_ready.store(true, std::memory_order_relaxed);
         if (start_accept_pool(sysconfigpath.socket_accept_num))
         {
