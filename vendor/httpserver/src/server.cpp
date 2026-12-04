@@ -3511,7 +3511,51 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
             log_item.clear();
             if (readnum == 0)
             {
-                bool is_error = co_await peer_session->read_some(readnum, log_item);
+                // 页内直读（回到历史形状）：包装协程 read_some 每请求会多物化一帧
+                // （实测 Apple clang 的 HALO 不并 asio awaitable 帧），再多一跳续体交接；
+                // 这里让循环帧直接挂在单次 socket 读上，全程唯一的 park/wake 就是那一次 epoll。
+                // 异常落到循环外层 try/catch 的 stop()，比旧包装的 cancel()+_cache_data 写入收口更强。
+                bool is_error = false;
+                if (peer_session->isclose || peer_session->iserror)
+                {
+                    is_error = true;
+                }
+                else if (peer_session->isssl)
+                {
+                    if (peer_session->sslsocket->lowest_layer().is_open())
+                    {
+                        readnum = co_await peer_session->sslsocket->async_read_some(asio::buffer(peer_session->_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, peer_session->ec));
+                    }
+                    else
+                    {
+                        peer_session->isclose = true;
+                        is_error            = true;
+                    }
+                }
+                else
+                {
+                    if (peer_session->socket->is_open())
+                    {
+                        readnum = co_await peer_session->socket->async_read_some(asio::buffer(peer_session->_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, peer_session->ec));
+                    }
+                    else
+                    {
+                        peer_session->isclose = true;
+                        is_error            = true;
+                    }
+                }
+                if (!is_error && peer_session->ec)
+                {
+                    DEBUG_LOG("read_some exception %s", peer_session->ec.message().c_str());
+                    log_item.append(peer_session->ec.message());
+                    peer_session->isclose = true;
+                    peer_session->iserror = true;
+                    is_error              = true;
+                }
+                else if (!is_error && (peer_session->isclose || peer_session->iserror))
+                {
+                    is_error = true;
+                }
                 if (is_error)
                 {
 #ifndef BENCHMARK
@@ -3755,7 +3799,49 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
             log_item.clear();
             if (readnum == 0)
             {
-                bool is_error = co_await peer_session->read_some(readnum, log_item);
+                // 页内直读，同 client_http1_loop：循环帧直接挂 socket 读，
+                // 省掉 read_some 包装协程帧与一跳续体交接；异常由本函数外层 try/catch 收口。
+                bool is_error = false;
+                if (peer_session->isclose || peer_session->iserror)
+                {
+                    is_error = true;
+                }
+                else if (peer_session->isssl)
+                {
+                    if (peer_session->sslsocket->lowest_layer().is_open())
+                    {
+                        readnum = co_await peer_session->sslsocket->async_read_some(asio::buffer(peer_session->_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, peer_session->ec));
+                    }
+                    else
+                    {
+                        peer_session->isclose = true;
+                        is_error            = true;
+                    }
+                }
+                else
+                {
+                    if (peer_session->socket->is_open())
+                    {
+                        readnum = co_await peer_session->socket->async_read_some(asio::buffer(peer_session->_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, peer_session->ec));
+                    }
+                    else
+                    {
+                        peer_session->isclose = true;
+                        is_error            = true;
+                    }
+                }
+                if (!is_error && peer_session->ec)
+                {
+                    DEBUG_LOG("read_some exception %s", peer_session->ec.message().c_str());
+                    log_item.append(peer_session->ec.message());
+                    peer_session->isclose = true;
+                    peer_session->iserror = true;
+                    is_error              = true;
+                }
+                else if (!is_error && (peer_session->isclose || peer_session->iserror))
+                {
+                    is_error = true;
+                }
                 if (is_error)
                 {
 #ifndef BENCHMARK

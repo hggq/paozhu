@@ -98,78 +98,8 @@ client_session::~client_session()
     }
     http2_cancel_all_pending_peers(false);
 }
-asio::awaitable<bool> client_session::read_some(unsigned int &readnum, std::string &log_item)
-{
-    auto self = shared_from_this();
-    try
-    {
-        if (isclose || iserror)
-        {
-            co_return true;
-        }
-        if (isssl)
-        {
-            if (sslsocket->lowest_layer().is_open())
-            {
-                readnum = co_await sslsocket->async_read_some(asio::buffer(_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, ec));
-            }
-            else
-            {
-                isclose = true;
-            }
-        }
-        else
-        {
-            if (socket->is_open())
-            {
-                readnum = co_await socket->async_read_some(asio::buffer(_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, ec));
-            }
-            else
-            {
-                isclose = true;
-            }
-        }
-
-        if (ec)
-        {
-            DEBUG_LOG("read_some exception %s", ec.message().c_str());
-            log_item.append(ec.message());
-            isclose = true;
-            iserror = true;
-            co_return true;
-        }
-        if (isclose || iserror)
-        {
-            co_return true;
-        }
-        co_return false;
-    }
-    catch (const std::exception &e)
-    {
-
-        for (readnum = 0; readnum < 128; readnum++)
-        {
-            if (e.what()[readnum] == 0x00)
-            {
-                break;
-            }
-            _cache_data[readnum] = e.what()[readnum];
-        }
-        isclose = true;
-        iserror = true;
-        cancel();
-        co_return true;
-    }
-    catch (...)
-    {
-        isclose = true;
-        iserror = true;
-        cancel();
-        co_return true;
-    }
-    co_return false;
-}
-
+// read_some 已搬入 client_session.h 类内定义：省跨 TU 调用与 shared_from_this 的原子操作；
+// 实测 Apple clang 的 HALO 并不并 asio awaitable 帧，h1/h2 热路径改在 server.cpp 页内直读。
 asio::awaitable<bool> client_session::read_first(unsigned int &readnum)
 {
     auto self = shared_from_this();

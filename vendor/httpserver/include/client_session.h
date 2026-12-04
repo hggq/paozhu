@@ -144,7 +144,81 @@ class client_session : public std::enable_shared_from_this<client_session>
     // 两个 view 指向的内存必须活过本协程的 co_await（调用方协程帧里的局部串/peer 成员）。
     asio::awaitable<unsigned int> async_send_writer(std::string_view head, std::string_view body);
     asio::awaitable<unsigned int> async_send_writer(const unsigned char *, unsigned int, std::shared_ptr<httppeer> peer = {});
-    asio::awaitable<bool> read_some(unsigned int &readnum, std::string &log_item);
+    // 热路径读取。类内定义（隐式 inline）省掉跨 TU 调用与 shared_from_this 的两个原子操作；
+    // 实测 Apple clang 的 HALO 并不会把 asio awaitable 的帧并进调用方帧，包装帧仍在，
+    // 所以 h1/h2 每请求/每帧的读已改为在 server.cpp 循环页内直接 co_await socket，只剩
+    // WebSocket / RPC 消息循环保留本包装。
+    // 前提不变式：调用方必须在跨挂起点期间持有本对象的 shared_ptr（四个调用点的
+    // peer_session 都是协程帧里的参数/捕获），所以这里不再 shared_from_this 续命。
+    asio::awaitable<bool> read_some(unsigned int &readnum, std::string &log_item)
+    {
+        try
+        {
+            if (isclose || iserror)
+            {
+                co_return true;
+            }
+            if (isssl)
+            {
+                if (sslsocket->lowest_layer().is_open())
+                {
+                    readnum = co_await sslsocket->async_read_some(asio::buffer(_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, ec));
+                }
+                else
+                {
+                    isclose = true;
+                }
+            }
+            else
+            {
+                if (socket->is_open())
+                {
+                    readnum = co_await socket->async_read_some(asio::buffer(_cache_data, CACHE_DATA_LENGTH), asio::redirect_error(asio::use_awaitable, ec));
+                }
+                else
+                {
+                    isclose = true;
+                }
+            }
+
+            if (ec)
+            {
+                DEBUG_LOG("read_some exception %s", ec.message().c_str());
+                log_item.append(ec.message());
+                isclose = true;
+                iserror = true;
+                co_return true;
+            }
+            if (isclose || iserror)
+            {
+                co_return true;
+            }
+            co_return false;
+        }
+        catch (const std::exception &e)
+        {
+            for (readnum = 0; readnum < 128; readnum++)
+            {
+                if (e.what()[readnum] == 0x00)
+                {
+                    break;
+                }
+                _cache_data[readnum] = e.what()[readnum];
+            }
+            isclose = true;
+            iserror = true;
+            cancel();
+            co_return true;
+        }
+        catch (...)
+        {
+            isclose = true;
+            iserror = true;
+            cancel();
+            co_return true;
+        }
+        co_return false;
+    }
     asio::awaitable<bool> read_first(unsigned int &readnum);
     // 在已读 readnum 字节的基础上继续补读，直到累计 >= need 或出错/关闭。
     // read_first/read_some 都是单次 async_read_some（不保证读满），协议判定与
