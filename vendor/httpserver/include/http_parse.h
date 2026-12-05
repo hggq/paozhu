@@ -127,6 +127,20 @@ class httpparse
     unsigned int port               = 0;
 
     unsigned long long http_content_length = 0;
+    // header 条数计数：每条有效 HTTP header（含 GET/POST 请求行之后的所有 k:v 行）累加一次。
+    // 防止 header-count-flood：16KB 总字节能塞上千条小 header，每条触发一次 std::map 节点分配。
+    // Header item count. Increments once per valid k:v header line after the request line.
+    // Guards header-count-flood: 16KB total bytes can pack thousands of tiny headers,
+    // each triggering a std::map node allocation.
+    unsigned int header_count = 0;
+    // multipart part 计数：每命中一个非终止 boundary ++。
+    // 防止 multipart-flood：框架在 boundary 扫描 / Content-Disposition 解析上做了
+    // 大量工作，part 总数不设闸门会让 CPU/内存被几十万 part 挤爆。
+    // Multipart part counter: ++per non-terminating boundary hit.
+    // Guards multipart-flood: the framework does significant work in boundary scanning /
+    // Content-Disposition parsing, so part count unbounded can blow CPU/memory with
+    // hundreds of thousands of parts.
+    unsigned int multipart_part_count = 0;
 
     // 请求体使用 Transfer-Encoding: chunked；与响应侧的 peer->ischunked 无关，不能复用。
     // Request body uses Transfer-Encoding: chunked; unrelated to response-side peer->ischunked.

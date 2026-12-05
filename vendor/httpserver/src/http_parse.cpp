@@ -1120,6 +1120,18 @@ void httpparse::process_header_line(std::string_view line_str)
         }
         return;
     }
+    // header 条数闸门：请求行之后每条 k:v 行 ++；超限立即断连。
+    // 防止 header-count-flood：16KB 总字节能塞上千条小 header，每条触发
+    // 一次 std::map 节点分配，累积会导致 OOM。
+    // Header item cap: ++per valid k:v line after request line. Over → disconnect.
+    // Guards header-count-flood: 16KB total bytes can pack thousands of tiny headers,
+    // each triggering a std::map node allocation which can cumulate to OOM.
+    if (header_count >= CONST_HTTP_HEADER_COUNT_MAX)
+    {
+        error = 40002;
+        return;
+    }
+    ++header_count;
     std::size_t colon_pos = 0;
     bool field_name_valid = true;
     while (colon_pos < line_str.size() && line_str[colon_pos] != ':')
@@ -1809,6 +1821,13 @@ void httpparse::getcookie(std::string_view header_value)
         if (header_value[i] == 0x3B)
         {
             buffer_value = http::url_decode(buffer_value.data(), buffer_value.length());
+            // cookie 条数闸门：总 cookie 数超限立即断连。
+            // Cookie pair cap: over the limit → disconnect immediately.
+            if (peer->cookie.size() >= CONST_HTTP_COOKIE_COUNT_MAX)
+            {
+                error = 40073;
+                return;
+            }
             // cookie[buffer_key] = buffer_value;
             if (buffer_key.size() > 72)
             {
@@ -1834,6 +1853,13 @@ void httpparse::getcookie(std::string_view header_value)
     if (buffer_value.size() > 0)
     {
         buffer_value = http::url_decode(buffer_value.data(), buffer_value.length());
+        // cookie 条数闸门：循环结束后最后一对同样检查。
+        // Cookie pair cap for the last pair after the loop ends.
+        if (peer->cookie.size() >= CONST_HTTP_COOKIE_COUNT_MAX)
+        {
+            error = 40074;
+            return;
+        }
         // cookie[buffer_key] = buffer_value;
         if (buffer_key.size() > 72)
         {
@@ -2129,6 +2155,16 @@ void httpparse::read_http_header_block(const unsigned char *buffer, unsigned int
 
 void httpparse::post_form_to_postfield(std::string_view form_post_name, std::string_view form_post_value)
 {
+    // form 字段数闸门：form-urlencoded 和 multipart 普通字段都走这里。
+    // peer->post.size() 即总 entry 数，超过 CONST_HTTP_POST_FORM_COUNT_MAX 立即断连。
+    // Form field count cap. form-urlencoded and multipart regular fields both route here.
+    // peer->post.size() is the total entry count; over CONST_HTTP_POST_FORM_COUNT_MAX → disconnect.
+    if (peer->post.size() >= CONST_HTTP_POST_FORM_COUNT_MAX)
+    {
+        error = 40107;
+        return;
+    }
+
     bool isgroup = true;
 
     if (form_post_name.length() > 72)
@@ -3033,6 +3069,19 @@ void httpparse::post_multipart_itemcontent(bool isfilefull)
 {
     if (temp_post_data->field_item.size() == 0)
     {
+        return;
+    }
+
+    // multipart part 数闸门：每次命中一个新 boundary ++。
+    // 框架在 boundary 扫描 + Content-Disposition 解析上做了大量工作，
+    // 无上限的 part 会让 CPU/内存被几十万 part 挤爆。
+    // Multipart part count cap: ++per new boundary hit.
+    // The framework does significant work in boundary scan + Content-Disposition parsing;
+    // unbounded parts blow CPU/memory with hundreds of thousands of them.
+    ++multipart_part_count;
+    if (multipart_part_count > CONST_HTTP_MULTIPART_PART_COUNT_MAX)
+    {
+        error = 40108;
         return;
     }
 
@@ -4645,6 +4694,8 @@ void httpparse::clear()
     port              = 0;
 
     http_content_length = 0;
+    header_count        = 0;
+    multipart_part_count = 0;
     // chunked 解码状态必须逐请求清零，否则上一条请求的分块进度会串到下一条
     // Reset chunked decode state per request, otherwise progress leaks into the next one
     request_chunked       = false;

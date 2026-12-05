@@ -1114,6 +1114,17 @@ bool client_session::push_control_frame(const unsigned char *fr, unsigned int n,
     std::lock_guard<std::mutex> lock{http2_send_control_frame_mutex};
     if (isclose.load(std::memory_order_relaxed) || http2_closing.load(std::memory_order_relaxed))
         return false;
+    // 控制帧队列闸门：超过 CONST_HTTP2_CONTROL_QUEUE_MAX 说明对端在 flood
+    // （PING/SETTINGS/RST 等被无脑 ACK 导致积压）。置 http2_closing 让连接
+    // 后续走 GOAWAY 断连，防止 OOM。
+    // Control frame queue cap: exceeding CONST_HTTP2_CONTROL_QUEUE_MAX means peer is flooding
+    // (unbounded PING/SETTINGS/RST ACK backlog). Flag http2_closing so the connection
+    // proceeds to GOAWAY and closes, preventing OOM.
+    if (http2_send_control_frame_list.size() >= CONST_HTTP2_CONTROL_QUEUE_MAX) {
+        http2_closing.store(true, std::memory_order_release);
+        http2_control_frames_ready.store(true, std::memory_order_release);
+        return false;
+    }
     http2_send_control_frame_list.push_back(std::move(item));
     http2_control_frames_ready.store(true, std::memory_order_release);
     return true;

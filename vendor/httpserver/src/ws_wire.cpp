@@ -331,6 +331,7 @@ void message_assembler::reset()
 {
     in_message_ = false;
     total_size_ = 0;
+    frame_count_ = 0;
     spilled_    = false;
     opcode_     = opcode::continuation;
     rsv_        = 0;
@@ -373,6 +374,7 @@ bool message_assembler::begin_frame(bool fin, opcode op, unsigned char rsv)
         opcode_     = op;
         rsv_        = rsv;
         in_message_ = true;
+        frame_count_ = 1; // 首帧计数 1
         if (op == opcode::text)
         {
             utf8_.reset();
@@ -388,6 +390,15 @@ bool message_assembler::begin_frame(bool fin, opcode op, unsigned char rsv)
             return false;
         }
         rsv_ |= rsv;
+        // continuation 帧累加计数，超限时 too_big_（Close 1009）
+        // continuation frames → frame_count++；over limit → too_big_ (Close 1009)
+        ++frame_count_;
+        if (frame_count_ > CONST_WEBSOCKET_MAX_FRAMES_PER_MESSAGE)
+        {
+            error_   = true;
+            too_big_ = true;
+            return false;
+        }
     }
     current_fin_ = fin;
     return true;
@@ -488,6 +499,7 @@ void message_assembler::consume_message()
 {
     in_message_ = false;
     total_size_ = 0;
+    frame_count_ = 0;
     spilled_    = false;
     opcode_     = opcode::continuation;
     rsv_        = 0;

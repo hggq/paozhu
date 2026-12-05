@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include "cost_define.h"
 
 namespace http
 {
@@ -236,6 +237,13 @@ class message_assembler
     opcode opcode_       = opcode::continuation;
     unsigned char rsv_   = 0;
     uint64_t total_size_ = 0;
+    // 当前消息已聚合的帧数。首帧=1，每追加一个 continuation 帧 ++。
+    // 防止每帧 1 字节的 fragment bomb：16MB payload = 16M 次帧头解析+落盘+UTF8 校验。
+    // 超过 CONST_WEBSOCKET_MAX_FRAMES_PER_MESSAGE 时 too_big_=true，Close(1009)。
+    // Frames aggregated in the current message. First frame = 1, each continuation ++.
+    // Guards 1-byte fragment bombs: 16MB payload would mean 16M frame-header parses +
+    // UTF8 checks + disk writes. Over CONST_WEBSOCKET_MAX_FRAMES_PER_MESSAGE → too_big_ / Close(1009).
+    uint32_t frame_count_ = 0;
     uint64_t spill_threshold_;
     uint64_t max_total_ = kDefaultMaxMessagePayload;
     std::string mem_payload_;

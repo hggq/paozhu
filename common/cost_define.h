@@ -49,6 +49,41 @@
 #define CONST_WEBSOCKET_MAX_MESSAGE_SIZE 16777216
 #define CONST_WEBSOCKET_SPILL_THRESHOLD 2097152
 
+// WebSocket 分片消息帧数上限：防止每帧 1 字节的 continuation bomb 把 CPU/内存打满。
+// 1024 帧 × 16MB/1024 ≈ 16KB 平均 payload，远高于单帧最小开销。
+// WebSocket frames-per-message cap: guards against 1-byte continuation bombs.
+// 1024 frames × 16KB avg payload = ~16MB, well above single-frame overhead.
+#define CONST_WEBSOCKET_MAX_FRAMES_PER_MESSAGE 1024
+
+// HTTP header 条数上限（HTTP/1 和 HTTP/2 解码后共用）。
+// RFC 无硬性规定；nginx 默认 100，envoy 默认 200。128 覆盖正常 API 调用。
+// HTTP header item limit (HTTP/1 + HTTP/2 decoded list shared).
+// No hard RFC rule; nginx defaults 100, envoy 200. 128 covers normal API traffic.
+#define CONST_HTTP_HEADER_COUNT_MAX 128
+
+// HTTP Cookie 条数上限（HTTP/1 Cookie: 头内分隔 + HTTP/2 cookie header 重复）。
+// 防止 cookie-flood：16KB header 里可以塞 2000+ 小 cookie 对（每对 ~8 字节）。
+// HTTP Cookie pair limit (HTTP/1 Cookie: delimited / HTTP/2 repeated cookie headers).
+// Guards cookie-flood: 16KB header can pack 2000+ tiny cookie pairs (~8 bytes each).
+#define CONST_HTTP_COOKIE_COUNT_MAX 100
+
+// HTTP POST form 字段数上限（form-urlencoded 键值对）。
+// 防止 hashdos：32MB 总 body 上限可以塞几十万小 key，peer->post 每个 entry 约 200 字节，
+// 1024 个 ≈ 200KB，足够正常表单（含 file 字段名重复去重后）。
+// HTTP POST form field count cap (form-urlencoded key-value pairs).
+// Guards hashdos: 32MB total body can pack hundreds of thousands of tiny keys; each peer->post
+// entry ≈ 200 bytes. 1024 ≈ 200KB, enough for normal forms.
+#define CONST_HTTP_POST_FORM_COUNT_MAX 1024
+
+// HTTP multipart part 数上限。
+// 防止 multipart-flood：part 内部字段写 peer->post/peer->files，总 entry 数需要控制。
+// 64 个 part 够正常上传（每 part 一个文件 + 几个 form 字段），超了大概率是 flood。
+// HTTP multipart part count cap.
+// Guards multipart-flood: part-internal fields land in peer->post/peer->files which need
+// the total entry count bounded. 64 parts is enough for normal uploads (one file + a few
+// form fields per part); anything beyond is likely a flood.
+#define CONST_HTTP_MULTIPART_PART_COUNT_MAX 64
+
 // WebSocket 出站 permessage-deflate 压缩门槛（字节）：text/binary 载荷超过该值才压缩
 // WebSocket egress permessage-deflate minimum (bytes); only compress when text/binary payload exceeds this
 #define CONST_WEBSOCKET_DEFLATE_MIN_SIZE 256
@@ -318,6 +353,18 @@ constexpr bool http2_wu_stream_id_ok(unsigned long long sid, unsigned long long 
 // 一次窗口停等的总预算：到期 RST(CANCEL) 撤流，连接保留。按次重算，不是整条响应的
 // 预算；被 WU 叫醒后用剩余量重挂，小增量不续命。
 #define CONST_HTTP2_WINDOW_STALL_TIMEOUT 10
+
+// HTTP/2 控制帧链表容量上限（PING/SETTINGS/RST_STREAM/WINDOW_UPDATE 等）。
+// 正常业务每帧 < 25 字节，256 条 ≈ 4-8KB；超过说明对端在 flood。
+// HTTP/2 control frame queue capacity (PING/SETTINGS/RST_STREAM/WINDOW_UPDATE, etc).
+// Each frame is <25 bytes normally; 256 entries ≈ 4-8KB. Beyond means peer is flooding.
+#define CONST_HTTP2_CONTROL_QUEUE_MAX 256
+
+// HTTP/2 HPACK 解码后 header list 条数上限。
+// RFC 无硬性规定，主流代理（nginx/envoy）取 100-200 区间；128 足够正常 API 调用。
+// HTTP/2 HPACK-decoded header list item limit.
+// No hard RFC rule; mainstream proxies use 100-200. 128 covers normal API traffic.
+#define CONST_HTTP2_MAX_HEADER_LIST_ITEMS 128
 
 // RST_STREAM 流错误码（RFC 9113 §7）。CANCEL 表示「流被撤销」，不表示对端违反协议；
 // 本地背压/过载放弃发送时应使用它，而不是 PROTOCOL_ERROR(0x01)。

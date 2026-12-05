@@ -44,6 +44,9 @@ namespace http
         unsigned char getHttponly(std::string key);
         std::string getSamesite(std::string key);
         bool empty() const;
+        // Cookie 条数：返回 _val map 大小。
+        // Cookie count: size of the internal _val map.
+        std::size_t size() const { return _val.size(); }
     public:
         std::map<std::string, std::string> _val;
         std::map<std::string, std::string> _domain;

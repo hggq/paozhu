@@ -491,6 +491,13 @@ void http2parse::hpack_block_process(std::string_view header_data, std::shared_p
     // 因此这里不能假设进入时 error 必为 0。
     unsigned int stream_error_in_block = 0;
     bool header_representation_seen = false;
+    // HPACK 解码出的 header representation 条数。每条 headertypeX（indexed / literal with
+    // indexing / literal without indexing / literal never indexed）都计数一次；Dynamic Table
+    // Size Update 不计数。超过 CONST_HTTP2_MAX_HEADER_LIST_ITEMS 时断连（COMPRESSION_ERROR）。
+    // Count of HPACK-decoded header representations. Every headertypeX (indexed / literal with
+    // indexing / literal without indexing / literal never indexed) counts as one; Dynamic Table
+    // Size Updates do not. Over CONST_HTTP2_MAX_HEADER_LIST_ITEMS → connection-level abort.
+    unsigned int decoded_items = 0;
     for (unsigned int h_begin = 0; h_begin < (unsigned int)header_data.size(); h_begin++)
     {
         unsigned char c = header_data[h_begin];
@@ -532,6 +539,22 @@ void http2parse::hpack_block_process(std::string_view header_data, std::shared_p
             // 会把连接级伪装成流级，只 RST 一条流，连接带着解不动的动态表继续收后续块。
             set_conn_error(40205, h2_error_code);
             return;
+        }
+
+        // 每个 headertypeX（非 Dynamic Table Size Update）计一条。超限立即断连，
+        // 防止 HPACK bomb：16KB HPACK 编码可解出上万条 header，每条进 std::map
+        // 红黑树节点分配会导致 OOM。
+        // Every headertypeX (not Dynamic Table Size Update) counts one. Over the cap →
+        // immediate connection abort. Guards against HPACK bombs: 16KB of encoded indexes
+        // decode to tens of thousands of headers, each triggering a std::map node allocation.
+        if ((c & 0xE0) != 0x20)
+        {
+            ++decoded_items;
+            if (decoded_items > CONST_HTTP2_MAX_HEADER_LIST_ITEMS)
+            {
+                set_conn_error(40206, 0x9); // COMPRESSION_ERROR
+                return;
+            }
         }
 
         // 连接级错误（HPACK 压缩失败、成帧违例）必须立刻弃块；流级错误只打死本流，
@@ -776,6 +799,15 @@ void http2parse::cookie_process([[maybe_unused]] const std::string &header_name,
         if (header_value[i] == 0x3B)
         {
             buffer_value = http::url_decode(buffer_value.data(), buffer_value.length());
+            // cookie 条数闸门：HTTP/2 每个 cookie header 调用一次 cookie_process，
+            // 但 peer->cookie 是跨 header 的共享 map，直接 size() 即可覆盖全路径。
+            // Cookie pair cap. HTTP/2 calls cookie_process once per cookie header, but
+            // peer->cookie is a shared map across all headers; size() covers the full path.
+            if (steam_httppeer->cookie.size() >= CONST_HTTP_COOKIE_COUNT_MAX)
+            {
+                error = 40157;
+                return;
+            }
             if (buffer_key.size() > 48)
             {
                 error = 40157;
@@ -801,6 +833,13 @@ void http2parse::cookie_process([[maybe_unused]] const std::string &header_name,
     {
         buffer_value = http::url_decode(buffer_value.data(),
                                         buffer_value.length());
+        // cookie 条数闸门：循环结束后最后一对同样检查。
+        // Cookie pair cap for the last pair after the loop ends.
+        if (steam_httppeer->cookie.size() >= CONST_HTTP_COOKIE_COUNT_MAX)
+        {
+            error = 40158;
+            return;
+        }
         if (buffer_key.size() > 48)
         {
             error = 40158;

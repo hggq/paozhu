@@ -70,7 +70,7 @@ bool ws_parser::feed(const unsigned char *data, size_t len)
             frame_is_control_ = is_control;
             ctl_payload_.clear();
             if (!is_control && !assembler_.begin_frame(h.fin, h.op, h.rsv))
-                return fail(1002);
+                return fail(assembler_.error_too_big() ? 1009 : 1002);
 
             frame_payload_left_ = h.payload_len;
             std::memcpy(frame_mask_key_, h.mask_key, 4);
