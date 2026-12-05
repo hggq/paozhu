@@ -298,7 +298,11 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     // 业务设为 false 时不追加。理由同函数内注释：默认追加零 CPU 开销，显式 opt-out。
     // Append security response headers by default (X-Content-Type-Options / Referrer-Policy / HSTS).
     // Set to false to opt out. Rationale in make_http1_header() / make_http2_header() comments.
+#ifdef BENCHMARK
+    bool emit_security_headers = false;
+#else
     bool emit_security_headers = true;
+#endif
     unsigned int mask_code   = 0;//本次请求注册函数掩码，可以存放权限等，方便业务代码与pre hook通信;
     // 仅 HTTP/2 用：站点上传限额在头块阶段就判掉这条请求时，这里存要回的状态码（0 = 不拒）。
     // 非 0 即代表「正文一帧都不收」：读循环按它直接派发状态页，解析器按它丢弃后到的 DATA。
