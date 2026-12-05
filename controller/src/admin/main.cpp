@@ -6,25 +6,69 @@
 #include "main.h"
 #include "md5.h"
 #include "session_id.h"
+#include "pzcache.h"
 #include <filesystem>
 namespace http
 {
 namespace fs = std::filesystem;
 
-// 登录页 CSRF 签发：每次打开登录页换新 token，写进 session 和模板变量
-// CSRF issue for the login page: fresh token into session and template var per view
+// 登录页 CSRF 签发：只在已有活会话上更新 csrf_token；
+// 无 cookie 或 cookie 指向孤儿会话时，token 仅写 val（模板隐藏字段），
+// 不落库、不调 save_session() —— 断匿名 GET 造会话的链路。
+// CSRF issue for the login page: only persists when a living server-side
+// session exists for this cookie. First-time / orphan visits keep the token
+// in the template var only — no save_session() call means no new pzcache entry.
 std::string admin_csrf_issue(std::shared_ptr<httppeer> peer)
 {
     httppeer &client             = peer->get_peer();
     std::string token            = get_rand_32char();
     client.session["csrf_token"] = token;
     client.val["csrf_token"]     = token;
-    client.save_session();
+
+    bool should_persist = false;
+    if (client.cookie.check("PHPSESSID"))
+    {
+        std::string sid = client.cookie.get("PHPSESSID");
+        // 过滤到 [A-Za-z0-9_-]（和 save_session() 上游一致）
+        std::string filtered;
+        filtered.reserve(sid.size());
+        for (unsigned char c : sid)
+        {
+            if ((c >= 'A' && c <= 'Z') ||
+                (c >= 'a' && c <= 'z') ||
+                (c >= '0' && c <= '9') ||
+                c == '_' || c == '-')
+            {
+                filtered.push_back(static_cast<char>(c));
+            }
+        }
+        if (!filtered.empty())
+        {
+            http::pzcache<http::obj_val> &pc = http::pzcache<http::obj_val>::conn();
+            int chk                           = pc.check(filtered);
+            // check >= 0：永久会话(0) 或剩余 TTL >0
+            if (chk >= 0)
+            {
+                should_persist = true;
+            }
+        }
+    }
+
+    if (should_persist)
+    {
+        client.save_session();
+    }
+    // 无 cookie / 孤儿会话：token 只在本次请求的 peer 内存里，
+    // 下次请求 parse_session 后 session 会被清空 → csrf_check 读不到 token → 校验失败 → 不留痕
+    // No cookie / orphan session: token lives only in this request's peer memory.
+    // Next request → parse_session clears it → csrf_check fails → nothing persisted.
     return "@ok";
 }
 
 // 登录提交 CSRF 校验 + 作废：比对 session 与表单 token，通过后立刻作废
-// CSRF verify + invalidate for login post; redirect back to the form on mismatch/empty
+// 校验失败时不调 save_session —— 失败请求不在 pzcache 里留痕。
+// CSRF verify + invalidate for login post; redirect back on mismatch.
+// On failure we intentionally skip save_session — failed requests leave no trace.
 std::string admin_csrf_check(std::shared_ptr<httppeer> peer)
 {
     httppeer &client          = peer->get_peer();
@@ -32,11 +76,12 @@ std::string admin_csrf_check(std::shared_ptr<httppeer> peer)
     std::string post_token    = client.post["csrf_token"].to_string();
     if (session_token.empty() || post_token != session_token)
     {
+        // 失败：清 csrf_token + 跳过 save_session
+        client.session["csrf_token"] = "";
         client.goto_url("/admin/login", 3, "CSRF check failed, please reopen the form!");
         return "";
     }
-    // 一次一用：比对通过后立刻作废，同一份表单重复提交会被拒
-    // Single use: clear after pass so replays are rejected
+    // 一次一用：比对通过后立刻作废
     client.session["csrf_token"] = "";
     client.save_session();
     return "@ok";
@@ -136,6 +181,12 @@ std::string admin_loginpost(std::shared_ptr<httppeer> peer)
                     hosturl.push_back('/');
                 }
             }
+            // 登录成功：先销毁旧会话 + 发新会话 ID，防会话固定。
+            // 首次登录无 cookie 时 clear_session 是空操作，直接 set_session_id 即可。
+            // On successful login: rotate the session ID to defeat session fixation.
+            // clear_session is a no-op for first-time (no-cookie) logins.
+            client.clear_session();
+            client.set_session_id(get_rand_session_id());
             client.session["adminid"]  = adminid;
             client.session["userid"]   = userid;
             client.session["isadmin"]  = users.getIsadmin();
@@ -167,9 +218,12 @@ std::string admin_logout(std::shared_ptr<httppeer> peer)
 {
     httppeer &client = peer->get_peer();
 
-    client.session["userid"]  = 0;
-    client.session["adminid"] = 0;
-    client.save_session();
+    // 登出：直接销毁服务端会话 + 让浏览器 Cookie 过期。
+    // 不再清字段后 save_session() —— 那只会让会话在 pzcache 里多活 TTL 时间。
+    // Logout: wipe the server-side session and expire the browser cookie.
+    // We intentionally avoid "clear fields then save" — that leaves the entry alive
+    // in pzcache for the full TTL window.
+    client.clear_session();
     client.goto_url("/");
     return "";
 }

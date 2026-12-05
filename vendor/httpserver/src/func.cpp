@@ -2793,9 +2793,31 @@ bool is_http_temp_filename(std::string_view name)
         }
         return true;
     }
+    // 不以 pzup_ 开头的话，继续检查 sess 后缀；两者都不是才 return false。
+    // If not pzup_ prefix, fall through to sess suffix check before returning false.
     if (name.size() <= HTTP_TEMP_UPLOAD_PREFIX.size() ||
         name.compare(0, HTTP_TEMP_UPLOAD_PREFIX.size(), HTTP_TEMP_UPLOAD_PREFIX) != 0)
     {
+        // sess 文件后缀：保存 session 的落盘临时文件，sessionfile 字符集已在上游过筛。
+        // sess file suffix for session storage; session IDs are filtered upstream to [A-Za-z0-9_-].
+        constexpr std::string_view SESS_SUFFIX = "_sess";
+        if (name.size() > SESS_SUFFIX.size() &&
+            name.substr(name.size() - SESS_SUFFIX.size()) == SESS_SUFFIX)
+        {
+            std::string_view body = name.substr(0, name.size() - SESS_SUFFIX.size());
+            if (!body.empty())
+            {
+                for (char ch : body)
+                {
+                    unsigned char uc = static_cast<unsigned char>(ch);
+                    if (!std::isalnum(uc) && ch != '_' && ch != '-')
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
         return false;
     }
     {

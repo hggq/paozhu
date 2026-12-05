@@ -27,6 +27,7 @@
 #include "serverconfig.h"
 #include "httppeer.h"
 #include "router.h"
+#include "pzcache.h"
 #include "http2_flow.h"
 #include "directory_fun.h"
 #include "https_brotli.h"
@@ -129,7 +130,7 @@ httpserver &get_server_app()
 // Head responses end the stream on HEADERS: there is no body, and nothing may append
 // DATA/END_STREAM afterwards.
 // 撤流：先摘正常发送队列，再由独立 RST 路径决定控制帧重试和完成通知。
-asio::awaitable<void> httpserver::http2_abort_stream(std::shared_ptr<httppeer> &peer, unsigned int sid)
+asio::awaitable<void> httpserver::http2_abort_stream(std::shared_ptr<httppeer> &peer, unsigned int /*sid*/)
 {
     auto &sess = peer->socket_session;
     sess->http2_mark_peer_rst(peer, CONST_HTTP2_STREAM_ERROR_CANCEL);
@@ -1245,13 +1246,13 @@ std::shared_ptr<httppeer> httpserver::acquire_peer(unsigned int ioc_index)
                                          // 这种对象绝不能进池被新请求继承，只销毁。
                                          bool discard = hold->no_repool;
                                          hold->reset_for_reuse();
-                                         auto &slot = peer_pool_slots[ioc_index];
-                                         if (!discard && !slot->closed.load())
+                                         auto &target_slot = peer_pool_slots[ioc_index];
+                                         if (!discard && !target_slot->closed.load())
                                          {
-                                             std::lock_guard<std::mutex> lock(slot->mu);
-                                             if (slot->pool.size() < PEER_POOL_MAX / peer_pool_slots.size())
+                                             std::lock_guard<std::mutex> lock(target_slot->mu);
+                                             if (target_slot->pool.size() < PEER_POOL_MAX / peer_pool_slots.size())
                                              {
-                                                 slot->pool.push_back(std::move(hold));
+                                                 target_slot->pool.push_back(std::move(hold));
                                              }
                                          }
                                          // 走到这里 hold 还非空就是丢弃或池满（或 push_back 抛了），在锁外销毁。
@@ -10152,6 +10153,15 @@ void httpserver::httpwatch()
                 {
                     DEBUG_LOG("ocsp refresh still running, skip this round");
                 }
+            }
+
+            // 会话 pzcache 过期回收：每 5 分钟一轮。
+            // 会话存储无独立 sweep 线程，框架层兜底清 TTL 到期项。
+            // Session pzcache expired-entry sweep every 5 min. Session storage has no
+            // independent sweep thread — the framework tier must reclaim TTL-expired items.
+            if (mysqlpool_time % 60 == 0)
+            {
+                http::pzcache<http::obj_val>::conn().remove_exptime();
             }
 
             mysqlpool_time += 1;

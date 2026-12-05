@@ -325,7 +325,13 @@ void httppeer::parse_session_file(const std::string &sessionfile)
     {
         return;
     }
+    // 读端同样防符号链接 + O_CLOEXEC
+    // Read side also blocks symlinks and closes on exec.
+#ifdef _WIN32
     fd_handle fd(pz_fd_open(root_path.c_str(), O_RDONLY | PZ_O_BINARY));
+#else
+    fd_handle fd(pz_fd_open(root_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | PZ_O_BINARY));
+#endif
     if (!fd)
     {
         return;
@@ -495,6 +501,45 @@ void httppeer::save_session()
         }
     }
 
+    // cookie 带了 sessionfile，但服务器端会话可能已经不在了：
+    // evict 淘汰 / TTL 过期被 remove_exptime 清掉 → 旧 cookie 是孤儿，
+    // 再 save 会把它复活。这种情况丢弃旧 ID，生成新的 + 覆盖 cookie。
+    // Cookie carries a sessionfile but the server-side entry may be gone
+    // (evicted / TTL-expired). An orphan cookie revived on save defeats the
+    // cap — drop the stale ID, generate a fresh one and overwrite the cookie.
+    if (!sessionfile.empty())
+    {
+        bool session_alive = false;
+        if (localvar.session_type == 1)
+        {
+            pzcache<obj_val> &temp_cache = pzcache<obj_val>::conn();
+            int chk = temp_cache.check(sessionfile);
+            session_alive = (chk >= 0); // >=0 表示永久(0) 或剩余 >0
+        }
+        else
+        {
+            // 文件会话：stat + 检查过期（mtime 与 TTL 比较）
+            std::string fullpath = localvar.temp_path;
+            fullpath.append(sessionfile);
+            fullpath.append("_sess");
+            struct stat st = {};
+            if (stat(fullpath.c_str(), &st) == 0 && S_ISREG(st.st_mode))
+            {
+                unsigned int mtime = static_cast<unsigned int>(st.st_mtime);
+                if (http::timeid() - mtime < 30000)
+                {
+                    session_alive = true;
+                }
+            }
+        }
+        if (!session_alive)
+        {
+            // 服务端没这个会话了，清掉让下面走生成新 ID 分支
+            // Server-side session gone — fall through to fresh-ID generation
+            sessionfile.clear();
+        }
+    }
+
     if (sessionfile.empty())
     {
         // sessionfile =
@@ -532,7 +577,16 @@ void httppeer::save_session_file(const std::string &sessionfile)
     root_path.append(sessionfile);
     root_path.append("_sess");
     // 不用 O_TRUNC: 抢不到锁时旧 session 必须还活着, 等下次保存
-    fd_handle fd(pz_fd_open(root_path.c_str(), O_RDWR | O_CREAT | PZ_O_BINARY, 0666));
+    // 权限 0600（只所有者可读写）+ 非 Windows 加 O_NOFOLLOW（防 temp_path 里被放符号链接重定向）
+    // + O_CLOEXEC（exec 子进程时自动关闭，防文件描述符泄漏）。
+    // 0600 perms + O_NOFOLLOW (Unix only, blocks symlink redirect) + O_CLOEXEC (auto-close on exec).
+#ifdef _WIN32
+    fd_handle fd(pz_fd_open(root_path.c_str(), O_RDWR | O_CREAT | PZ_O_BINARY, 0600));
+#else
+    fd_handle fd(pz_fd_open(root_path.c_str(),
+                            O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | PZ_O_BINARY,
+                            0600));
+#endif
     if (!fd)
     {
         return;
@@ -1331,6 +1385,14 @@ void httppeer::set_cookie(std::string key,
                           bool httponly,
                           std::string issamesite)
 {
+    // HTTPS 下所有 Cookie 强制 Secure：OWASP 推荐；
+    // 明文 HTTP 不动（开发环境的 Cookie 不能被 Secure 打掉）。
+    // Force Secure for every cookie over HTTPS (OWASP recommendation);
+    // leave plain HTTP untouched so dev-cookies don't get dropped.
+    if (is_ssl())
+    {
+        secure = true;
+    }
     // SameSite=None 必须与 Secure 成对出现：只带 None 的 Set-Cookie 会被浏览器直接丢掉，
     // 所以这里替调用方补上 Secure（属性表也存补过的值，别出现两处属性不一致）
     if (!issamesite.empty() && (issamesite[0] == 'N' || issamesite[0] == 'n'))
@@ -1399,10 +1461,14 @@ void httppeer::set_cookie(std::string key,
     send_cookie_lists.emplace_back(temph);
 }
 
-// 会话 cookie 的 SameSite 取值：站点开了 cors_credentials（准备接带凭证的跨域请求）就必须给 None，
+// 会话 cookie 的 SameSite 取值：默认 Lax（OWASP 推荐，防 CSRF）；
+// 站点开了 cors_credentials（准备接带凭证的跨域请求）就必须给 None，
 // 否则浏览器按缺省的 Lax 处理，跨站 XHR 压根不会带这个 cookie，ACAO 与 Allow-Credentials 说得再对也没用。
 // 只在这一支给 None，且要求当前是 HTTPS：明文收到的 Secure cookie 浏览器会直接丢弃，
-// 本地 http 开发环境的登录态会被这个改动弄坏。没开凭证的站点维持现状（不发 SameSite 属性）
+// 本地 http 开发环境的登录态会被这个改动弄坏。明文 HTTP 仍返回 ""（不发 SameSite 属性），
+// 让浏览器按旧版默认行为（不限制）走，避免开发环境 Cookie 丢失。
+// Session SameSite policy: default Lax (OWASP recommended, CSRF-resistant).
+// cors_credentials → None (only makes sense over HTTPS — HTTP dev keeps "" so browser defaults).
 std::string httppeer::session_samesite()
 {
     if (!is_ssl())
@@ -1414,7 +1480,7 @@ std::string httppeer::session_samesite()
     {
         return "None";
     }
-    return "";
+    return "Lax";
 }
 
 std::list<std::string> httppeer::cookietoheader()
@@ -1590,6 +1656,19 @@ std::string httppeer::make_http1_header()
         }
     }
     http1header.append("Server: Paozhu\r\n");
+
+    // 安全响应头：默认追加，emit_security_headers = false 时跳过（业务显式 opt-out）。
+    // Security response headers. Skipped when emit_security_headers is set false by business code.
+    if (emit_security_headers)
+    {
+        http1header.append("X-Content-Type-Options: nosniff\r\n");
+        http1header.append("Referrer-Policy: strict-origin-when-cross-origin\r\n");
+        if (is_ssl())
+        {
+            http1header.append("Strict-Transport-Security: max-age=31536000\r\n");
+        }
+    }
+
     return http1header;
 }
 // RFC 7541 §7.1：凭证类头的值不进动态表（CRIME 类压缩侧信道）。set-cookie 在下方
@@ -1720,6 +1799,18 @@ std::string httppeer::make_http2_header(unsigned char flag_code, bool index_head
         }
     }
 
+    // 安全响应头：同 HTTP/1，默认追加，emit_security_headers = false 时跳过。
+    // Security response headers, same as HTTP/1: skipped when opt-out.
+    if (emit_security_headers)
+    {
+        make_http2_headers_item3(http2header, "x-content-type-options", "nosniff", enc);
+        make_http2_headers_item3(http2header, "referrer-policy", "strict-origin-when-cross-origin", enc);
+        if (is_ssl())
+        {
+            make_http2_headers_item3(http2header, "strict-transport-security", "max-age=31536000", enc);
+        }
+    }
+
     set_http2_headers_size(http2header, (unsigned int)http2header.size() - 9);
     // 头块长度受对端 SETTINGS_MAX_FRAME_SIZE 约束（RFC 9113 §4.2/§6.5.2）：超了就必须切成
     // HEADERS + CONTINUATION 链，否则对端按 FRAME_SIZE_ERROR 断连。没收到 SETTINGS 时
@@ -1733,20 +1824,59 @@ std::string httppeer::make_http2_header(unsigned char flag_code, bool index_head
     DEBUG_LOG("make_http2_header end");
     return http2header;
 }
+// 302 Location 跳转：代替原来的 meta refresh HTML 拼接。
+// meta refresh 的 gourl 直接进属性值（含 " 就能闭合），msg 直接进 <h3>（含 <script> 就能注入）
+// 两处都无转义，是典型反射型 XSS 汇聚点。改成纯 302 响应后：
+//   - Location 只需要 CRLF strip + scheme 白名单校验（防 javascript:/data: 协议注入、防响应拆分）
+//   - 彻底不需要 msg（302 响应 body 被浏览器忽略）
+// 比审计报告建议的"URL 白名单 + 百分号编码 + html_escape"方案更干净、更符合 HTTP 规范（RFC 7231）。
+// 302 Location redirect instead of a meta-refresh HTML page. The old implementation
+// concatenated user-supplied gourl straight into an attribute and msg into <h3>, both
+// without escaping — a classic reflected-XSS sink. With a plain 302 we only need
+// CRLF stripping + a scheme allowlist, and msg is dropped entirely (302 bodies are ignored).
 void httppeer::goto_url(const std::string &gourl, unsigned char second, const std::string &msg)
 {
-    output.append("<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"");
-    output.append(std::to_string(second));
-    output.append(";url=");
-    output.append(gourl);
-    output.append("\"></head><body>");
-    if (msg.size() > 0)
+    (void)second; // 302 是即时跳转，不用延迟
+    (void)msg;    // 302 响应 body 被浏览器忽略，msg 彻底没用
+
+    std::string safe_url = strip_crlf(gourl);
+
+    // scheme / 路径白名单校验，只接受：
+    //   - 以 / 开头的站内相对路径
+    //   - http:// 或 https://
+    // 拒绝 javascript:, data:, file:, //（协议相对 URL，仍有钓鱼风险）等。
+    // Allowlist only: site-relative paths, http://, https://. Reject javascript:,
+    // data:, file:, protocol-relative //... and anything else.
+    bool ok = false;
+    if (!safe_url.empty())
     {
-        output.append("<div style=\"margin-top:20px;margin-left: auto;margin-right: auto;with:60%\"><h3>");
-        output.append(msg);
-        output.append("</h3></div>");
+        if (safe_url[0] == '/')
+        {
+            ok = true;
+        }
+        else if (safe_url.size() >= 8 &&
+                 (safe_url[0] == 'h' || safe_url[0] == 'H') &&
+                 (safe_url[1] == 't' || safe_url[1] == 'T') &&
+                 (safe_url[2] == 't' || safe_url[2] == 'T') &&
+                 (safe_url[3] == 'p' || safe_url[3] == 'P') &&
+                 safe_url[4] == ':' &&
+                 safe_url[5] == '/' &&
+                 safe_url[6] == '/')
+        {
+            // http://... 或 https://...
+            ok = true;
+        }
     }
-    output.append("</body></html>");
+
+    if (!ok)
+    {
+        // 非法 URL，回首页兜底，别让浏览器跳去危险地方
+        safe_url = "/";
+    }
+
+    set_header("Location", safe_url);
+    status(302);
+    output.clear();
 }
 
 httppeer &httppeer::operator<<(obj_val &a)

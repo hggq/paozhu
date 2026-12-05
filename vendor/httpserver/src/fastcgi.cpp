@@ -261,6 +261,26 @@ asio::awaitable<void> fastcgi::async_send()
         {
             continue;
         }
+        // 拒绝含下划线的头名：客户端发 X_FORWARDED_FOR 会被转成 HTTP_X_FORWARDED_FOR，
+        // 而正常头 X-Forwarded-For 归一化后也是 HTTP_X_FORWARDED_FOR → 撞名，
+        // 攻击者可借此伪造后端信任的环境变量（如来源 IP）。
+        // Reject header names containing underscores. RFC 7230 says field-name = token
+        // which excludes '_' (it's tchar: !#$%&'*+-.^_`|~ plus DIGIT/ALPHA... actually
+        // tchar includes '_', but the CGI standard (RFC 3875 §4.1.18) normalizes '-' → '_',
+        // so a raw '_' in the header name would collide with a normalized hyphenated one).
+        if (first.find('_') != std::string::npos)
+        {
+            continue;
+        }
+        // 逐跳头（hop-by-hop per RFC 7230 §6.1）不该转成 CGI 环境变量
+        // Hop-by-hop headers should never become CGI env vars.
+        if (first == "connection" || first == "keep-alive" ||
+            first == "proxy-connection" || first == "te" ||
+            first == "trailer" || first == "transfer-encoding" ||
+            first == "upgrade")
+        {
+            continue;
+        }
 #ifdef DEBUG
         //asan crash
         if(first.size() > 0 && second.size() > 0)
@@ -277,9 +297,20 @@ asio::awaitable<void> fastcgi::async_send()
         }
         else
         {
+            // CGI 标准：头名转大写，- 归一化为 _
+            // CGI standard: uppercased header name, with '-' normalized to '_'
             respbody.append("HTTP_");
-            respbody.append(first);
-            std::transform(respbody.begin(), respbody.end(), respbody.begin(), ::toupper);
+            for (char c : first)
+            {
+                if (c == '-')
+                {
+                    respbody.push_back('_');
+                }
+                else
+                {
+                    respbody.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+                }
+            }
         }
 
         params_body.append(pack_length(respbody.size(), second.size()));

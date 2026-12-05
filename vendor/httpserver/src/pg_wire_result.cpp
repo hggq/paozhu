@@ -182,7 +182,7 @@ std::string_view format_numeric(std::string_view payload, std::string &backing)
         for (int i = 0; i < groups; ++i)
         {
             const auto value = start + i < ndigits ? digit(start + i) : 0;
-            char digits[5];
+            char digits[8];
             std::snprintf(digits, sizeof(digits), i == 0 ? "%u" : "%04u", value);
             backing += digits;
         }
@@ -204,7 +204,7 @@ std::string_view format_numeric(std::string_view payload, std::string &backing)
         }
         while (start < ndigits && written < scale)
         {
-            char digits[5];
+            char digits[8];
             std::snprintf(digits, sizeof(digits), "%04u", digit(start++));
             for (int i = 0; i < 4 && written < scale; ++i, ++written)
                 backing.push_back(digits[i]);

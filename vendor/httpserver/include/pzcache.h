@@ -174,7 +174,15 @@ class pzcache
         return -1;
     }
 
-    const BASE_TYPE &get(const std::string &hashid)
+    // 返回值语义：拷贝在锁内完成，避免锁释放后到调用方拷贝之间出现
+    // 并发 save(cover_data=true) 导致的数据竞态，或 remove() / remove_exptime()
+    // 导致的 use-after-free。所有现有调用点都是按值接收（auto x = cache.get(...)），
+    // 改成返回值零破坏，只是把本来就要发生的一次拷贝提前到锁内。
+    // Value return: copy happens under lock, eliminating the window where
+    // another thread could remove / overwrite the entry between unlock and
+    // caller-side copy. All call sites already receive by value (auto x = ...),
+    // so this change is ABI-safe with zero breakage.
+    BASE_TYPE get(const std::string &hashid)
     {
         std::map<std::string, data_cache_t> &obj = get_pz_cache<data_cache_t>();
         unsigned int nowtime                     = http::timeid();
