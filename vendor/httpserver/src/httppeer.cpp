@@ -32,6 +32,13 @@
 
 #ifdef WIN32
 #define stat _stat
+// Windows CRT 没有 POSIX S_ISREG 宏，用等价的 _S_IFREG 掩码定义
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#include <sys/stat.h>
+#else
+#include <sys/stat.h>
 #endif
 #include "cost_define.h"
 #include "request.h"

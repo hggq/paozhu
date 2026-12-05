@@ -39,9 +39,24 @@ std::string get_gmttime(time_t inputtime)
 // 全程无符号整数除法，无 libc 时区/.locale 查询、无锁、无堆分配、无静态状态。
 unsigned int http_header_get_gmttime(unsigned int inputtime, std::string &out)
 {
+    // inputtime==0 时走 auto-mode：每秒只调一次 time(nullptr)，同一秒内
+    // 所有请求复用同一份 Date 字符串，省掉 syscall + 重复日历计算。
+    // 显式传入 inputtime 则每次精确计算（不进缓存）。
+    static thread_local unsigned int cache_sec   = 0;
+    static thread_local char         cache_buf[32];
+    static thread_local unsigned int cache_len   = 0;
+
+    bool auto_mode = false;
     if (inputtime == 0)
     {
-        inputtime = static_cast<unsigned int>(time(nullptr));
+        auto_mode = true;
+        const unsigned int now = static_cast<unsigned int>(time(nullptr));
+        if (now == cache_sec)
+        {
+            out.append(cache_buf, cache_len);
+            return 29;
+        }
+        inputtime = now;
     }
 
     static const char wday[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
@@ -92,6 +107,12 @@ unsigned int http_header_get_gmttime(unsigned int inputtime, std::string &out)
     o[25] = ' ';
     memcpy(o + 26, "GMT", 3);
 
+    if (auto_mode)
+    {
+        cache_sec = inputtime;
+        memcpy(cache_buf, buf, 29);
+        cache_len = 29;
+    }
     out.append(buf, 29);
     return 29;
 }
