@@ -2,6 +2,8 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <cstring>
+#include <charconv>
 #include "types/json_ref_obj.h"
 #include "json_reflect_headers.h"
 #include "unicode.h"
@@ -10,6 +12,21 @@
 
 namespace json
 {
+
+// escape_json=false 最小转义扫描表：1 = 需要转义（" \ 及 <0x20 控制符）
+static constexpr struct jr_esc_tab_t
+{
+    unsigned char t[256];
+    constexpr jr_esc_tab_t() : t()
+    {
+        for (int c = 0; c < 0x20; ++c)
+        {
+            t[c] = 1;
+        }
+        t[0x22] = 1;
+        t[0x5C] = 1;
+    }
+} jr_esc_tab{};
 
 static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsigned int _offset)
 {
@@ -90,74 +107,243 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
 }
 
 
-std::string json_encode(const json_ref_obj_recent_orders_t &json_reflectobj)
+void json_encode(std::string &_out, const json_ref_obj_recent_orders_t &json_reflectobj, bool escape_json)
 	{
- 
-    std::stringstream _stream;
-    _stream << "{"; 
-    _stream << "\"id\":\"" << http::utf8_to_jsonstring(json_reflectobj.id)<< "\"";
-                	_stream <<",";
-	_stream << "\"amount\":";
-        
+_out += "{\"id\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.id);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.id);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
         {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<json_reflectobj.amount;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
-            {
-                if (temp[i] == '.')
-                {
-                break;
-                }
-            }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
+            break;
         }
-        
-	_stream <<",";
-	_stream << "\"items\":[";
-      for (unsigned int i = 0; i <json_reflectobj.items.size(); i++)
-      {
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"amount\":";
+{
+    std::string _ftemp;
+    std::stringstream _floatstream;
+    _floatstream.precision(15);
+    _floatstream <<(json_reflectobj.amount);
+    _ftemp = _floatstream.str();
+    unsigned int _fi = 0;
+    for (; _fi < _ftemp.length(); _fi++)
+    {
+        if (_ftemp[_fi] == '.')
+        {
+            break;
+        }
+    }
+    if (_fi == _ftemp.length())
+    {
+        _ftemp.append(".0");
+    }
+    _out += _ftemp;
+}
+_out += ",\"items\":";
+_out += "[";
+{
+    const auto &_cv = json_reflectobj.items;
+    for (unsigned int i = 0; i < _cv.size(); i++)
+    {
         if (i > 0)
         {
-          _stream << ",";
+            _out += ",";
         }
-        _stream <<"\""<<http::utf8_to_jsonstring(json_reflectobj.items[i])<<"\"";
-      }
-      _stream << "]";
-        	_stream <<",";
-	_stream << "\"remark\":\"" << http::utf8_to_jsonstring(json_reflectobj.remark)<< "\"";
-                
-    _stream << "}";
+        _out += '"';
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(_cv[i]);
+}
+else
+{
+    const std::string &_esc_v = (_cv[i]);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+    _out += '"';
+    }
+}
+_out += "]";
+_out += ",\"remark\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.remark);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.remark);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
 
-    return _stream.str();
-            
+    _out += "\"}";
+
 	}
 
 
-std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_reflectobj)
+std::string json_encode(const json_ref_obj_recent_orders_t &json_reflectobj, bool escape_json)
+	{
+	std::string _out;
+	_out.reserve(256);
+	json_encode(_out, json_reflectobj, escape_json);
+	return _out;
+	}
+
+
+void json_encode(std::string &_out, const std::vector<json_ref_obj_recent_orders_t> &json_reflectobj, bool escape_json)
         {
-        std::stringstream _stream;
-        _stream << "["; 
-    
-            for(unsigned int i=0;i<json_reflectobj.size();i++) 
+        _out += "[";
+
+            for(unsigned int i=0;i<json_reflectobj.size();i++)
             {
                 if(i>0)
                 {
-                    _stream <<",";
+                    _out += ",";
                 }
-                _stream <<json_encode(json_reflectobj[i]);
+                json_encode(_out, json_reflectobj[i], escape_json);
             }
-    
-        _stream << "]";
 
-        return _stream.str();
+        _out += "]";
+        }
+            
+
+std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_reflectobj, bool escape_json)
+        {
+        std::string _out;
+        _out.reserve(64 + json_reflectobj.size() * 128);
+        json_encode(_out, json_reflectobj, escape_json);
+        return _out;
         }
               
      unsigned int json_decode(json_ref_obj_recent_orders_t &json_reflectobj,const std::string &_json_data,unsigned int _offset)
@@ -254,11 +440,11 @@ std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_re
                             }
                                                 
 
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;   
                     }
                     else if(_json_data[_offset]=='[')
@@ -458,11 +644,12 @@ std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_re
                             }
                             			else if (http::str_casecmp(_json_key_name, "amount"))
                             {
-                                try{
-                                    json_reflectobj.amount=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.amount=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.amount);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.amount = 0;
+                                    }
                                 }
                                  
                             }
@@ -532,229 +719,1098 @@ unsigned int json_decode(std::vector<json_ref_obj_recent_orders_t> &json_reflect
     }
          
 
-std::string json_encode(const json_ref_obj &json_reflectobj)
+void json_encode(std::string &_out, const json_ref_obj &json_reflectobj, bool escape_json)
 	{
- 
-    std::stringstream _stream;
-    _stream << "{"; 
-    _stream << "\"status\":\"" << http::utf8_to_jsonstring(json_reflectobj.status)<< "\"";
-                	_stream <<",";
-	_stream << "\"code\":" << std::to_string(json_reflectobj.code);
-                	_stream <<",";
-	_stream << "\"api_version\":\"" << http::utf8_to_jsonstring(json_reflectobj.api_version)<< "\"";
-                	_stream <<",";
-	_stream <<"\"config\":"; 
-    _stream << "{"; 
-    _stream << "\"debug\":" << (json_reflectobj.config.debug ? "true" : "false");
-                	_stream <<",";
-	_stream << "\"timeout\":";
-        
+_out += "{\"status\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.status);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.status);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
         {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<json_reflectobj.config.timeout;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
-            {
-                if (temp[i] == '.')
-                {
-                break;
-                }
-            }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
+            break;
         }
-        
-	_stream <<",";
-	_stream << "\"retry\":" << std::to_string(json_reflectobj.config.retry);
-                	_stream <<",";
-	_stream << "\"nullable_field\":" << (json_reflectobj.config.nullable_field.empty() ? std::string("null") : json_reflectobj.config.nullable_field);
-                 
-            _stream << "}";
-                	_stream <<",";
-	_stream <<"\"user\":"; 
-    _stream << "{"; 
-    _stream << "\"id\":" << std::to_string(json_reflectobj.user.id);
-                	_stream <<",";
-	_stream <<"\"name\":"; 
-    _stream << "{"; 
-    _stream << "\"zh\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.name.zh)<< "\"";
-                	_stream <<",";
-	_stream << "\"en\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.name.en)<< "\"";
-                	_stream <<",";
-	_stream << "\"ar\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.name.ar)<< "\"";
-                 
-            _stream << "}";
-                	_stream <<",";
-	_stream << "\"bio\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.bio)<< "\"";
-                	_stream <<",";
-	_stream <<"\"address\":"; 
-    _stream << "{"; 
-    _stream << "\"street\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.address.street)<< "\"";
-                	_stream <<",";
-	_stream << "\"city\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.address.city)<< "\"";
-                	_stream <<",";
-	_stream <<"\"geo\":"; 
-    _stream << "{"; 
-    _stream << "\"lat\":";
-        
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
         {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<json_reflectobj.user.address.geo.lat;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
             {
-                if (temp[i] == '.')
-                {
-                break;
-                }
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
             }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
+            _esc_s = _esc_p + 1;
         }
-        
-	_stream <<",";
-	_stream << "\"lng\":";
-        
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"code\":";
+{
+    long long _iv = (long long)(json_reflectobj.code);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    bool _ineg = _iv < 0;
+    unsigned long long _iu = _ineg ? (unsigned long long)(-(_iv + 1)) + 1ULL : (unsigned long long)_iv;
+    do { *(--_ip) = (char)('0' + (_iu % 10ULL)); _iu /= 10ULL; } while (_iu != 0ULL);
+    if (_ineg) { *(--_ip) = '-'; }
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"api_version\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.api_version);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.api_version);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
         {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<json_reflectobj.user.address.geo.lng;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
-            {
-                if (temp[i] == '.')
-                {
-                break;
-                }
-            }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
+            break;
         }
-        
- 
-            _stream << "}";
-                 
-            _stream << "}";
-                	_stream <<",";
-	_stream << "\"tags\":[";
-      for (unsigned int i = 0; i <json_reflectobj.user.tags.size(); i++)
-      {
-        if (i > 0)
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
         {
-          _stream << ",";
-        }
-        _stream <<"\""<<http::utf8_to_jsonstring(json_reflectobj.user.tags[i])<<"\"";
-      }
-      _stream << "]";
-        	_stream <<",";
-	_stream <<"\"settings\":"; 
-    _stream << "{"; 
-    _stream << "\"notifications\":" << (json_reflectobj.user.settings.notifications ? "true" : "false");
-                	_stream <<",";
-	_stream << "\"language\":\"" << http::utf8_to_jsonstring(json_reflectobj.user.settings.language)<< "\"";
-                 
-            _stream << "}";
-                 
-            _stream << "}";
-                	_stream <<",";
-	_stream << "\"recent_orders\":[";
-      for (unsigned int i = 0; i <json_reflectobj.recent_orders.size(); i++)
-      {
-        if (i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<json_encode(json_reflectobj.recent_orders[i]);
-      }
-      _stream << "]";
-        	_stream <<",";
-	_stream <<"\"escape_sequence_test\":"; 
-    _stream << "{"; 
-    _stream << "\"quotes\":\"" << http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.quotes)<< "\"";
-                	_stream <<",";
-	_stream << "\"backslash\":\"" << http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.backslash)<< "\"";
-                	_stream <<",";
-	_stream << "\"json_boundary\":\"" << http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.json_boundary)<< "\"";
-                	_stream <<",";
-	_stream << "\"unicode_emoji_raw\":\"" << http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.unicode_emoji_raw)<< "\"";
-                 
-            _stream << "}";
-                	_stream <<",";
-	_stream << "\"nested_arrays_test\":" << (json_reflectobj.nested_arrays_test.empty() ? std::string("null") : json_reflectobj.nested_arrays_test);
-                	_stream <<",";
-	_stream <<"\"metadata\":"; 
-    _stream << "{"; 
-    _stream << "\"generated_at\":\"" << http::utf8_to_jsonstring(json_reflectobj.metadata.generated_at)<< "\"";
-                	_stream <<",";
-	_stream << "\"source\":\"" << http::utf8_to_jsonstring(json_reflectobj.metadata.source)<< "\"";
-                	_stream <<",";
-	_stream << "\"rnd_seed\":";
-        
-        {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<json_reflectobj.metadata.rnd_seed;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
             {
-                if (temp[i] == '.')
-                {
-                break;
-                }
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
             }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
+            _esc_s = _esc_p + 1;
         }
-        
- 
-            _stream << "}";
-                
-    _stream << "}";
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"config\":";
+_out += "{\"debug\":";
+_out += (json_reflectobj.config.debug ? "true" : "false");
+_out += ",\"timeout\":";
+{
+    std::string _ftemp;
+    std::stringstream _floatstream;
+    _floatstream.precision(15);
+    _floatstream <<(json_reflectobj.config.timeout);
+    _ftemp = _floatstream.str();
+    unsigned int _fi = 0;
+    for (; _fi < _ftemp.length(); _fi++)
+    {
+        if (_ftemp[_fi] == '.')
+        {
+            break;
+        }
+    }
+    if (_fi == _ftemp.length())
+    {
+        _ftemp.append(".0");
+    }
+    _out += _ftemp;
+}
+_out += ",\"retry\":";
+{
+    long long _iv = (long long)(json_reflectobj.config.retry);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    bool _ineg = _iv < 0;
+    unsigned long long _iu = _ineg ? (unsigned long long)(-(_iv + 1)) + 1ULL : (unsigned long long)_iv;
+    do { *(--_ip) = (char)('0' + (_iu % 10ULL)); _iu /= 10ULL; } while (_iu != 0ULL);
+    if (_ineg) { *(--_ip) = '-'; }
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"nullable_field\":";
+if ((json_reflectobj.config.nullable_field).empty())
+{
+    _out += "null";
+}
+else
+{
+    _out += json_reflectobj.config.nullable_field;
+}
 
-    return _stream.str();
-            
+    _out += "}";
+_out += ",\"user\":";
+_out += "{\"id\":";
+{
+    long long _iv = (long long)(json_reflectobj.user.id);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    bool _ineg = _iv < 0;
+    unsigned long long _iu = _ineg ? (unsigned long long)(-(_iv + 1)) + 1ULL : (unsigned long long)_iv;
+    do { *(--_ip) = (char)('0' + (_iu % 10ULL)); _iu /= 10ULL; } while (_iu != 0ULL);
+    if (_ineg) { *(--_ip) = '-'; }
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"name\":";
+_out += "{\"zh\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.name.zh);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.name.zh);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"en\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.name.en);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.name.en);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"ar\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.name.ar);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.name.ar);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+
+    _out += "\"}";
+_out += ",\"bio\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.bio);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.bio);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"address\":";
+_out += "{\"street\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.address.street);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.address.street);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"city\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.address.city);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.address.city);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"geo\":";
+_out += "{\"lat\":";
+{
+    std::string _ftemp;
+    std::stringstream _floatstream;
+    _floatstream.precision(15);
+    _floatstream <<(json_reflectobj.user.address.geo.lat);
+    _ftemp = _floatstream.str();
+    unsigned int _fi = 0;
+    for (; _fi < _ftemp.length(); _fi++)
+    {
+        if (_ftemp[_fi] == '.')
+        {
+            break;
+        }
+    }
+    if (_fi == _ftemp.length())
+    {
+        _ftemp.append(".0");
+    }
+    _out += _ftemp;
+}
+_out += ",\"lng\":";
+{
+    std::string _ftemp;
+    std::stringstream _floatstream;
+    _floatstream.precision(15);
+    _floatstream <<(json_reflectobj.user.address.geo.lng);
+    _ftemp = _floatstream.str();
+    unsigned int _fi = 0;
+    for (; _fi < _ftemp.length(); _fi++)
+    {
+        if (_ftemp[_fi] == '.')
+        {
+            break;
+        }
+    }
+    if (_fi == _ftemp.length())
+    {
+        _ftemp.append(".0");
+    }
+    _out += _ftemp;
+}
+
+    _out += "}";
+
+    _out += "}";
+_out += ",\"tags\":";
+_out += "[";
+{
+    const auto &_cv = json_reflectobj.user.tags;
+    for (unsigned int i = 0; i < _cv.size(); i++)
+    {
+        if (i > 0)
+        {
+            _out += ",";
+        }
+        _out += '"';
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(_cv[i]);
+}
+else
+{
+    const std::string &_esc_v = (_cv[i]);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+    _out += '"';
+    }
+}
+_out += "]";
+_out += ",\"settings\":";
+_out += "{\"notifications\":";
+_out += (json_reflectobj.user.settings.notifications ? "true" : "false");
+_out += ",\"language\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.user.settings.language);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.user.settings.language);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+
+    _out += "\"}";
+
+    _out += "}";
+_out += ",\"recent_orders\":";
+_out += "[";
+for (unsigned int i = 0; i < json_reflectobj.recent_orders.size(); i++)
+{
+    if (i > 0)
+    {
+        _out += ",";
+    }
+    json_encode(_out, json_reflectobj.recent_orders[i], escape_json);
+}
+_out += "]";
+_out += ",\"escape_sequence_test\":";
+_out += "{\"quotes\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.quotes);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.escape_sequence_test.quotes);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"backslash\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.backslash);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.escape_sequence_test.backslash);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"json_boundary\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.json_boundary);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.escape_sequence_test.json_boundary);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"unicode_emoji_raw\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.escape_sequence_test.unicode_emoji_raw);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.escape_sequence_test.unicode_emoji_raw);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+
+    _out += "\"}";
+_out += ",\"nested_arrays_test\":";
+if ((json_reflectobj.nested_arrays_test).empty())
+{
+    _out += "null";
+}
+else
+{
+    _out += json_reflectobj.nested_arrays_test;
+}
+_out += ",\"metadata\":";
+_out += "{\"generated_at\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.metadata.generated_at);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.metadata.generated_at);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"source\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.metadata.source);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.metadata.source);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"rnd_seed\":";
+{
+    std::string _ftemp;
+    std::stringstream _floatstream;
+    _floatstream.precision(15);
+    _floatstream <<(json_reflectobj.metadata.rnd_seed);
+    _ftemp = _floatstream.str();
+    unsigned int _fi = 0;
+    for (; _fi < _ftemp.length(); _fi++)
+    {
+        if (_ftemp[_fi] == '.')
+        {
+            break;
+        }
+    }
+    if (_fi == _ftemp.length())
+    {
+        _ftemp.append(".0");
+    }
+    _out += _ftemp;
+}
+
+    _out += "}";
+
+    _out += "}";
+
 	}
 
 
-std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
+std::string json_encode(const json_ref_obj &json_reflectobj, bool escape_json)
+	{
+	std::string _out;
+	_out.reserve(256);
+	json_encode(_out, json_reflectobj, escape_json);
+	return _out;
+	}
+
+
+void json_encode(std::string &_out, const std::vector<json_ref_obj> &json_reflectobj, bool escape_json)
         {
-        std::stringstream _stream;
-        _stream << "["; 
-    
-            for(unsigned int i=0;i<json_reflectobj.size();i++) 
+        _out += "[";
+
+            for(unsigned int i=0;i<json_reflectobj.size();i++)
             {
                 if(i>0)
                 {
-                    _stream <<",";
+                    _out += ",";
                 }
-                _stream <<json_encode(json_reflectobj[i]);
+                json_encode(_out, json_reflectobj[i], escape_json);
             }
-    
-        _stream << "]";
 
-        return _stream.str();
+        _out += "]";
+        }
+            
+
+std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj, bool escape_json)
+        {
+        std::string _out;
+        _out.reserve(64 + json_reflectobj.size() * 128);
+        json_encode(_out, json_reflectobj, escape_json);
+        return _out;
         }
               
      unsigned int json_decode(json_ref_obj &json_reflectobj,const std::string &_json_data,unsigned int _offset)
@@ -950,11 +2006,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -998,21 +2054,23 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                             }
                             			else if (http::str_casecmp(_json_key_name, "timeout"))
                             {
-                                try{
-                                    json_reflectobj.config.timeout=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.config.timeout=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.config.timeout);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.config.timeout = 0;
+                                    }
                                 }
                                  
                             }
                             			else if (http::str_casecmp(_json_key_name, "retry"))
                             {
-                                try{
-                                    json_reflectobj.config.retry=std::stoll(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.config.retry=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.config.retry);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.config.retry = 0;
+                                    }
                                 }
                                  
                             }
@@ -1165,11 +2223,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -1371,11 +2429,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -1415,21 +2473,23 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                     }
                     if (http::str_casecmp(_json_key_name, "lat"))
                             {
-                                try{
-                                    json_reflectobj.user.address.geo.lat=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.user.address.geo.lat=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.user.address.geo.lat);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.user.address.geo.lat = 0;
+                                    }
                                 }
                                  
                             }
                             			else if (http::str_casecmp(_json_key_name, "lng"))
                             {
-                                try{
-                                    json_reflectobj.user.address.geo.lng=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.user.address.geo.lng=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.user.address.geo.lng);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.user.address.geo.lng = 0;
+                                    }
                                 }
                                  
                             }
@@ -1473,11 +2533,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -1630,11 +2690,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -1833,11 +2893,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
              
                             }
                               
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -1877,11 +2937,12 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                     }
                     if (http::str_casecmp(_json_key_name, "id"))
                             {
-                                try{
-                                    json_reflectobj.user.id=std::stoll(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.user.id=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.user.id);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.user.id = 0;
+                                    }
                                 }
                                  
                             }
@@ -1995,11 +3056,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -2162,11 +3223,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                                 }
                             }
                           
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -2216,11 +3277,12 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                             }
                             			else if (http::str_casecmp(_json_key_name, "rnd_seed"))
                             {
-                                try{
-                                    json_reflectobj.metadata.rnd_seed=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.metadata.rnd_seed=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.metadata.rnd_seed);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.metadata.rnd_seed = 0;
+                                    }
                                 }
                                  
                             }
@@ -2235,11 +3297,11 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                             }
                                                     
 
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;   
                     }
                     else if(_json_data[_offset]=='[')
@@ -2312,11 +3374,12 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj)
                             }
                             			else if (http::str_casecmp(_json_key_name, "code"))
                             {
-                                try{
-                                    json_reflectobj.code=std::stoll(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.code=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.code);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.code = 0;
+                                    }
                                 }
                                  
                             }

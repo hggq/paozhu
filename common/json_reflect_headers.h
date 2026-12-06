@@ -5,20 +5,57 @@
 #include <map>
 
 #include "types/topics_type.h"
+#include "types/arena_json.h"
 #include "types/techempower_json.h"
 #include "department/department_type.h"
 #include "img/editorupload_type.h"
 #include "types/json_ref_obj.h"
 #include "unicode.h"
 
+namespace http
+{
+// sink 通用入口：结构体/容器经 ADL 命中生成的 void json_encode(std::string&, const T&, bool)
+template <class T>
+inline void json_encode_to(std::string &_out, const T &json_reflectobj, bool escape_json = true)
+{
+    json_encode(_out, json_reflectobj, escape_json);
+}
+inline void json_encode_to(std::string &_out, bool json_reflect_val, bool = true)
+{
+    _out += (json_reflect_val ? "true" : "false");
+}
+inline void json_encode_to(std::string &_out, int json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+inline void json_encode_to(std::string &_out, unsigned int json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+inline void json_encode_to(std::string &_out, long long json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+inline void json_encode_to(std::string &_out, unsigned long long json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+}
+
 namespace psy
 {
 
 
-std::string json_encode(const topics_tree_outjson_t &json_reflectobj);
+void json_encode(std::string &_out, const topics_tree_outjson_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectobj);
+std::string json_encode(const topics_tree_outjson_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<topics_tree_outjson_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(topics_tree_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
@@ -29,10 +66,97 @@ namespace http
 {
 
 
-std::string json_encode(const techempower_outjson_t &json_reflectobj);
+void json_encode(std::string &_out, const arena_rating_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<techempower_outjson_t> &json_reflectobj);
+std::string json_encode(const arena_rating_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_rating_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_rating_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_rating_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_rating_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void json_encode(std::string &_out, const arena_item_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const arena_item_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_item_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_item_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_item_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_item_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+struct arena_item_t_view_t
+{
+    const arena_item_t *src = nullptr;
+    int total{};
+};
+
+
+void json_encode(std::string &_out, const arena_item_t_view_t &v, bool escape_json = true);
+
+
+template <class CALC>
+inline void json_encode_view(std::string &_out, const std::vector<arena_item_t> &items, unsigned int len, CALC calc, bool escape_json = true)
+{
+    if (len > items.size())
+    {
+        len = static_cast<unsigned int>(items.size());
+    }
+    for (unsigned int i = 0; i < len; ++i)
+    {
+        if (i > 0)
+        {
+            _out += ",";
+        }
+        arena_item_t_view_t v;
+        v.src = &items[i];
+        calc(v);
+        json_encode(_out, v, escape_json);
+    }
+}
+
+
+void json_encode(std::string &_out, const arena_response_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const arena_response_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_response_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_response_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_response_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_response_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+}
+
+namespace http
+{
+
+
+void json_encode(std::string &_out, const techempower_outjson_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const techempower_outjson_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<techempower_outjson_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<techempower_outjson_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(techempower_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
@@ -43,19 +167,31 @@ namespace psy
 {
 
 
-std::string json_encode(const department_outjson_t &json_reflectobj);
+void json_encode(std::string &_out, const department_outjson_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<department_outjson_t> &json_reflectobj);
+std::string json_encode(const department_outjson_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<department_outjson_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<department_outjson_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(department_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<department_outjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
-std::string json_encode(const department_listoutjson_t &json_reflectobj);
+void json_encode(std::string &_out, const department_listoutjson_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<department_listoutjson_t> &json_reflectobj);
+std::string json_encode(const department_listoutjson_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<department_listoutjson_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<department_listoutjson_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(department_listoutjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
@@ -66,19 +202,31 @@ namespace http
 {
 
 
-std::string json_encode(const img_upload_list_t &json_reflectobj);
+void json_encode(std::string &_out, const img_upload_list_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<img_upload_list_t> &json_reflectobj);
+std::string json_encode(const img_upload_list_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<img_upload_list_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<img_upload_list_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(img_upload_list_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<img_upload_list_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
-std::string json_encode(const img_upload_outjson_t &json_reflectobj);
+void json_encode(std::string &_out, const img_upload_outjson_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<img_upload_outjson_t> &json_reflectobj);
+std::string json_encode(const img_upload_outjson_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<img_upload_outjson_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<img_upload_outjson_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(img_upload_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
@@ -89,19 +237,31 @@ namespace json
 {
 
 
-std::string json_encode(const json_ref_obj_recent_orders_t &json_reflectobj);
+void json_encode(std::string &_out, const json_ref_obj_recent_orders_t &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_reflectobj);
+std::string json_encode(const json_ref_obj_recent_orders_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<json_ref_obj_recent_orders_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(json_ref_obj_recent_orders_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<json_ref_obj_recent_orders_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
-std::string json_encode(const json_ref_obj &json_reflectobj);
+void json_encode(std::string &_out, const json_ref_obj &json_reflectobj, bool escape_json = true);
 
 
-std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj);
+std::string json_encode(const json_ref_obj &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<json_ref_obj> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj, bool escape_json = true);
 
 unsigned int json_decode(json_ref_obj &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 

@@ -208,5 +208,17 @@ int jsoncli()
     std::string json_header_filename =
         current_run_path + "common/json_reflect_headers.h";
     tjf.createhjson_reflectfile(json_header_filename, jsonreflect_headers_content, filelists);
+    if (!tjf.reflect_errors.empty())
+    {
+        for (const std::string &e : tjf.reflect_errors)
+        {
+            std::cerr << "[REFLECT-ERROR] " << e << std::endl;
+        }
+        std::cerr << "[REFLECT-ERROR] " << tjf.reflect_errors.size()
+                  << " field type(s) not covered by the json reflect tables; fix the field type or extend "
+                     "vendor/httpcli/typestatement.hpp"
+                  << std::endl;
+        return 1;
+    }
     return 0;
 }

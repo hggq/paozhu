@@ -27,6 +27,8 @@ struct obj_reflect_type
     unsigned char typevalue;// 0 null 1 struct 2 class 3 func  10 float 11 double 12 char 13 unsigned char 14 long long
                             // 15 unsigned long long  16 int 17 unsigned  20 string 21 vector 22 map 23 array 30 other
     bool ispublic = true;   // 0 public 1 private
+    bool has_view = false;  // 注解带 view(...)：生成零拷贝 view struct + encode 重载 + 范围编码入口
+    std::vector<std::string> view_computed;
     // void display(int level = 0) { level = 1; }
 };
 
@@ -240,10 +242,13 @@ class typejsonfiles
                     std::string prename;
                     std::string tempname;
                     unsigned int j = i + 15;
+                    unsigned int annotebegin = j;
+                    unsigned int annoteend   = j;
                     for (; j < filecontent.size(); j++)
                     {
                         if (filecontent[j] == 0x0A)
                         {
+                            annoteend = j;
                             j++;
 
                             if (j < filecontent.size() && filecontent[j] == 0x0D)
@@ -266,6 +271,87 @@ class typejsonfiles
 
                     a.varname       = varname;
                     a.namespacename = namespacename;
+
+                    std::string annote = filecontent.substr(annotebegin, annoteend - annotebegin);
+                    // 逐处匹配 "view"，要求词首（行首/空白）且词尾是空白或 '('：
+                    // 防止 preview/review 吞掉后面的真 view(...)，也防止 viewable(x) 误触发
+                    std::size_t vp = std::string::npos;
+                    for (std::size_t k = annote.find("view"); k != std::string::npos; k = annote.find("view", k + 1))
+                    {
+                        bool head_ok = (k == 0 || annote[k - 1] == ' ' || annote[k - 1] == '\t');
+                        char nx      = (k + 4 < annote.size()) ? annote[k + 4] : ' ';
+                        bool tail_ok = (nx == ' ' || nx == '\t' || nx == '(');
+                        if (head_ok && tail_ok)
+                        {
+                            vp = k;
+                            break;
+                        }
+                    }
+                    if (vp != std::string::npos)
+                    {
+                        a.has_view = true;
+                        std::size_t op = annote.find('(', vp);
+                        if (op != std::string::npos)
+                        {
+                            std::size_t cp = annote.find(')', op);
+                            if (cp != std::string::npos)
+                            {
+                                std::size_t pos = op + 1;
+                                while (pos < cp)
+                                {
+                                    std::size_t sep = annote.find(',', pos);
+                                    if (sep == std::string::npos || sep > cp)
+                                    {
+                                        sep = cp;
+                                    }
+                                    std::string fname = annote.substr(pos, sep - pos);
+                                    while (!fname.empty() && (fname.front() == ' ' || fname.front() == '\t'))
+                                    {
+                                        fname.erase(fname.begin());
+                                    }
+                                    while (!fname.empty() && (fname.back() == ' ' || fname.back() == '\t'))
+                                    {
+                                        fname.pop_back();
+                                    }
+                                    if (!fname.empty())
+                                    {
+                                        bool vfound = false;
+                                        for (auto &ch : a.children)
+                                        {
+                                            if (ch.name == fname)
+                                            {
+                                                vfound = true;
+                                                break;
+                                            }
+                                        }
+                                        if (vfound)
+                                        {
+                                            // 重名字段只收一次，避免 view(total,total) 在头里生成重复成员
+                                            bool vdup = false;
+                                            for (const std::string &old : a.view_computed)
+                                            {
+                                                if (old == fname)
+                                                {
+                                                    vdup = true;
+                                                    break;
+                                                }
+                                            }
+                                            if (!vdup)
+                                            {
+                                                a.view_computed.push_back(fname);
+                                            }
+                                        }
+                                        else
+                                        {
+                                            std::cout << "[REFLECT-WARN] view field not found: " << fname
+                                                      << " in " << a.name << "\n";
+                                        }
+                                    }
+                                    pos = sep + 1;
+                                }
+                            }
+                        }
+                    }
 
                     temp.push_back(a);
                     continue;
@@ -698,13 +784,26 @@ class typejsonfiles
             break;
         }
         startoffset = offset;
+        int tpldepth = 0;
         for (; offset < linecontent.size(); offset++)
         {
-            if (linecontent[offset] == ' ' || linecontent[offset] == '\t')
+            char tokch = linecontent[offset];
+            if (tokch == '<')
+            {
+                tpldepth++;
+            }
+            else if (tokch == '>')
+            {
+                if (tpldepth > 0)
+                {
+                    tpldepth--;
+                }
+            }
+            else if ((tokch == ' ' || tokch == '\t') && tpldepth <= 0)
             {
                 break;
             }
-            vartypename.push_back(linecontent[offset]);
+            vartypename.push_back(tokch);
         }
         for (; offset < linecontent.size(); offset++)
         {
@@ -835,6 +934,37 @@ class typejsonfiles
                     fulltypename.append(vartypename);
                 }
             }
+        }
+        {
+            std::string jrtype_norm;
+            jrtype_norm.reserve(fulltypename.size());
+            unsigned int k = 0;
+            while (k < fulltypename.size())
+            {
+                char kc = fulltypename[k];
+                if (kc == ' ' || kc == '\t')
+                {
+                    unsigned int e = k + 1;
+                    while (e < fulltypename.size() && (fulltypename[e] == ' ' || fulltypename[e] == '\t'))
+                    {
+                        e++;
+                    }
+                    char prevc = jrtype_norm.empty() ? '\0' : jrtype_norm.back();
+                    char nextc = (e < fulltypename.size()) ? fulltypename[e] : '\0';
+                    if (prevc != '<' && prevc != '>' && prevc != ',' && nextc != '<' && nextc != '>' &&
+                        nextc != ',')
+                    {
+                        jrtype_norm.push_back(' ');
+                    }
+                    k = e;
+                }
+                else
+                {
+                    jrtype_norm.push_back(kc);
+                    k++;
+                }
+            }
+            fulltypename.swap(jrtype_norm);
         }
         temp.type = fulltypename;
         vartypename.clear();
@@ -1151,6 +1281,8 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
 #include <string>
 #include <vector>
 #include <map>
+#include <cstring>
+#include <charconv>
 )";
         header_content += headerfilename;
         header_content += R"(
@@ -1166,6 +1298,22 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
             header_content.append(namespacename);
             header_content.append("\n{\n");
         }
+        header_content += R"(
+// escape_json=false 最小转义扫描表：1 = 需要转义（" \ 及 <0x20 控制符）
+static constexpr struct jr_esc_tab_t
+{
+    unsigned char t[256];
+    constexpr jr_esc_tab_t() : t()
+    {
+        for (int c = 0; c < 0x20; ++c)
+        {
+            t[c] = 1;
+        }
+        t[0x22] = 1;
+        t[0x5C] = 1;
+    }
+} jr_esc_tab{};
+)";
         fwrite(&header_content[0], 1, header_content.size(), fp.get());
 
         bool _need_rawjson = false;
@@ -1201,10 +1349,136 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
             fwrite(&header_content[0], 1, header_content.size(), fp.get());
         }
     }
+    // [REFLECT-ERROR] channel: field types with no emitter branch are collected here;
+    // the jsoncli driver prints them and exits non-zero.
+    // Predicates below must mirror the branch tables of single_obj_itemto_json (encode)
+    // and the three per-children decode loops (struct/map loop, vector loop, scalar chain).
+    std::vector<std::string> reflect_errors;
+
+    void jr_add_error(const std::string &msg)
+    {
+        for (const std::string &e : reflect_errors)
+        {
+            if (e == msg)
+            {
+                return;
+            }
+        }
+        reflect_errors.push_back(msg);
+    }
+
+    bool jr_enc_type_known(const std::string &type, const std::string &selfitem) const
+    {
+        static const char *known[] = {
+            "rawjson", "unsigned int", "unsigned char", "unsigned long long",
+            "int", "char", "long long", "float", "double", "bool", "std::string",
+            "std::vector<int>", "std::vector<unsigned int>", "std::vector<float>",
+            "std::vector<double>", "std::vector<long long>", "std::vector<unsigned long long>",
+            "std::vector<std::string>",
+            "std::vector<std::vector<std::string>>", "std::vector<std::vector<float>>",
+            "std::vector<std::vector<double>>", "std::vector<std::vector<unsigned int>>",
+            "std::vector<std::vector<int>>",
+            "std::map<int,std::string>", "std::map<std::string,std::string>",
+            "std::map<std::string,int>", "std::map<std::string,float>"};
+        for (const char *k : known)
+        {
+            if (type == k)
+            {
+                return true;
+            }
+        }
+        if (type == selfitem)
+        {
+            return true;
+        }
+        if (!type.starts_with("std:"))
+        {
+            return true;
+        }
+        if (type.size() > 11 && type.starts_with("std::vector<"))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    bool jr_dec_type_known(const std::string &type) const
+    {
+        if (type == "struct")
+        {
+            return true;
+        }
+        static const char *known[] = {"struct",  "rawjson",
+                                      "std::map<std::string,int>", "std::map<std::string,std::string>",
+                                      "std::map<int,std::string>", "std::map<std::string,float>",
+                                      "char", "unsigned char", "signed char"};
+        for (const char *k : known)
+        {
+            if (type == k)
+            {
+                return true;
+            }
+        }
+        if (is_user_reflect_type(type))
+        {
+            return true;
+        }
+        if (type.size() > 12 && type.starts_with("std::vector"))
+        {
+            return true;
+        }
+        if (type.starts_with("unsigned") || type.starts_with("int") || type.starts_with("long") ||
+            type.starts_with("float") || type.starts_with("double") || type.starts_with("std::string") ||
+            type.starts_with("bool"))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    void jr_check_coverage(const obj_reflect_type &o)
+    {
+        std::string selfitem = "std::vector<" + o.name + ">";
+        std::string owner    = o.namespacename.size() > 0 ? (o.namespacename + "::" + o.name) : o.name;
+        for (const obj_reflect_type &c : o.children)
+        {
+            if (c.name.empty() || c.name[0] == '_')
+            {
+                continue;
+            }
+            if (c.type == "struct" || c.type == "class")
+            {
+                jr_check_coverage(c);
+                continue;
+            }
+            bool enc_ok = jr_enc_type_known(c.type, selfitem);
+            bool dec_ok = jr_dec_type_known(c.type);
+            if (enc_ok && dec_ok)
+            {
+                continue;
+            }
+            std::string msg = owner + " field '" + c.name + "' type '" + c.type + "': ";
+            if (!enc_ok && !dec_ok)
+            {
+                msg += "no encode/decode branch";
+            }
+            else if (!enc_ok)
+            {
+                msg += "no encode branch";
+            }
+            else
+            {
+                msg += "no decode branch";
+            }
+            jr_add_error(msg);
+        }
+    }
+
     std::string createjsonobj(const struct obj_reflect_type &json_reflect_data)
     {
         std::string temp;
         std::string objtypename = json_reflect_data.name;
+        jr_check_coverage(json_reflect_data);
         // to_json
         temp.append(jsonobjfuncto_json(json_reflect_data, objtypename));
         temp.append(jsonobjfuncfrom_json(json_reflect_data, objtypename));
@@ -1213,31 +1487,50 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
     std::string jsonobjfuncto_json(const struct obj_reflect_type &json_reflect_data, const std::string &jsonobjtypename)
     {
         std::string temp;
-        // to_json
-        temp = "\n\nstd::string json_encode(const " + jsonobjtypename + " &json_reflectobj)\n\t{\n";
+        // to_json: sink 版是字段遍历真身，string 版只做 reserve + 转发
+        temp = "\n\nvoid json_encode(std::string &_out, const " + jsonobjtypename + " &json_reflectobj, bool escape_json)\n\t{\n";
         temp += single_obj_to_json(json_reflect_data, jsonobjtypename, "json_reflectobj", true, 1);
         temp += "\n\t}\n";
 
-        temp += "\n\nstd::string json_encode(const std::vector<" + jsonobjtypename + "> &json_reflectobj)";
+        temp += "\n\nstd::string json_encode(const " + jsonobjtypename + " &json_reflectobj, bool escape_json)\n\t{\n";
+        temp += "\tstd::string _out;\n\t_out.reserve(256);\n\tjson_encode(_out, json_reflectobj, escape_json);\n\treturn _out;\n\t}\n";
+
+        temp += "\n\nvoid json_encode(std::string &_out, const std::vector<" + jsonobjtypename + "> &json_reflectobj, bool escape_json)";
         temp += R"(
         {
-        std::stringstream _stream;
-        _stream << "["; 
-    
-            for(unsigned int i=0;i<json_reflectobj.size();i++) 
+        _out += "[";
+
+            for(unsigned int i=0;i<json_reflectobj.size();i++)
             {
                 if(i>0)
                 {
-                    _stream <<",";
+                    _out += ",";
                 }
-                _stream <<json_encode(json_reflectobj[i]);
+                json_encode(_out, json_reflectobj[i], escape_json);
             }
-    
-        _stream << "]";
 
-        return _stream.str();
+        _out += "]";
         }
             )";
+
+        temp += "\n\nstd::string json_encode(const std::vector<" + jsonobjtypename + "> &json_reflectobj, bool escape_json)";
+        temp += R"(
+        {
+        std::string _out;
+        _out.reserve(64 + json_reflectobj.size() * 128);
+        json_encode(_out, json_reflectobj, escape_json);
+        return _out;
+        }
+            )";
+        if (json_reflect_data.has_view)
+        {
+            // T3 零拷贝：view struct 只带源行指针 + 计算字段，encode 直接读 v.src->，无中间行拷贝
+            temp += "\n\nvoid json_encode(std::string &_out, const " + jsonobjtypename +
+                    "_view_t &v, bool escape_json)\n\t{\n";
+            temp += single_obj_to_json(json_reflect_data, jsonobjtypename, "v.src->", false, 1, true,
+                                       &json_reflect_data.view_computed);
+            temp += "\n\t}\n";
+        }
         return temp;
     }
     std::string jsonobjfuncfrom_json(const struct obj_reflect_type &json_reflect_data,
@@ -1481,11 +1774,11 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
 
         tempcontent += R"(                        
 
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;   
                     }
                     else if(_json_data[_offset]=='[')
@@ -1862,7 +2155,43 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         ishas = 0;
         for (unsigned int i = 0; i < json_reflect_data.children.size(); i++)
         {
-            if (json_reflect_data.children[i].type.starts_with("unsigned"))
+            if (json_reflect_data.children[i].type == "char" ||
+                json_reflect_data.children[i].type == "unsigned char" ||
+                json_reflect_data.children[i].type == "signed char")
+            {
+                if (ishas > 0)
+                {
+                    tempcontent += "else ";
+                }
+                tempcontent += R"(if (http::str_casecmp(_json_key_name, ")";
+                tempcontent += json_reflect_data.children[i].name;
+                tempcontent += R"("))
+                            {)";
+
+                tempcontent += R"(
+                                {
+                                    int _chartmp = 0;
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _chartmp);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        _chartmp = 0;
+                                    }
+                                    )";
+                tempcontent += tempobjname;
+                tempcontent += json_reflect_data.children[i].name;
+                tempcontent += R"( = static_cast<decltype()";
+                tempcontent += tempobjname;
+                tempcontent += json_reflect_data.children[i].name;
+                tempcontent += R"()>(_chartmp);
+                                }
+                            )";
+
+                tempcontent += R"(     
+                            }
+                            )";
+                ishas += 1;
+            }
+            else if (json_reflect_data.children[i].type.starts_with("unsigned"))
             {
                 if (ishas > 0)
                 {
@@ -1876,17 +2205,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                 // tempcontent+=array_item_fromjson(json_reflect_data.children[i],jsonobjtypename,1);
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -1909,17 +2239,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                 // tempcontent+=array_item_fromjson(json_reflect_data.children[i],jsonobjtypename,1);
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stoi(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -1942,17 +2273,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                 // tempcontent+=array_item_fromjson(json_reflect_data.children[i],jsonobjtypename,1);
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stoll(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -1975,17 +2307,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                 // tempcontent+=array_item_fromjson(json_reflect_data.children[i],jsonobjtypename,1);
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stof(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -2008,17 +2341,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                 // tempcontent+=array_item_fromjson(json_reflect_data.children[i],jsonobjtypename,1);
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -2611,11 +2945,11 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                         )";
         }
         tempcontent += R"(  
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;    
                     }
                     else if(_json_data[_offset]==0x22)
@@ -2659,7 +2993,9 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         for (unsigned int i = 0; i < json_reflect_data.children.size(); i++)
         {
 
-            if (json_reflect_data.children[i].type.starts_with("unsigned"))
+            if (json_reflect_data.children[i].type == "char" ||
+                json_reflect_data.children[i].type == "unsigned char" ||
+                json_reflect_data.children[i].type == "signed char")
             {
                 if (ishas > 0)
                 {
@@ -2671,17 +3007,52 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                             {)";
 
                 tempcontent += R"(
-                                try{
+                                {
+                                    int _chartmp = 0;
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _chartmp);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        _chartmp = 0;
+                                    }
                                     )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"( = static_cast<decltype()";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"()>(_chartmp);
+                                }
+                            )";
+
+                tempcontent += R"(     
+                            }
+                            )";
+                ishas += 1;
+            }
+            else if (json_reflect_data.children[i].type.starts_with("unsigned"))
+            {
+                if (ishas > 0)
+                {
+                    tempcontent += "else ";
+                }
+                tempcontent += R"(if (http::str_casecmp(_json_key_name, ")";
+                tempcontent += json_reflect_data.children[i].name;
+                tempcontent += R"("))
+                            {)";
+
+                tempcontent += R"(
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
+                tempcontent += tempobjname;
+                tempcontent += json_reflect_data.children[i].name;
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
+                tempcontent += tempobjname;
+                tempcontent += json_reflect_data.children[i].name;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -2702,17 +3073,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                             {)";
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stoi(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -2733,17 +3105,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                             {)";
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stoll(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -2764,17 +3137,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                             {)";
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stof(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -2795,17 +3169,18 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
                             {)";
 
                 tempcontent += R"(
-                                try{
-                                    )";
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=std::stod(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    )";
+                tempcontent += R"();
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        )";
                 tempcontent += tempobjname;
                 tempcontent += json_reflect_data.children[i].name;
-                tempcontent += R"(=0;
+                tempcontent += R"( = 0;
+                                    }
                                 }
                             )";
 
@@ -3339,30 +3714,24 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         if (typenum == 24)
         {
             tempcontent += R"(
-                                try{
+                                {
+                                    int _fcv = 0;
+                                    std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _fcv);
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(std::stoi(_json_value_name));
-                                }catch (...) 
-                                { 
-                                    )";
-            tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(0);
+            tempcontent += R"(.push_back(_fcv);
                                 }
                             )";
         }
         if (typenum == 23)
         {
             tempcontent += R"(
-                                try{
+                                {
+                                    unsigned int _fcv = 0;
+                                    std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _fcv);
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(std::stoul(_json_value_name));
-                                }catch (...) 
-                                { 
-                                    )";
-            tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(0);
+            tempcontent += R"(.push_back(_fcv);
                                 }
                             )";
         }
@@ -3370,15 +3739,12 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         if (typenum == 10)
         {
             tempcontent += R"(
-                                try{
+                                {
+                                    double _fcv = 0;
+                                    std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _fcv);
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(std::stod(_json_value_name));
-                                }catch (...) 
-                                { 
-                                    )";
-            tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(0);
+            tempcontent += R"(.push_back(_fcv);
                                 }
                             )";
         }
@@ -3386,15 +3752,12 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         if (typenum == 11)
         {
             tempcontent += R"(
-                                try{
+                                {
+                                    float _fcv = 0;
+                                    std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _fcv);
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(std::stof(_json_value_name));
-                                }catch (...) 
-                                { 
-                                    )";
-            tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(0);
+            tempcontent += R"(.push_back(_fcv);
                                 }
                             )";
         }
@@ -3402,15 +3765,12 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         if (typenum == 21)
         {
             tempcontent += R"(
-                                try{
+                                {
+                                    unsigned long long _fcv = 0;
+                                    std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _fcv);
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(std::stoull(_json_value_name));
-                                }catch (...) 
-                                { 
-                                    )";
-            tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(0);
+            tempcontent += R"(.push_back(_fcv);
                                 }
                             )";
         }
@@ -3418,15 +3778,12 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
         if (typenum == 22)
         {
             tempcontent += R"(
-                                try{
+                                {
+                                    long long _fcv = 0;
+                                    std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), _fcv);
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(std::stoll(_json_value_name));
-                                }catch (...) 
-                                { 
-                                    )";
-            tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(0);
+            tempcontent += R"(.push_back(_fcv);
                                 }
                             )";
         }
@@ -3514,66 +3871,226 @@ unsigned int json_decode(std::vector<)";
                                    const std::string &jsonobjtypename,
                                    std::string objnameval = "",
                                    bool isheadcontent     = true,
-                                   unsigned int leveobj   = 1)
+                                   unsigned int leveobj   = 1,
+                                   bool is_view           = false,
+                                   const std::vector<std::string> *computed = nullptr)
     {
+        (void)isheadcontent;
+        // 分隔符折叠：`{` / `,` / 字符串字段的收尾 `"` 不再单独 append，
+        // 而是拼进下一个字段 key 的同一条字面量，输出形态与手写版一致：
+        //   _out += "{\"id\":";  _out += ",\"price\":";  _out += "\",\"name\":\"";
         std::string maincontent;
-        if (isheadcontent)
-        {
-            maincontent = R"( 
-    std::stringstream _stream;
-    _stream << "{"; 
-    )";
-        }
-        else
-        {
-            maincontent = R"( 
-    _stream << "{"; 
-    )";
-        }
-
-        std::string tempobjname = objnameval + ".";
-        std::string tempdouhao  = "\t_stream <<\",\";\n\t";
+        // view 模式下 objnameval 已是 "v.src->"，再补点会断表达式
+        std::string tempobjname = is_view ? objnameval : objnameval + ".";
+        bool first_field        = true;
+        bool prev_close_quote   = false;
+        const std::string needle = "_out += \"";
         for (unsigned int i = 0; i < json_reflect_data.children.size(); i++)
         {
             if (json_reflect_data.children[i].name.size() > 0 && json_reflect_data.children[i].name[0] == '_')
             {
                 continue;
             }
-            if (i > 0)
-            {
-                maincontent += "\t_stream <<\",\";\n\t";
-            }
+            std::string chunk;
             if (json_reflect_data.children[i].type == "struct")
             {
                 std::string templevel = tempobjname + json_reflect_data.children[i].varname;
-                maincontent += "_stream <<\"\\\"" + json_reflect_data.children[i].varname + "\\\":\";";
+                chunk += jr_key_stmt(json_reflect_data.children[i].varname);
                 unsigned int newlevelobj = leveobj + 1;
-                maincontent +=
+                chunk +=
                     single_obj_to_json(json_reflect_data.children[i], jsonobjtypename, templevel, false, newlevelobj);
             }
             else
             {
-                maincontent +=
-                    single_obj_itemto_json(json_reflect_data.children[i], jsonobjtypename, tempobjname, leveobj);
+                std::string fieldbase = tempobjname;
+                if (is_view && computed != nullptr)
+                {
+                    for (const std::string &cname : *computed)
+                    {
+                        if (cname == json_reflect_data.children[i].name)
+                        {
+                            // view 计算字段直接读 view struct 成员，不经 src
+                            fieldbase = "v.";
+                            break;
+                        }
+                    }
+                }
+                chunk +=
+                    single_obj_itemto_json(json_reflect_data.children[i], jsonobjtypename, fieldbase, leveobj);
             }
+            std::string pre;
+            if (first_field)
+            {
+                pre = "{";
+            }
+            else if (prev_close_quote)
+            {
+                // 插入点在 key 自带 `\"` 之前，这里只需补 收尾引号+逗号：`\",`
+                pre = "\\\"";
+                pre += ",";
+            }
+            else
+            {
+                pre = ",";
+            }
+            std::size_t pos = chunk.find(needle);
+            if (pos != std::string::npos)
+            {
+                chunk.insert(pos + needle.size(), pre);
+            }
+            else
+            {
+                maincontent += "\t_out += \"";
+                maincontent += pre;
+                maincontent += "\";\n\t";
+            }
+            maincontent += chunk;
+            prev_close_quote = (json_reflect_data.children[i].type == "std::string");
+            first_field      = false;
         }
 
-        if (isheadcontent)
+        if (first_field)
         {
-            maincontent += R"(
-    _stream << "}";
-
-    return _stream.str();
-            )";
+            maincontent += "\n    _out += \"{}\";\n";
+        }
+        else if (prev_close_quote)
+        {
+            maincontent += "\n    _out += \"\\\"}\";\n";
         }
         else
         {
-            maincontent += R"( 
-            _stream << "}";
-                )";
+            maincontent += "\n    _out += \"}\";\n";
         }
 
         return maincontent;
+    }
+    // ---- 生成体 inline 输出块辅助（只产文本，不引入框架 helper）----
+    // 生成: _out += "\"name\":";
+    std::string jr_key_stmt(const std::string &name)
+    {
+        std::string s = R"XJ(_out += "\")XJ";
+        s += name;
+        s += R"XJ(\":";)XJ";
+        return s + "\n";
+    }
+    // 生成: _out += "\"name\":\"";
+    std::string jr_key_open_str(const std::string &name)
+    {
+        std::string s = R"XJ(_out += "\")XJ";
+        s += name;
+        s += R"XJ(\":\"";)XJ";
+        return s + "\n";
+    }
+    // escape_json=false 分支：最小转义（" \ 控制符），UTF-8 原样透传，零临时串
+    std::string jr_escape_block(const std::string &expr)
+    {
+        std::string s = "if (escape_json)\n{\n    _out += http::utf8_to_jsonstring(";
+        s += expr;
+        s += ");\n}\nelse\n{\n";
+        s += R"XJ(    const std::string &_esc_v = ()XJ";
+        s += expr;
+        s += R"XJ();
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+)XJ";
+        s += "}\n";
+        return s;
+    }
+    std::string jr_int_block(const std::string &expr, bool is_unsigned)
+    {
+        std::string s;
+        if (is_unsigned)
+        {
+            s += "{\n    unsigned long long _iv = (unsigned long long)(";
+            s += expr;
+            s += R"XJ();
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    do { *(--_ip) = (char)('0' + (_iv % 10ULL)); _iv /= 10ULL; } while (_iv != 0ULL);
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+)XJ";
+            return s;
+        }
+        s += "{\n    long long _iv = (long long)(";
+        s += expr;
+        s += R"XJ();
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    bool _ineg = _iv < 0;
+    unsigned long long _iu = _ineg ? (unsigned long long)(-(_iv + 1)) + 1ULL : (unsigned long long)_iv;
+    do { *(--_ip) = (char)('0' + (_iu % 10ULL)); _iu /= 10ULL; } while (_iu != 0ULL);
+    if (_ineg) { *(--_ip) = '-'; }
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+)XJ";
+        return s;
+    }
+    std::string jr_float_block(const std::string &expr)
+    {
+        std::string s = "{\n    std::string _ftemp;\n    std::stringstream _floatstream;\n    _floatstream.precision(15);\n    _floatstream <<(";
+        s += expr;
+        s += R"XJ();
+    _ftemp = _floatstream.str();
+    unsigned int _fi = 0;
+    for (; _fi < _ftemp.length(); _fi++)
+    {
+        if (_ftemp[_fi] == '.')
+        {
+            break;
+        }
+    }
+    if (_fi == _ftemp.length())
+    {
+        _ftemp.append(".0");
+    }
+    _out += _ftemp;
+}
+)XJ";
+        return s;
     }
     std::string single_obj_itemto_json(const struct obj_reflect_type &json_reflect_data,
                                        const std::string &jsonobjtypename,
@@ -3582,193 +4099,51 @@ unsigned int json_decode(std::vector<)";
     {
         std::string maincontent;
         std::string selfitem = "std::vector<" + jsonobjtypename + ">";
+        std::string jr_expr  = pre_name + json_reflect_data.name;
         if (json_reflect_data.name.size() > 0 && json_reflect_data.name[0] == '_')
         {
             return "";
         }
         if (json_reflect_data.type == "rawjson")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << ()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.empty() ? std::string("null") : )";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "if ((" + jr_expr + ").empty())\n{\n    _out += \"null\";\n}\nelse\n{\n    _out += " + jr_expr + ";\n}\n";
             return maincontent;
         }
-        if (json_reflect_data.type == "unsigned int")
+        if (json_reflect_data.type == "unsigned int" || json_reflect_data.type == "unsigned char" ||
+            json_reflect_data.type == "unsigned long long")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << std::to_string()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += jr_int_block(jr_expr, true);
         }
-        else if (json_reflect_data.type == "unsigned char")
+        else if (json_reflect_data.type == "int" || json_reflect_data.type == "char" ||
+                 json_reflect_data.type == "long long")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << std::to_string()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += jr_int_block(jr_expr, false);
         }
-        else if (json_reflect_data.type == "int")
+        else if (json_reflect_data.type == "float" || json_reflect_data.type == "double")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << std::to_string()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
-        }
-        else if (json_reflect_data.type == "char")
-        {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << std::to_string()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
-        }
-        else if (json_reflect_data.type == "unsigned long long")
-        {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << std::to_string()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
-        }
-        else if (json_reflect_data.type == "long long")
-        {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << std::to_string()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
-        }
-        else if (json_reflect_data.type == "float")
-        {
-
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":";)";
-            maincontent += R"(
-        
-        {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
-            {
-                if (temp[i] == '.')
-                {
-                break;
-                }
-            }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
-        }
-        
-        )";
-        }
-        else if (json_reflect_data.type == "double")
-        {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":";)";
-            maincontent += R"(
-        
-        {
-            std::string temp;
-            std::stringstream _floatstream;
-            _floatstream.precision(15);
-            _floatstream <<)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(;
-            temp = _floatstream.str();
-            unsigned int i = 0;
-            for (; i < temp.length(); i++)
-            {
-                if (temp[i] == '.')
-                {
-                break;
-                }
-            }
-            if (i == temp.length())
-            {
-                temp.append(".0");
-            }
-            _stream<<temp;
-        }
-        
-)";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += jr_float_block(jr_expr);
         }
         else if (json_reflect_data.type == "bool")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << ()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"( ? "true" : "false");
-                )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += (" + jr_expr + " ? \"true\" : \"false\");\n";
         }
         else if (json_reflect_data.type == "std::string")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":\"" << http::utf8_to_jsonstring()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"()<< "\"";
-                )";
+            // 收尾引号不在这里输出：由下一字段折叠的 `\",\"` 前缀或函数尾部 `"}"` 关闭
+            maincontent += jr_key_open_str(json_reflect_data.name);
+            maincontent += jr_escape_block(jr_expr);
         }
         else if (json_reflect_data.type == selfitem)
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<json_encode()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i]);
-      }
-      _stream << "]";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n";
+            maincontent += "for (unsigned int i = 0; i < " + jr_expr + ".size(); i++)\n{\n    if (i > 0)\n    {\n        _out += \",\";\n    }\n    json_encode(_out, " + jr_expr + "[i], escape_json);\n}\n";
+            maincontent += "_out += \"]\";\n";
         }
         else if (json_reflect_data.type == "std::vector<int>" ||
                  json_reflect_data.type == "std::vector<unsigned int>" ||
@@ -3776,166 +4151,65 @@ unsigned int json_decode(std::vector<)";
                  json_reflect_data.type == "std::vector<long long>" ||
                  json_reflect_data.type == "std::vector<unsigned long long>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(;
-      }
-      _stream << "]";
-        )";
+            std::string jrel = json_reflect_data.type.substr(12, json_reflect_data.type.size() - 13);
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n";
+            if (jrel == "float" || jrel == "double")
+            {
+                maincontent += jr_float_block("_cv[i]");
+            }
+            else
+            {
+                maincontent += jr_int_block("_cv[i]", jrel == "unsigned int" || jrel == "unsigned long long");
+            }
+            maincontent += "    }\n}\n_out += \"]\";\n";
         }
         else if (json_reflect_data.type == "std::vector<std::string>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<"\""<<http::utf8_to_jsonstring()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i])<<"\"";
-      }
-      _stream << "]";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n        _out += '\"';\n";
+            maincontent += jr_escape_block("_cv[i]");
+            maincontent += "    _out += '\"';\n    }\n}\n_out += \"]\";\n";
         }
         else if (json_reflect_data.type == "std::vector<std::vector<std::string>>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
-        {
-          _stream << ",";
-        }
-        _stream << "[";
-         for (unsigned int j = 0; j <)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i].size(); i++)
-       {
-        if (j > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<"\""<<http::utf8_to_jsonstring()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i][j])<<"\"";
-        }
-        _stream << "]";
-      }
-      _stream << "]";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n        _out += \"[\";\n        for (unsigned int j = 0; j < _cv[i].size(); j++)\n        {\n            if (j > 0)\n            {\n                _out += \",\";\n            }\n            _out += '\"';\n";
+            maincontent += jr_escape_block("_cv[i][j]");
+            maincontent += "        _out += '\"';\n        }\n        _out += \"]\";\n    }\n}\n_out += \"]\";\n";
         }
         else if (json_reflect_data.type == "std::vector<std::vector<float>>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n        _out += \"[\";\n        for (unsigned int j = 0; j < _cv[i].size(); j++)\n        {\n            if (j > 0)\n            {\n                _out += \",\";\n            }\n";
+            maincontent += jr_float_block("_cv[i][j]");
+            maincontent += "        }\n        _out += \"]\";\n    }\n}\n_out += \"]\";\n";
+        }
+        else if (json_reflect_data.type == "std::vector<std::vector<double>>")
         {
-          _stream << ",";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n        _out += \"[\";\n        for (unsigned int j = 0; j < _cv[i].size(); j++)\n        {\n            if (j > 0)\n            {\n                _out += \",\";\n            }\n";
+            maincontent += jr_float_block("_cv[i][j]");
+            maincontent += "        }\n        _out += \"]\";\n    }\n}\n_out += \"]\";\n";
         }
-        _stream << "[";
-         for (unsigned int j = 0; j <)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i].size(); i++)
-       {
-        if (j > 0)
+        else if (json_reflect_data.type == "std::vector<std::vector<unsigned int>>")
         {
-          _stream << ",";
-        }
-        _stream <<)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i][j];
-        }
-        _stream << "]";
-      }
-      _stream << "]";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n        _out += \"[\";\n        for (unsigned int j = 0; j < _cv[i].size(); j++)\n        {\n            if (j > 0)\n            {\n                _out += \",\";\n            }\n";
+            maincontent += jr_int_block("_cv[i][j]", true);
+            maincontent += "        }\n        _out += \"]\";\n    }\n}\n_out += \"]\";\n";
         }
         else if (json_reflect_data.type == "std::vector<std::vector<int>>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\n{\n    const auto &_cv = " + jr_expr + ";\n    for (unsigned int i = 0; i < _cv.size(); i++)\n    {\n        if (i > 0)\n        {\n            _out += \",\";\n        }\n        _out += \"[\";\n        for (unsigned int j = 0; j < _cv[i].size(); j++)\n        {\n            if (j > 0)\n            {\n                _out += \",\";\n            }\n";
+            maincontent += jr_int_block("_cv[i][j]", false);
+            maincontent += "        }\n        _out += \"]\";\n    }\n}\n_out += \"]\";\n";
+        }
+        else if (!json_reflect_data.type.starts_with("std:"))
         {
-          _stream << ",";
-        }
-        _stream << "[";
-         for (unsigned int j = 0; j <)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i].size(); i++)
-       {
-        if (j > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<)";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i][j];
-        }
-        _stream << "]";
-      }
-      _stream << "]";
-        )";
-        }
-        else if (json_reflect_data.type.size() > 3 && json_reflect_data.type[0] != 's' &&
-                 json_reflect_data.type[1] != 't' && json_reflect_data.type[2] != 'd' &&
-                 json_reflect_data.type[3] != ':')
-        {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":" << json_encode()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"();
-                )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "json_encode(_out, " + jr_expr + ", escape_json);\n";
         }
         else if (json_reflect_data.type.size() > 10 && json_reflect_data.type[0] == 's' &&
                  json_reflect_data.type[1] == 't' && json_reflect_data.type[2] == 'd' &&
@@ -3945,114 +4219,42 @@ unsigned int json_decode(std::vector<)";
                  json_reflect_data.type[9] == 'o' && json_reflect_data.type[10] == 'r' &&
                  json_reflect_data.type[11] == '<')
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":[";
-      for (unsigned int i = 0; i <)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"(.size(); i++)
-      {
-        if (i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<json_encode()";
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"([i]);
-      }
-      _stream << "]";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"[\";\nfor (unsigned int i = 0; i < " + jr_expr + ".size(); i++)\n{\n    if (i > 0)\n    {\n        _out += \",\";\n    }\n    json_encode(_out, " + jr_expr + "[i], escape_json);\n}\n_out += \"]\";\n";
         }
         else if (json_reflect_data.type == "std::map<int,std::string>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":{";
-      { unsigned int count_i=0;     
-      for (auto&[first,second]:)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"()
-      {
-        if (count_i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<"\""<<std::to_string(first)<<"\":\""<<http::utf8_to_jsonstring(second)<<"\"";
-        count_i+=1;
-      }
-      } _stream << "}";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"{\";\n{\n    unsigned int count_i = 0;\n    for (auto&[first,second]:" + jr_expr + ")\n    {\n        if (count_i > 0)\n        {\n            _out += \",\";\n        }\n        _out += '\"';\n";
+            maincontent += jr_int_block("first", false);
+            maincontent += "        _out += \"\\\":\\\"\";\n";
+            maincontent += jr_escape_block("second");
+            maincontent += "        _out += '\"';\n        count_i += 1;\n    }\n}\n_out += \"}\";\n";
         }
         else if (json_reflect_data.type == "std::map<std::string,std::string>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":{";
-      { unsigned int count_i=0;     
-      for (auto&[first,second]:)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"()
-      {
-        if (count_i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<"\""<<http::utf8_to_jsonstring(first)<<"\":\""<<http::utf8_to_jsonstring(second)<<"\"";
-        count_i+=1;
-      }
-      } _stream << "}";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"{\";\n{\n    unsigned int count_i = 0;\n    for (auto&[first,second]:" + jr_expr + ")\n    {\n        if (count_i > 0)\n        {\n            _out += \",\";\n        }\n        _out += '\"';\n";
+            maincontent += jr_escape_block("first");
+            maincontent += "        _out += \"\\\":\\\"\";\n";
+            maincontent += jr_escape_block("second");
+            maincontent += "        _out += '\"';\n        count_i += 1;\n    }\n}\n_out += \"}\";\n";
         }
         else if (json_reflect_data.type == "std::map<std::string,int>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":{";
-           { unsigned int count_i=0;     
-      for (auto&[first,second]:)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"()
-      {
-        if (count_i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<"\""<<http::utf8_to_jsonstring(first)<<"\":"<<std::to_string(second);
-        count_i+=1;
-      }
-      } _stream << "}";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"{\";\n{\n    unsigned int count_i = 0;\n    for (auto&[first,second]:" + jr_expr + ")\n    {\n        if (count_i > 0)\n        {\n            _out += \",\";\n        }\n        _out += '\"';\n";
+            maincontent += jr_escape_block("first");
+            maincontent += "        _out += \"\\\":\";\n";
+            maincontent += jr_int_block("second", false);
+            maincontent += "        count_i += 1;\n    }\n}\n_out += \"}\";\n";
         }
         else if (json_reflect_data.type == "std::map<std::string,float>")
         {
-            maincontent += R"(_stream << "\")";
-            maincontent += json_reflect_data.name;
-            maincontent += R"(\":{";
-      { unsigned int count_i=0;
-      for (auto&[first,second]:)";
-
-            maincontent += pre_name;
-            maincontent += json_reflect_data.name;
-            maincontent += R"()
-      {
-        if (count_i > 0)
-        {
-          _stream << ",";
-        }
-        _stream <<"\""<<http::utf8_to_jsonstring(first)<<"\":"<<std::to_string(second);
-        count_i+=1;
-      }
-      } _stream << "}";
-        )";
+            maincontent += jr_key_stmt(json_reflect_data.name);
+            maincontent += "_out += \"{\";\n{\n    unsigned int count_i = 0;\n    for (auto&[first,second]:" + jr_expr + ")\n    {\n        if (count_i > 0)\n        {\n            _out += \",\";\n        }\n        _out += '\"';\n";
+            maincontent += jr_escape_block("first");
+            maincontent += "        _out += \"\\\":\";\n        _out += std::to_string(second);\n        count_i += 1;\n    }\n}\n_out += \"}\";\n";
         }
         return maincontent;
     }
@@ -4074,12 +4276,40 @@ unsigned int json_decode(std::vector<)";
         for (unsigned int i = 0; i < methodpathfile.size(); i++)
         {
 
-            temp += "\n\nstd::string json_encode(const " + methodpathfile[i].name + " &json_reflectobj);\n";
-            temp += "\n\nstd::string json_encode(const std::vector<" + methodpathfile[i].name + "> &json_reflectobj);";
+            temp += "\n\nvoid json_encode(std::string &_out, const " + methodpathfile[i].name + " &json_reflectobj, bool escape_json = true);\n";
+            temp += "\n\nstd::string json_encode(const " + methodpathfile[i].name + " &json_reflectobj, bool escape_json = true);\n";
+            temp += "\n\nvoid json_encode(std::string &_out, const std::vector<" + methodpathfile[i].name + "> &json_reflectobj, bool escape_json = true);\n";
+            temp += "\n\nstd::string json_encode(const std::vector<" + methodpathfile[i].name + "> &json_reflectobj, bool escape_json = true);";
             temp += "\n\nunsigned int json_decode(" + methodpathfile[i].name +
                     " &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);";
             temp += "\n\nunsigned int json_decode(std::vector<" + methodpathfile[i].name +
                     "> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);";
+            if (methodpathfile[i].has_view)
+            {
+                const std::string viewname = methodpathfile[i].name + "_view_t";
+                temp += "\n\nstruct " + viewname + "\n{\n    const " + methodpathfile[i].name + " *src = nullptr;\n";
+                for (const std::string &cname : methodpathfile[i].view_computed)
+                {
+                    for (const auto &child : methodpathfile[i].children)
+                    {
+                        if (child.name == cname)
+                        {
+                            temp += "    " + child.type + " " + cname + "{};\n";
+                            break;
+                        }
+                    }
+                }
+                temp += "};\n";
+                temp += "\n\nvoid json_encode(std::string &_out, const " + viewname +
+                        " &v, bool escape_json = true);\n";
+                temp += "\n\ntemplate <class CALC>\ninline void json_encode_view(std::string &_out, const std::vector<" +
+                        methodpathfile[i].name + "> &items, unsigned int len, CALC calc, bool escape_json = true)\n{\n"
+                        "    if (len > items.size())\n    {\n        len = static_cast<unsigned int>(items.size());\n    }\n"
+                        "    for (unsigned int i = 0; i < len; ++i)\n    {\n"
+                        "        if (i > 0)\n        {\n            _out += \",\";\n        }\n"
+                        "        " + viewname + " v;\n        v.src = &items[i];\n        calc(v);\n"
+                        "        json_encode(_out, v, escape_json);\n    }\n}\n";
+            }
         }
         if (namespacename.size() > 0)
         {
@@ -4112,6 +4342,37 @@ unsigned int json_decode(std::vector<)";
 
         header_content += R"(
 #include "unicode.h"
+)";
+        header_content += R"(
+namespace http
+{
+// sink 通用入口：结构体/容器经 ADL 命中生成的 void json_encode(std::string&, const T&, bool)
+template <class T>
+inline void json_encode_to(std::string &_out, const T &json_reflectobj, bool escape_json = true)
+{
+    json_encode(_out, json_reflectobj, escape_json);
+}
+inline void json_encode_to(std::string &_out, bool json_reflect_val, bool = true)
+{
+    _out += (json_reflect_val ? "true" : "false");
+}
+inline void json_encode_to(std::string &_out, int json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+inline void json_encode_to(std::string &_out, unsigned int json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+inline void json_encode_to(std::string &_out, long long json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+inline void json_encode_to(std::string &_out, unsigned long long json_reflect_val, bool = true)
+{
+    _out += std::to_string(json_reflect_val);
+}
+}
 )";
         fwrite(&header_content[0], 1, header_content.size(), fp.get());
 

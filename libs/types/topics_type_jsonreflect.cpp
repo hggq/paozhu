@@ -2,6 +2,8 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <cstring>
+#include <charconv>
 #include "types/topics_type.h"
 #include "json_reflect_headers.h"
 #include "unicode.h"
@@ -11,61 +13,215 @@
 namespace psy
 {
 
-
-std::string json_encode(const topics_tree_outjson_t &json_reflectobj)
-	{
- 
-    std::stringstream _stream;
-    _stream << "{"; 
-    _stream << "\"id\":" << std::to_string(json_reflectobj.id);
-                	_stream <<",";
-	_stream << "\"parentid\":" << std::to_string(json_reflectobj.parentid);
-                	_stream <<",";
-	_stream << "\"cateid\":" << std::to_string(json_reflectobj.cateid);
-                	_stream <<",";
-	_stream << "\"sortid\":" << std::to_string(json_reflectobj.sortid);
-                	_stream <<",";
-	_stream << "\"value\":\"" << http::utf8_to_jsonstring(json_reflectobj.value)<< "\"";
-                	_stream <<",";
-	_stream << "\"urlpath\":\"" << http::utf8_to_jsonstring(json_reflectobj.urlpath)<< "\"";
-                	_stream <<",";
-	_stream << "\"isview\":" << (json_reflectobj.isview ? "true" : "false");
-                	_stream <<",";
-	_stream << "\"children\":[";
-      for (unsigned int i = 0; i <json_reflectobj.children.size(); i++)
-      {
-        if (i > 0)
+// escape_json=false 最小转义扫描表：1 = 需要转义（" \ 及 <0x20 控制符）
+static constexpr struct jr_esc_tab_t
+{
+    unsigned char t[256];
+    constexpr jr_esc_tab_t() : t()
+    {
+        for (int c = 0; c < 0x20; ++c)
         {
-          _stream << ",";
+            t[c] = 1;
         }
-        _stream <<json_encode(json_reflectobj.children[i]);
-      }
-      _stream << "]";
-        
-    _stream << "}";
+        t[0x22] = 1;
+        t[0x5C] = 1;
+    }
+} jr_esc_tab{};
 
-    return _stream.str();
-            
+
+void json_encode(std::string &_out, const topics_tree_outjson_t &json_reflectobj, bool escape_json)
+	{
+_out += "{\"id\":";
+{
+    unsigned long long _iv = (unsigned long long)(json_reflectobj.id);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    do { *(--_ip) = (char)('0' + (_iv % 10ULL)); _iv /= 10ULL; } while (_iv != 0ULL);
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"parentid\":";
+{
+    unsigned long long _iv = (unsigned long long)(json_reflectobj.parentid);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    do { *(--_ip) = (char)('0' + (_iv % 10ULL)); _iv /= 10ULL; } while (_iv != 0ULL);
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"cateid\":";
+{
+    unsigned long long _iv = (unsigned long long)(json_reflectobj.cateid);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    do { *(--_ip) = (char)('0' + (_iv % 10ULL)); _iv /= 10ULL; } while (_iv != 0ULL);
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"sortid\":";
+{
+    unsigned long long _iv = (unsigned long long)(json_reflectobj.sortid);
+    char _ib[24];
+    char *_ip = _ib + sizeof(_ib);
+    do { *(--_ip) = (char)('0' + (_iv % 10ULL)); _iv /= 10ULL; } while (_iv != 0ULL);
+    _out.append(_ip, (std::size_t)(_ib + sizeof(_ib) - _ip));
+}
+_out += ",\"value\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.value);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.value);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"urlpath\":\"";
+if (escape_json)
+{
+    _out += http::utf8_to_jsonstring(json_reflectobj.urlpath);
+}
+else
+{
+    const std::string &_esc_v = (json_reflectobj.urlpath);
+    const char *_esc_p = _esc_v.data();
+    const char *_esc_e = _esc_p + _esc_v.size();
+    const char *_esc_s = _esc_p;
+    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    {
+        unsigned long long _esc_w;
+        std::memcpy(&_esc_w, _esc_p, 8);
+        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+        if (_esc_h != 0ULL)
+        {
+            break;
+        }
+        _esc_p += 8;
+    }
+    for (; _esc_p != _esc_e; ++_esc_p)
+    {
+        unsigned char _esc_c = (unsigned char)(*_esc_p);
+        if (jr_esc_tab.t[_esc_c] != 0)
+        {
+            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
+            if (_esc_c == 0x22) { _out += "\\\""; }
+            else if (_esc_c == 0x5C) { _out += "\\\\"; }
+            else if (_esc_c == 0x08) { _out += "\\b"; }
+            else if (_esc_c == 0x0C) { _out += "\\f"; }
+            else if (_esc_c == 0x0A) { _out += "\\n"; }
+            else if (_esc_c == 0x0D) { _out += "\\r"; }
+            else if (_esc_c == 0x09) { _out += "\\t"; }
+            else
+            {
+                static const char _esc_hex[17] = "0123456789abcdef";
+                _out += "\\u00";
+                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+                _out.push_back(_esc_hex[_esc_c & 0x0F]);
+            }
+            _esc_s = _esc_p + 1;
+        }
+    }
+    _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
+}
+_out += "\",\"isview\":";
+_out += (json_reflectobj.isview ? "true" : "false");
+_out += ",\"children\":";
+_out += "[";
+for (unsigned int i = 0; i < json_reflectobj.children.size(); i++)
+{
+    if (i > 0)
+    {
+        _out += ",";
+    }
+    json_encode(_out, json_reflectobj.children[i], escape_json);
+}
+_out += "]";
+
+    _out += "}";
+
 	}
 
 
-std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectobj)
+std::string json_encode(const topics_tree_outjson_t &json_reflectobj, bool escape_json)
+	{
+	std::string _out;
+	_out.reserve(256);
+	json_encode(_out, json_reflectobj, escape_json);
+	return _out;
+	}
+
+
+void json_encode(std::string &_out, const std::vector<topics_tree_outjson_t> &json_reflectobj, bool escape_json)
         {
-        std::stringstream _stream;
-        _stream << "["; 
-    
-            for(unsigned int i=0;i<json_reflectobj.size();i++) 
+        _out += "[";
+
+            for(unsigned int i=0;i<json_reflectobj.size();i++)
             {
                 if(i>0)
                 {
-                    _stream <<",";
+                    _out += ",";
                 }
-                _stream <<json_encode(json_reflectobj[i]);
+                json_encode(_out, json_reflectobj[i], escape_json);
             }
-    
-        _stream << "]";
 
-        return _stream.str();
+        _out += "]";
+        }
+            
+
+std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectobj, bool escape_json)
+        {
+        std::string _out;
+        _out.reserve(64 + json_reflectobj.size() * 128);
+        json_encode(_out, json_reflectobj, escape_json);
+        return _out;
         }
               
      unsigned int json_decode(topics_tree_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset)
@@ -162,11 +318,11 @@ std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectob
                             }
                                                 
 
-                        if(_offset < _json_data.size() && (_json_data[_offset]==']'||_json_data[_offset]=='}'))
+                        if(_offset < _json_data.size() && _json_data[_offset]==']')
                         {
                             _offset-=1;
                         }
-                        //直接下一个，不用处理键值
+                        //嵌套对象收尾的 `}` 子级已停在原地，交给 continue 后的 ++ 越过它，回到父层继续后续字段
                         continue;   
                     }
                     else if(_json_data[_offset]=='[')
@@ -234,41 +390,45 @@ std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectob
                     //处理对象赋值
                     if (http::str_casecmp(_json_key_name, "id"))
                             {
-                                try{
-                                    json_reflectobj.id=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.id=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.id);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.id = 0;
+                                    }
                                 }
                                  
                             }
                             else if (http::str_casecmp(_json_key_name, "parentid"))
                             {
-                                try{
-                                    json_reflectobj.parentid=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.parentid=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.parentid);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.parentid = 0;
+                                    }
                                 }
                                  
                             }
                             else if (http::str_casecmp(_json_key_name, "cateid"))
                             {
-                                try{
-                                    json_reflectobj.cateid=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.cateid=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.cateid);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.cateid = 0;
+                                    }
                                 }
                                  
                             }
                             else if (http::str_casecmp(_json_key_name, "sortid"))
                             {
-                                try{
-                                    json_reflectobj.sortid=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj.sortid=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj.sortid);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj.sortid = 0;
+                                    }
                                 }
                                  
                             }
@@ -292,11 +452,12 @@ std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectob
                             }
                             else if (http::str_casecmp(_json_key_name, "_level"))
                             {
-                                try{
-                                    json_reflectobj._level=std::stoul(_json_value_name);
-                                }catch (...) 
-                                { 
-                                    json_reflectobj._level=0;
+                                {
+                                    auto _fcres = std::from_chars(_json_value_name.data(), _json_value_name.data() + _json_value_name.size(), json_reflectobj._level);
+                                    if (_fcres.ec != std::errc())
+                                    {
+                                        json_reflectobj._level = 0;
+                                    }
                                 }
                                  
                             }
