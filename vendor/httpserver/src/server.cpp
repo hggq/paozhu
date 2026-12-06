@@ -618,6 +618,77 @@ asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> pe
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
 }
+namespace
+{
+// 双 codec 变体的姊妹缓存路径：主变体 ".br" ↔ ".gzip" 互换。
+// Sibling L2 path for the other codec: ".br" <-> ".gzip".
+inline std::string static_cache_sibling_name(const std::string &main_name, unsigned char main_type)
+{
+    if (main_type == 17 && main_name.size() >= 3 && main_name.compare(main_name.size() - 3, 3, ".br") == 0)
+        return main_name.substr(0, main_name.size() - 3) + ".gzip";
+    if (main_type == 16 && main_name.size() >= 5 && main_name.compare(main_name.size() - 5, 5, ".gzip") == 0)
+        return main_name.substr(0, main_name.size() - 5) + ".br";
+    return std::string();
+}
+
+// 压缩缓存落盘：临时文件 + rename，0600 —— 并发首访不会读到半截或 0 字节文件；
+// 写坏或 rename 失败只丢自己的临时文件，已存在的缓存留着不动（同源文件同 ETag，
+// 谁先到内容都一样）。目录是 0700（见 http2_co_send_compress 里的 fs::permissions），
+// 文件再收成 0600：原文件即便是 0600 的私有资源，压缩副本也不该变成全局可读。
+// Persist a compressed cache body: temp file + rename at 0600, so a concurrent first-hit
+// never reads a truncated or 0-byte file. On failure drop only our temp file and leave an
+// existing cache untouched (same source + same ETag ⇒ identical content either way). The
+// dirs are 0700 (see fs::permissions in http2_co_send_compress); tighten the file to 0600
+// as well so a private 0600 original is not republished world-readable.
+inline void static_cache_write_file(const std::string &final_path, const std::string &body)
+{
+    if (final_path.empty() || body.empty())
+    {
+        return;
+    }
+    static std::atomic<unsigned long> tmp_seq{0};
+    std::string cache_tmp = final_path + ".tmp" + std::to_string(tmp_seq.fetch_add(1));
+    std::FILE *wfp        = std::fopen(cache_tmp.c_str(), "wb");
+    if (!wfp)
+    {
+        return;
+    }
+    std::error_code perm_ec;
+    fs::permissions(cache_tmp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, perm_ec);
+    bool ok = std::fwrite(body.data(), 1, body.size(), wfp) == body.size();
+    ok      = (std::fclose(wfp) == 0) && ok;
+    std::error_code ec;
+    if (ok)
+    {
+        fs::rename(cache_tmp, final_path, ec);
+    }
+    if (!ok || ec)
+    {
+        std::error_code rm_ec;
+        fs::remove(cache_tmp, rm_ec);
+    }
+}
+
+// 命中续龄：把 mtime 推到“现在”，让回收只清冷条目；超过半个年龄才写一次，
+// 避免每个请求都做元数据写。空路径（姊妹文件算不出来时）直接跳过。
+// Refresh-on-hit: move mtime to "now" so the sweeper only collects cold entries, writing
+// at most once per half age. An empty path (no derivable sibling) is a no-op.
+inline void static_cache_touch_file(const std::string &path)
+{
+    if (path.empty())
+    {
+        return;
+    }
+    std::error_code touch_ec;
+    fs::file_time_type cache_time = fs::last_write_time(path, touch_ec);
+    if (!touch_ec &&
+        cache_time + std::chrono::seconds(CONST_HTTP_STATIC_CACHE_REFRESH_AGE) <
+            fs::file_time_type::clock::now())
+    {
+        fs::last_write_time(path, fs::file_time_type::clock::now(), touch_ec);
+    }
+}
+} // namespace
 // 压缩缓存作业的字段载体，只服务 http2_co_send_compress。
 struct http2_compress_job
 {
@@ -627,6 +698,11 @@ struct http2_compress_job
     std::string content_type;
     std::string etag;
     std::string content;
+    // 双压变体：主 codec 之外的另一种压缩结果（16 gzip / 17 br，0 表示没有），
+    // 供调用方补挂 L1；随作业回池时清空。
+    // Dual-codec variant body (16 gzip / 17 br, 0 = absent) for the caller's L1 attach.
+    std::string alt_content;
+    unsigned char alt_type = 0;
     unsigned long long content_length = 0;
     std::unique_ptr<std::FILE, int (*)(FILE *)> fp{nullptr, std::fclose};
     unsigned char type = 0;
@@ -735,6 +811,38 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                     {
                         job.type = peer->state.br ? 17 : 16;
                         cache_ok = true;
+                        // 小文件命中顺手把姊妹变体也读进来：两种 codec 一起交给调用方挂
+                        // L1，Accept-Encoding 不同的下个请求就是纯内存命中，不再多一趟磁盘。
+                        // 姊妹文件缺失或读失败都不影响本次命中，主变体照常发送。
+                        // A small-file hit also pulls in the sibling variant so both codecs reach
+                        // L1: the next request from a client with the other Accept-Encoding is a
+                        // pure memory hit instead of another disk round-trip. Best effort — an
+                        // absent or unreadable sibling still leaves the main hit intact.
+                        std::error_code sib_ec;
+                        const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
+                        if (!sib_name.empty() && fs::exists(sib_name, sib_ec))
+                        {
+                            std::unique_ptr<std::FILE, int (*)(FILE *)> sfp(std::fopen(sib_name.c_str(), "rb"), std::fclose);
+                            if (sfp)
+                            {
+                                fseek(sfp.get(), 0, SEEK_END);
+                                long long sib_len = ftell(sfp.get());
+                                fseek(sfp.get(), 0, SEEK_SET);
+                                if (sib_len > 0 && static_cast<std::size_t>(sib_len) <= STATIC_MEM_MAX_FILE_SIZE)
+                                {
+                                    job.alt_content.resize(static_cast<std::size_t>(sib_len));
+                                    if (std::fread(job.alt_content.data(), 1, static_cast<std::size_t>(sib_len), sfp.get()) ==
+                                        static_cast<std::size_t>(sib_len))
+                                    {
+                                        job.alt_type = (job.type == 17) ? 16 : 17;
+                                    }
+                                    else
+                                    {
+                                        job.alt_content.clear();
+                                    }
+                                }
+                            }
+                        }
                     }
                     else
                     {
@@ -771,14 +879,13 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         // sweeper only collects cold entries. Write at most once per half age, never per hit.
         if (source_length >= CONST_HTTP_STATIC_CACHE_REFRESH_MIN_SIZE)
         {
-            std::error_code touch_ec;
-            fs::file_time_type cache_time = fs::last_write_time(paths, touch_ec);
-            if (!touch_ec &&
-                cache_time + std::chrono::seconds(CONST_HTTP_STATIC_CACHE_REFRESH_AGE) <
-                    fs::file_time_type::clock::now())
-            {
-                fs::last_write_time(paths, fs::file_time_type::clock::now(), touch_ec);
-            }
+            static_cache_touch_file(job.file_name);
+            // 姊妹变体随主文件一起续龄：否则主文件被反复命中留着、姊妹文件先被扫掉，
+            // 重启后一次请求补不满 L1 两槽，另一种编码还得重压一遍。
+            // The sibling ages with the main file: otherwise the sweeper collects it while
+            // the main one survives repeated hits, and after a restart the other codec must
+            // recompress instead of refilling both L1 slots in one request.
+            static_cache_touch_file(static_cache_sibling_name(job.file_name, peer->state.br ? 17 : 16));
         }
         co_return;
     }
@@ -863,41 +970,75 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
             job.type           = 16;
         }
 
-        // Persist the compressed result — 临时文件 + rename，避免并发首访读到半截文件。
-        // Write to a temp file then rename, so a concurrent first-hit never reads a
-        // truncated (or 0-byte) cache left behind by an in-flight fopen("wb").
-        if ((job.type == 16 || job.type == 17) && !job.content.empty())
+        // 双压：主变体压成功后顺手把另一种 codec 也压出来，两份一起落 L2。
+        // 小文件（src_raw 在内存）的 alt 还会交调用方挂 L1；大文件（fp 流源）只落盘
+        // ——产物超过 L1 上限，调用方 mem_entry 为空，attach 天然被挡住。主变体失败
+        // 已带原文 co_return，这里 alt 失败只留空槽，绝不影响本次响应。
+        // Dual compression: once the main variant succeeds, compress the sibling codec too and
+        // persist both to L2. For small files (src_raw in memory) the caller also attaches the
+        // alt into L1; for large files (fp source) it is disk-only — the body exceeds the L1
+        // cap and the caller's mem_entry is null, so the attach is naturally skipped. A main
+        // failure already returned with the identity body; an alt failure only leaves the slot
+        // empty and never affects this response.
+        if (job.type == 16 || job.type == 17)
         {
-            static std::atomic<unsigned long> tmp_seq{0};
-            std::string cache_tmp = job.file_name + ".tmp" + std::to_string(tmp_seq.fetch_add(1));
-            std::FILE *wfp        = std::fopen(cache_tmp.c_str(), "wb");
-            if (wfp)
+            const bool want_br = (job.type == 16);// 主 gzip → alt br；主 br → alt gzip
+            auto astep = co_await co_pool_run_step(
+                [fp = job.fp.get(), file_size, src_raw, want_br]() -> std::string
             {
-                // 目录是 0700（见下面两处 fs::permissions），这里再把文件收成 0600：
-                // 原文件即便是 0600 的私有资源，gzip/br 副本也不该变成全局可读。
-                // Directories are 0700 (see the two fs::permissions calls above); tighten the
-                // file to 0600 as well so a private 0600 original is not republished world-readable.
-                std::error_code perm_ec;
-                fs::permissions(cache_tmp,
-                                fs::perms::owner_read | fs::perms::owner_write,
-                                fs::perm_options::replace,
-                                perm_ec);
-
-                bool ok = std::fwrite(job.content.data(), 1, job.content.size(), wfp) == job.content.size();
-                ok      = (std::fclose(wfp) == 0) && ok;
-                std::error_code ec;
-                if (ok)
+                std::string out;
+                if (src_raw)
                 {
-                    fs::rename(cache_tmp, job.file_name, ec);
+                    if (want_br)
+                    {
+                        if (!brotli_encode(*src_raw, out) || out.empty())
+                            return std::string();
+                    }
+                    else if (compress(src_raw->data(), src_raw->size(), out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
+                    {
+                        return std::string();
+                    }
                 }
-                if (!ok || ec)
+                else
                 {
-                    // 写坏或 rename 失败就丢掉自己的临时文件；已存在的缓存留着不动
-                    // （内容由同一源文件同一 ETag 生成，谁先到都一样）。
-                    // Drop our temp file on failure; leave any existing cache untouched
-                    // (same source file + same ETag ⇒ identical content either way).
-                    std::error_code rm_ec;
-                    fs::remove(cache_tmp, rm_ec);
+                    if (!fp)
+                        return std::string();
+                    // 主变体那趟已把文件读到 EOF，姊妹变体从文件头重读。
+                    // The main pass read this FILE to EOF; the sibling re-reads from the start.
+                    std::fseek(fp, 0, SEEK_SET);
+                    if (want_br)
+                    {
+                        if (!brotli_encode_file(fp, file_size, out) || out.empty())
+                            return std::string();
+                    }
+                    else if (compress_file(fp, file_size, out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
+                    {
+                        return std::string();
+                    }
+                }
+                return out; });
+            if (!astep.rejected && !astep.eptr && !astep.ret.empty())
+            {
+                job.alt_content = std::move(astep.ret);
+                job.alt_type    = want_br ? 17 : 16;
+            }
+        }
+
+        // 压缩结果落盘（临时文件 + rename，见 static_cache_write_file）；
+        // 姊妹文件不存在才写：alt 压缩期间可能已有线程把它落盘，同源同 ETag 内容一致。
+        // Persist both compressed bodies via static_cache_write_file (temp + rename). The
+        // sibling is written only when absent — another thread may have persisted it during
+        // our alt pass, and same source + same ETag means the first writer's copy is final.
+        if (job.type == 16 || job.type == 17)
+        {
+            static_cache_write_file(job.file_name, job.content);
+            if (job.alt_type != 0)
+            {
+                std::error_code sib_ec;
+                const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
+                if (!sib_name.empty() && !fs::exists(sib_name, sib_ec))
+                {
+                    static_cache_write_file(sib_name, job.alt_content);
                 }
             }
         }
@@ -1050,6 +1191,12 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
                 static_mem_attach_br(mem_entry, job.content);
             else if (job.type == 16 && !mem_entry->has_gzip)
                 static_mem_attach_gzip(mem_entry, job.content);
+            // 双压出的另一变体同挂 L1（copy —— job.content 还要留着发送）。
+            // Attach the dual-compressed sibling too (copy — job.content is still sent).
+            if (job.alt_type == 17 && !mem_entry->has_br)
+                static_mem_attach_br(mem_entry, job.alt_content);
+            else if (job.alt_type == 16 && !mem_entry->has_gzip)
+                static_mem_attach_gzip(mem_entry, job.alt_content);
         }
 
         peer->status(200);
@@ -1935,6 +2082,12 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                                 static_mem_attach_br(mem_entry, send_file_obj->content);
                             else if (mem_entry && send_file_obj->type == 16 && !mem_entry->has_gzip)
                                 static_mem_attach_gzip(mem_entry, send_file_obj->content);
+                            // 双压出的另一变体同挂 L1（copy —— content 还要留着发送）。
+                            // Attach the dual-compressed sibling too (copy — content is still sent).
+                            if (mem_entry && send_file_obj->alt_type == 17 && !mem_entry->has_br)
+                                static_mem_attach_br(mem_entry, send_file_obj->alt_content);
+                            else if (mem_entry && send_file_obj->alt_type == 16 && !mem_entry->has_gzip)
+                                static_mem_attach_gzip(mem_entry, send_file_obj->alt_content);
                         }
                     }
                 }

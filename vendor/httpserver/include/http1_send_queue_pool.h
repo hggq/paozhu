@@ -32,6 +32,11 @@ struct http1_send_data_t
     std::string content_type;
     std::string header;
     std::string content;
+    // 双压变体：http2_co_send_compress 顺手压出的另一 codec（16 gzip / 17 br，0 表示没有），
+    // 供 H1 调用方补挂 L1；回池时清空。
+    // Dual-codec sibling body produced by http2_co_send_compress (16 gzip / 17 br, 0 = absent).
+    std::string alt_content;
+    unsigned char alt_type = 0;
     void reset()
     {
         type              = 0;
@@ -47,6 +52,8 @@ struct http1_send_data_t
         content_type.clear();
         header.clear();
         content.clear();
+        alt_content.clear();
+        alt_type          = 0;
     }
 };
 
