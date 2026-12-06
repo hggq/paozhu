@@ -8757,6 +8757,8 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
 {
     unsigned int error_count            = 0;
     unsigned int clear_error_count_time = 0;
+    unsigned int storm_pause            = 0;
+    unsigned int storm_last_pause       = 0;
 
     for (;;)
     {
@@ -8785,7 +8787,20 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
                     hard_kill_old_link = true;
                 error_count++;
                 if (error_count > 128)
-                    request_stop();
+                {
+                    hard_kill_old_link = true;
+                    if (storm_pause == 0)
+                    {
+                        if (storm_last_pause >= 30)
+                            request_stop();
+                        else if (storm_last_pause == 0)
+                            storm_pause = 10;
+                        else if (storm_last_pause == 10)
+                            storm_pause = 20;
+                        else
+                            storm_pause = 30;
+                    }
+                }
                 if ((clear_error_count_time + CONST_ERROR_COUNT_TIME) < timeid())
                 {
                     clear_error_count_time = timeid();
@@ -8801,6 +8816,9 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
                 peer_session->isssl = false;
                 peer_session->time_limit.store(timeid() + 16);
                 asio::co_spawn(peer_session->strand_, acceptDispatch(peer_session, false), asio::detached);
+                error_count = 0;
+                storm_pause = 0;
+                storm_last_pause = 0;
             }
         }
         catch (const std::exception &e)
@@ -8820,8 +8838,14 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
         if (need_backoff)
         {
             asio::error_code ignored;
-            asio::steady_timer backoff(acceptor->get_executor(), std::chrono::seconds(2));
+            asio::steady_timer backoff(acceptor->get_executor(),
+                                       std::chrono::seconds(storm_pause ? storm_pause : 2));
             co_await backoff.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            if (storm_pause > 0)
+            {
+                storm_last_pause = storm_pause;
+                storm_pause = 0;
+            }
         }
     }
 }
@@ -8849,6 +8873,8 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
 
     unsigned int error_count            = 0;
     unsigned int clear_error_count_time = 0;
+    unsigned int storm_pause            = 0;
+    unsigned int storm_last_pause       = 0;
 
     for (;;)
     {
@@ -8877,7 +8903,20 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
                     hard_kill_old_link = true;
                 error_count++;
                 if (error_count > 128)
-                    request_stop();
+                {
+                    hard_kill_old_link = true;
+                    if (storm_pause == 0)
+                    {
+                        if (storm_last_pause >= 30)
+                            request_stop();
+                        else if (storm_last_pause == 0)
+                            storm_pause = 10;
+                        else if (storm_last_pause == 10)
+                            storm_pause = 20;
+                        else
+                            storm_pause = 30;
+                    }
+                }
                 if ((clear_error_count_time + CONST_ERROR_COUNT_TIME) < timeid())
                 {
                     clear_error_count_time = timeid();
@@ -8896,6 +8935,9 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
                 peer_session->isssl = true;
                 peer_session->time_limit.store(timeid() + 16);
                 asio::co_spawn(peer_session->strand_, acceptDispatch(peer_session, true), asio::detached);
+                error_count = 0;
+                storm_pause = 0;
+                storm_last_pause = 0;
             }
         }
         catch (const std::exception &e)
@@ -8915,8 +8957,14 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
         if (need_backoff)
         {
             asio::error_code ignored;
-            asio::steady_timer backoff(acceptor->get_executor(), std::chrono::seconds(2));
+            asio::steady_timer backoff(acceptor->get_executor(),
+                                       std::chrono::seconds(storm_pause ? storm_pause : 2));
             co_await backoff.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            if (storm_pause > 0)
+            {
+                storm_last_pause = storm_pause;
+                storm_pause = 0;
+            }
         }
     }
 }
