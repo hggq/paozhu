@@ -1003,9 +1003,12 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                 {
                     if (!fp)
                         return std::string();
-                    // 主变体那趟已把文件读到 EOF，姊妹变体从文件头重读。
+                    // 主变体那趟已把文件读到 EOF，姊妹变体从文件头重读。MSVC 的 <cstdio>
+                    // 把 fseek 宏重映射为 _fseeki64，std::fseek 在其上编不过，与既有代码同形不带 std::。
                     // The main pass read this FILE to EOF; the sibling re-reads from the start.
-                    std::fseek(fp, 0, SEEK_SET);
+                    // Plain fseek: MSVC's <cstdio> remaps the name to _fseeki64, so std::fseek
+                    // does not compile there — same spelling as the existing calls in this file.
+                    fseek(fp, 0, SEEK_SET);
                     if (want_br)
                     {
                         if (!brotli_encode_file(fp, file_size, out) || out.empty())
