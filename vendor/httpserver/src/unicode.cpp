@@ -1099,6 +1099,204 @@ std::string json_str_to_utf8(std::string_view jsonstr)
     return str;
 }
 /*
+ *  扁平 json 字符串数组 ["a","b"] 直接解码进 out（追加语义，调用方负责 clear）
+ *  字符串元素经 jsonstring_to_utf8 转码；非字符串标量跳过；
+ *  嵌套数组/对象按深度整体跳过（内部引号感知），不递归解析
+ */
+void json_string_array(std::string_view json, std::vector<std::string> &out)
+{
+    unsigned int off = 0;
+    const unsigned int n = static_cast<unsigned int>(json.size());
+
+    off = json_string_trim(json, off);
+    if (off >= n || json[off] != 0x5B)//'['
+    {
+        return;
+    }
+    off++;
+
+    for (; off < n; off++)
+    {
+        off = json_string_trim(json, off);
+        if (off >= n)
+        {
+            break;
+        }
+        const char c = json[off];
+        if (c == 0x5D)//']'
+        {
+            break;
+        }
+        else if (c == 0x22)//'"'
+        {
+            out.push_back(jsonstring_to_utf8(json.data() + off, n - off, off));
+            // 解码落在闭引号上，补进一步
+            if (off < n && json[off] == 0x22)
+            {
+                off++;
+            }
+            if (off < n && json[off] == 0x5D)
+            {
+                break;
+            }
+        }
+        else if (c == 0x5B || c == 0x7B)//'[' '{' 嵌套结构按深度跳过
+        {
+            unsigned int depth = 1;
+            off++;
+            for (; off < n && depth > 0; off++)
+            {
+                if (json[off] == 0x5B || json[off] == 0x7B)
+                {
+                    depth++;
+                }
+                else if (json[off] == 0x5D || json[off] == 0x7D)
+                {
+                    depth--;
+                }
+                else if (json[off] == 0x22)
+                {
+                    // 字符串整体跳过，内部括号不计深度
+                    off++;
+                    for (; off < n; off++)
+                    {
+                        if (json[off] == 0x5c)
+                        {
+                            off++;
+                        }
+                        else if (json[off] == 0x22)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            off--; // 外层 for 的 ++ 抵掉闭合括号这一格
+        }
+        else if (c == 0x2C)//','
+        {
+            continue;
+        }
+        else // 数字/bool/null 等标量，跳到元素边界
+        {
+            while (off < n && json[off] != 0x2C && json[off] != 0x5D)
+            {
+                off++;
+            }
+            if (off < n && json[off] == 0x5D)
+            {
+                break;
+            }
+        }
+    }
+}
+/*
+ *  扁平 json bool 数组 [true,false] 解码进 out，见 unicode.h 注释
+ */
+void json_bool_array(std::string_view json, std::vector<bool> &out)
+{
+    unsigned int off = 0;
+    const unsigned int n = static_cast<unsigned int>(json.size());
+
+    off = json_string_trim(json, off);
+    if (off >= n || json[off] != 0x5B)//'['
+    {
+        return;
+    }
+    off++;
+
+    for (; off < n; off++)
+    {
+        off = json_string_trim(json, off);
+        if (off >= n)
+        {
+            break;
+        }
+        const char c = json[off];
+        if (c == 0x5D)//']'
+        {
+            break;
+        }
+        else if (c == 0x22 || c == 0x5B || c == 0x7B)//'"' '[' '{' 跳过，不猜值
+        {
+            if (c == 0x22)
+            {
+                off++;
+                for (; off < n; off++)
+                {
+                    if (json[off] == 0x5c)
+                    {
+                        off++;
+                    }
+                    else if (json[off] == 0x22)
+                    {
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                unsigned int depth = 1;
+                off++;
+                for (; off < n && depth > 0; off++)
+                {
+                    if (json[off] == 0x5B || json[off] == 0x7B)
+                    {
+                        depth++;
+                    }
+                    else if (json[off] == 0x5D || json[off] == 0x7D)
+                    {
+                        depth--;
+                    }
+                    else if (json[off] == 0x22)
+                    {
+                        off++;
+                        for (; off < n; off++)
+                        {
+                            if (json[off] == 0x5c)
+                            {
+                                off++;
+                            }
+                            else if (json[off] == 0x22)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                off--; // 外层 for 的 ++ 抵掉闭合括号这一格
+            }
+        }
+        else if (c == 0x2C)//','
+        {
+            continue;
+        }
+        else // 标量词元，只认 true / false
+        {
+            const unsigned int start = off;
+            while (off < n && json[off] != 0x2C && json[off] != 0x5D &&
+                   json[off] != 0x20 && json[off] != 0x0A && json[off] != 0x0D && json[off] != 0x09)
+            {
+                off++;
+            }
+            const unsigned int len = off - start;
+            const char *p = json.data() + start;
+            if (len == 4 && std::memcmp(p, "true", 4) == 0)
+            {
+                out.push_back(true);
+            }
+            else if (len == 5 && std::memcmp(p, "false", 5) == 0)
+            {
+                out.push_back(false);
+            }
+            if (off < n && json[off] == 0x5D)
+            {
+                break;
+            }
+        }
+    }
+}
+/*
  *  unicode转unicodestring
  */
 std::string unicode_to_unicodestring(std::string &source)
