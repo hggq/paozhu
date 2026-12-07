@@ -14,6 +14,9 @@ namespace http
 
 inline constexpr std::size_t STATIC_MEM_MAX_FILE_SIZE = 512 * 1024;
 inline constexpr std::size_t STATIC_MEM_MAX_ENTRIES   = 8192;
+// 本地表容量：条目真身都在全局 map，清本地表不丢数据，下次查表即回填；
+// 上限只为约束单线程在极端混流下钉住的（可能已被全局淘汰的）旧条目体量。
+inline constexpr std::size_t STATIC_MEM_LOCAL_MAX_ENTRIES = 1024;
 
 inline std::int64_t mem_st_mtime_sec(const struct stat &st)
 {
@@ -60,13 +63,41 @@ struct static_mem_entry
 inline std::shared_mutex static_mem_mtx;
 inline std::unordered_map<std::string, std::shared_ptr<const static_mem_entry>> static_mem_cache_map;
 
+// 每线程热点表：稳态命中完全无锁。条目发布后不可变，版本校验只用路由那次 stat
+// 的结果（match_version 纯整数比较），所以 thread_local 钉住的 shared_ptr 不需要
+// 与任何人同步；只有本线程没见过该文件/已发布的 codec、或文件改版时，才回落拿
+// 一次 shared_lock 查全局表。回落路径与加备忘之前的版本等价，不会更差。
+inline thread_local std::unordered_map<std::string, std::shared_ptr<const static_mem_entry>> static_mem_local_map;
+
+inline void static_mem_local_publish(const std::string &path, const std::shared_ptr<const static_mem_entry> &entry)
+{
+    auto &lm = static_mem_local_map;
+    if (lm.size() >= STATIC_MEM_LOCAL_MAX_ENTRIES)
+        lm.clear();
+    lm[path] = entry;
+}
+
 inline std::shared_ptr<const static_mem_entry> static_mem_lookup(const std::string &path, const struct stat &st)
 {
-    std::shared_lock<std::shared_mutex> lk(static_mem_mtx);
-    auto it = static_mem_cache_map.find(path);
-    if (it == static_mem_cache_map.end() || !it->second->match_version(st))
-        return nullptr;
-    return it->second;
+    auto &lm = static_mem_local_map;
+    auto lit = lm.find(path);
+    if (lit != lm.end())
+    {
+        if (lit->second->match_version(st))
+            return lit->second;
+        lm.erase(lit);
+    }
+
+    std::shared_ptr<const static_mem_entry> hit;
+    {
+        std::shared_lock<std::shared_mutex> lk(static_mem_mtx);
+        auto it = static_mem_cache_map.find(path);
+        if (it != static_mem_cache_map.end() && it->second->match_version(st))
+            hit = it->second;
+    }
+    if (hit)
+        static_mem_local_publish(path, hit);
+    return hit;
 }
 
 inline std::shared_ptr<const static_mem_entry> static_mem_store_raw(const std::string &path, const struct stat &st, std::string content)
@@ -82,6 +113,8 @@ inline std::shared_ptr<const static_mem_entry> static_mem_store_raw(const std::s
     if (static_mem_cache_map.size() >= STATIC_MEM_MAX_ENTRIES)
         static_mem_cache_map.clear();
     static_mem_cache_map[path] = pub;
+    lk.unlock();
+    static_mem_local_publish(path, pub);
     return pub;
 }
 
@@ -90,41 +123,61 @@ inline std::shared_ptr<const static_mem_entry> static_mem_store_raw(const std::s
 // 版本，字节一致）。无论哪种情况都返回可零拷贝发送的正文指针。
 inline std::shared_ptr<const std::string> static_mem_attach_br(std::shared_ptr<const static_mem_entry> &entry, const std::string &path, const struct stat &st, std::string br)
 {
-    std::unique_lock<std::shared_mutex> lk(static_mem_mtx);
-    auto it = static_mem_cache_map.find(path);
-    if (it == static_mem_cache_map.end() || !it->second->match_version(st))
+    std::shared_ptr<const static_mem_entry> fresh;
+    std::shared_ptr<const std::string> body;
     {
-        lk.unlock();
-        return std::make_shared<const std::string>(std::move(br));
+        std::unique_lock<std::shared_mutex> lk(static_mem_mtx);
+        auto it = static_mem_cache_map.find(path);
+        if (it == static_mem_cache_map.end() || !it->second->match_version(st))
+            return std::make_shared<const std::string>(std::move(br));
+        if (it->second->br_body)
+        {
+            // 本线程拿的是挂 br 之前的旧快照：把已发布条目同步进本地引用和本线程
+            // 热点表，下一请求直接免锁命中，不再走压缩回落。
+            entry = it->second;
+            body  = it->second->br_body;
+            fresh = it->second;
+        }
+        else
+        {
+            auto next     = std::make_shared<static_mem_entry>(*it->second);
+            body          = std::make_shared<const std::string>(std::move(br));
+            next->br_body = body;
+            fresh         = std::shared_ptr<const static_mem_entry>(next);
+            static_mem_cache_map[path] = fresh;
+            entry = fresh;
+        }
     }
-    if (it->second->br_body)
-        return it->second->br_body;
-    auto next     = std::make_shared<static_mem_entry>(*it->second);
-    auto body     = std::make_shared<const std::string>(std::move(br));
-    next->br_body = body;
-    std::shared_ptr<const static_mem_entry> pub(next);
-    static_mem_cache_map[path] = pub;
-    entry = pub;
+    static_mem_local_publish(path, fresh);
     return body;
 }
 
 inline std::shared_ptr<const std::string> static_mem_attach_gzip(std::shared_ptr<const static_mem_entry> &entry, const std::string &path, const struct stat &st, std::string gzip)
 {
-    std::unique_lock<std::shared_mutex> lk(static_mem_mtx);
-    auto it = static_mem_cache_map.find(path);
-    if (it == static_mem_cache_map.end() || !it->second->match_version(st))
+    std::shared_ptr<const static_mem_entry> fresh;
+    std::shared_ptr<const std::string> body;
     {
-        lk.unlock();
-        return std::make_shared<const std::string>(std::move(gzip));
+        std::unique_lock<std::shared_mutex> lk(static_mem_mtx);
+        auto it = static_mem_cache_map.find(path);
+        if (it == static_mem_cache_map.end() || !it->second->match_version(st))
+            return std::make_shared<const std::string>(std::move(gzip));
+        if (it->second->gzip_body)
+        {
+            entry = it->second;
+            body  = it->second->gzip_body;
+            fresh = it->second;
+        }
+        else
+        {
+            auto next       = std::make_shared<static_mem_entry>(*it->second);
+            body            = std::make_shared<const std::string>(std::move(gzip));
+            next->gzip_body = body;
+            fresh           = std::shared_ptr<const static_mem_entry>(next);
+            static_mem_cache_map[path] = fresh;
+            entry = fresh;
+        }
     }
-    if (it->second->gzip_body)
-        return it->second->gzip_body;
-    auto next        = std::make_shared<static_mem_entry>(*it->second);
-    auto body        = std::make_shared<const std::string>(std::move(gzip));
-    next->gzip_body  = body;
-    std::shared_ptr<const static_mem_entry> pub(next);
-    static_mem_cache_map[path] = pub;
-    entry = pub;
+    static_mem_local_publish(path, fresh);
     return body;
 }
 

@@ -627,6 +627,17 @@ asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> pe
 }
 namespace
 {
+// 双 codec 变体的姊妹缓存路径：主变体 ".br" ↔ ".gzip" 互换。
+// Sibling L2 path for the other codec: ".br" <-> ".gzip".
+inline std::string static_cache_sibling_name(const std::string &main_name, unsigned char main_type)
+{
+    if (main_type == 17 && main_name.size() >= 3 && main_name.compare(main_name.size() - 3, 3, ".br") == 0)
+        return main_name.substr(0, main_name.size() - 3) + ".gzip";
+    if (main_type == 16 && main_name.size() >= 5 && main_name.compare(main_name.size() - 5, 5, ".gzip") == 0)
+        return main_name.substr(0, main_name.size() - 5) + ".br";
+    return std::string();
+}
+
 // 压缩缓存落盘：临时文件 + rename，0600 —— 并发首访不会读到半截或 0 字节文件；
 // 写坏或 rename 失败只丢自己的临时文件，已存在的缓存留着不动（同源文件同 ETag，
 // 谁先到内容都一样）。目录是 0700（见 http2_co_send_compress 里的 fs::permissions），
@@ -694,6 +705,11 @@ struct http2_compress_job
     std::string content_type;
     std::string etag;
     std::string content;
+    // 双压变体：主 codec 之外的另一种压缩结果（16 gzip / 17 br，0 表示没有），
+    // 仅小文件首访时由 http2_co_send_compress 填充；大文件（fp 流源）不做双压。
+    // Dual-codec sibling body produced on small-file first-hit (16 gzip / 17 br, 0 = absent).
+    std::string alt_content;
+    unsigned char alt_type = 0;
     // 静态缓存原始体引用：非空即代表正文已在内存，压缩直接读它，省一次源文拷贝。
     std::shared_ptr<const std::string> src_raw;
     unsigned long long content_length = 0;
@@ -841,6 +857,11 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         if (source_length >= CONST_HTTP_STATIC_CACHE_REFRESH_MIN_SIZE)
         {
             static_cache_touch_file(job.file_name);
+            // 姊妹变体随主文件一起续龄：否则主文件被反复命中留着、姊妹文件先被扫掉，
+            // 另一种 codec 的后续请求还得重读 L2 磁盘或重新压一次。
+            // The sibling ages with the main file; otherwise the sweeper collects it first
+            // and the other codec must re-read L2 or recompress on its next request.
+            static_cache_touch_file(static_cache_sibling_name(job.file_name, job.type));
         }
         co_return;
     }
@@ -926,9 +947,65 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         }
 
         // 压缩结果落盘（临时文件 + rename，见 static_cache_write_file）。
+        // 双压：主变体成功后顺手把另一种 codec 也压出来，首次请求同时预热两种 codec
+        // 的 L1（小文件挂内存）+ L2（落磁盘 xxx.br/.gzip），后续不同 Accept-Encoding 的
+        // 请求直接命中，不再各跑一次 co_pool_run_step。
+        // 只在小文件（src_raw 在内存）+ 磁盘上另一种 L2 不存在时才做：大文件（fp 流源）
+        // 不做双压，额外压缩耗时太长且超过 L1 上限，mem_entry 也不会被创建。
+        // Dual compression: once the main variant succeeds, also compress the sibling codec
+        // so the first request warms up both codecs' L1 (small files, in-memory) + L2 (disk
+        // xxx.br/.gzip). Subsequent requests with different Accept-Encoding hit cache directly
+        // without another co_pool_run_step. Only for small files with src_raw in memory and
+        // the sibling L2 absent — large files (fp source) skip dual-compress; compressing them
+        // again costs too much and their bodies exceed the L1 cap anyway.
+        if (job.type == 16 || job.type == 17)
+        {
+            if (job.src_raw)
+            {
+                // 磁盘上另一种 L2 已存在则跳过，避免重复压缩
+                std::error_code sib_ec;
+                const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
+                if (!sib_name.empty() && !fs::exists(sib_name, sib_ec))
+                {
+                    const bool want_br = (job.type == 16);
+                    auto astep = co_await co_pool_run_step(
+                        [src_raw = job.src_raw, want_br]() -> std::string
+                    {
+                        std::string out;
+                        if (want_br)
+                        {
+                            if (!brotli_encode(*src_raw, out) || out.empty())
+                                return std::string();
+                        }
+                        else if (compress(src_raw->data(), src_raw->size(), out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
+                        {
+                            return std::string();
+                        }
+                        return out; });
+                    if (!astep.rejected && !astep.eptr && !astep.ret.empty())
+                    {
+                        job.alt_content = std::move(astep.ret);
+                        job.alt_type    = want_br ? 17 : 16;
+                    }
+                }
+            }
+        }
+
+        // 压缩结果落盘；姊妹文件不存在才写（另一个首次请求可能抢先落了盘，同源同 ETag）。
+        // Persist compressed bodies; write sibling only when absent — another concurrent
+        // first-hit may have persisted it first, same source + same ETag means identical content.
         if (job.type == 16 || job.type == 17)
         {
             static_cache_write_file(job.file_name, job.content);
+            if (job.alt_type != 0)
+            {
+                std::error_code sib_ec;
+                const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
+                if (!sib_name.empty() && !fs::exists(sib_name, sib_ec))
+                {
+                    static_cache_write_file(sib_name, job.alt_content);
+                }
+            }
         }
     }
     // 转成了内存型（16/17）就不再读盘：源文件句柄在这里放掉，否则它会一路挂到对象回池，
@@ -1083,6 +1160,12 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
                 cached_body = static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, std::move(job.content));
             else if (job.type == 16)
                 cached_body = static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, std::move(job.content));
+            // 双压出的另一变体同挂 L1（copy —— job.content 还要留着发送）。
+            // Attach the dual-compressed sibling too (copy — job.content is still sent).
+            if (job.alt_type == 17)
+                static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, job.alt_content);
+            else if (job.alt_type == 16)
+                static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, job.alt_content);
         }
 
         peer->status(200);
@@ -1980,6 +2063,12 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                                 cached_body = static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, std::move(send_file_obj->content));
                             else if (mem_entry && send_file_obj->type == 16)
                                 cached_body = static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, std::move(send_file_obj->content));
+                            // 双压出的另一变体同挂 L1。
+                            // Attach the dual-compressed sibling too.
+                            if (mem_entry && send_file_obj->alt_type == 17)
+                                static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, send_file_obj->alt_content);
+                            else if (mem_entry && send_file_obj->alt_type == 16)
+                                static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, send_file_obj->alt_content);
                         }
                     }
                 }
