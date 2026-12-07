@@ -38,6 +38,8 @@ struct http1_send_data_t
     std::string alt_content;
     unsigned char alt_type = 0;
     // 静态缓存原始体引用：压缩作业直接读它，不再往 content 拷一份源文。
+    // Cached raw body the compress step reads directly (small files, L1 raw hit) —
+    // avoids copying the source into content before compression.
     std::shared_ptr<const std::string> src_raw;
     void reset()
     {

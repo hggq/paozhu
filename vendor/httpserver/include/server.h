@@ -340,6 +340,7 @@ class httpserver
     // Reap the static compression cache under <temp_path>/statichtml, which
     // httpwatch_clear_temp_files cannot reach (it is non-recursive).
     void httpwatch_clear_static_cache(unsigned int age_limit);
+
     void httpwatch_check_deadlock(unsigned char &plan_http1_exit, unsigned char &plan_http2_exit, unsigned int &old_ten_total_count, unsigned int old_total_count);
     void httpwatch_check_restart_threshold(unsigned int restart_process_num,
                                            int restart_process_time_start,

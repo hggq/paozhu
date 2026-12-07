@@ -166,34 +166,31 @@
 
 // 请求落盘临时文件（pzraw_/pzup_，见 func.h）在 temp_path 下的生命周期（秒），默认 24 小时。
 // httpwatch 每隔这么长时间扫描一次 temp_path，只删除「前缀命中框架白名单」且「修改时间超过这么长时间」的文件，
-// 因此 temp_path 下的会话文件（*_sess）、静态压缩缓存目录（statichtml）、业务文件都不会被碰到。
+// 因此 temp_path 下的会话文件（*_sess）、子目录（含压缩缓存目录 statichtml）、业务文件都不会被碰到。
 // 可用 server.conf 的 [default] temp_clean_time 覆盖。
-// Temp-file (pzraw_/pzup_) lifetime under temp_path (seconds, default 24h). httpwatch scans at this interval; only whitelisted prefixes + files older than N are removed. Session/static-compress/business files untouched. Overridable via server.conf [default] temp_clean_time.
+// Temp-file (pzraw_/pzup_) lifetime under temp_path (seconds, default 24h). httpwatch scans at this interval; only whitelisted prefixes + files older than N are removed. Session files, subdirectories (including the statichtml compression cache) and business files are untouched. Overridable via server.conf [default] temp_clean_time.
 #define CONST_HTTP_TEMP_FILE_LIVE_TIME (3600 * 24)
 
-// 静态压缩缓存的年龄上限（秒，默认 7 天）：按文件的最后写入时间算，超过才回收。
-// 命中会给大条目续期（见下面的 REFRESH_*），所以热点大缓存长期保留；其余条目
-// 写入 7 天后到期，下一次请求再重新压缩。实际删除时刻还要加上一个扫除周期
-// （httpwatch 的 temp_clean_time，默认 24 小时）。
-// httpwatch_clear_temp_files 是非递归的，永远扫不到 statichtml 子树；ETag 含 mtime，
-// 每次发版都会生成新键，没有回收就是单向增长。
-// 不加 server.conf 键：缓存是纯派生数据，删掉最多重压一次。
-// Age limit of the static compression cache (seconds, default 7d), measured from the file's
-// last-write time. Hits refresh large entries (see REFRESH_* below), so hot large caches stay
-// indefinitely; everything else expires 7 days after it was written and is recompressed on the
-// next request. Actual deletion happens at the first sweep (temp_clean_time, default 24h) after
-// that. httpwatch_clear_temp_files is non-recursive and never reaches the statichtml subtree;
-// the ETag embeds mtime so every deploy mints a new key. No server.conf key: the cache is pure
-// derived data; deleting it costs one recompress.
+// 静态文件压缩缓存（<temp_path>/statichtml 下落盘的 gzip/br 结果）的过期时间（秒），默认 7 天。
+// 回收任务 httpwatch_clear_static_cache 只删除 mtime 超过该时长的文件；被命中且源文件超过
+// CONST_HTTP_STATIC_CACHE_REFRESH_MIN_SIZE 的条目会把 mtime 续到当下，所以“热的大家伙永不老化，
+// 没人碰的小条目 7 天后收回”。
+// Stale-entry lifetime (seconds) for the on-disk compression cache under <temp_path>/statichtml
+// (default 7 days). The reaper deletes by mtime only; hot large entries refresh their mtime on hit
+// (see CONST_HTTP_STATIC_CACHE_REFRESH_*), so cold entries age out while frequently used ones survive.
 #define CONST_HTTP_STATIC_CACHE_AGE_LIMIT (3600 * 24 * 7)
 
-// 命中续期门槛：源文件 ≥ 该值才续期。压缩比高的文件缓存可能只有几 KB，
-// 但重压代价按源文件算，所以门槛用源文件长度，不用缓存文件长度。
-// Hits refresh the last-write time only for sources at least this large: a highly compressible
-// file may cache down to a few KB, while the recompression cost still follows the source size.
+// 压缩缓存命中时，只有源文件不小于该尺寸的条目才续 mtime——小文件重新压一次的代价是微秒级，
+// 不值得每次命中都配一次 utimensat；大文件才值得保持“热”驻留。
+// Refresh mtime on hit only for entries whose source is at least this large — small files are
+// cheap to recompress, so paying a metadata write per hit is not worthwhile; large files are the
+// ones worth keeping hot.
 #define CONST_HTTP_STATIC_CACHE_REFRESH_MIN_SIZE (1024 * 1024)
-// 只在条目年龄超过该值时写一次 mtime（默认半个回收周期）。
-// Write the last-write time at most once per this age (default half the collection period).
+
+// 命中条目 mtime 落后“现在”超过半个过期周期时，才把它续到当下。
+// 阈值让每次命中的写操作保持低频，同时保证续期后至少还剩半个过期周期的寿命。
+// Refresh when the entry is older than half the expiry window: the threshold keeps per-hit writes
+// rare while guaranteeing the touched entry stays alive at least half a TTL.
 #define CONST_HTTP_STATIC_CACHE_REFRESH_AGE ((CONST_HTTP_STATIC_CACHE_AGE_LIMIT) / 2)
 
 #define COOKIE_SESSION_NAME "PHPSESSID"

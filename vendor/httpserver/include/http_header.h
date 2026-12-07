@@ -115,8 +115,8 @@ struct headstate_t
 // RFC 9110 §12.5.3: Accept-Encoding = #( codings [ weight ] )
 // h1 与 h2 共用这一份。旧实现按「裸 token 的字节长度」分派，只认
 // br/gzip/zstd/deflate 四种不带参数的写法；带 weight 的
-// "br;q=1, gzip;q=0.8" 会被整段丢弃，请求静默回退 identity，静态压缩缓存
-// （<temppath>/statichtml）也就永远不会被命中。
+// "br;q=1, gzip;q=0.8" 会被整段丢弃，请求静默回退 identity，L1 压缩槽
+// （预压缩兄弟文件命中）也就永远不会被命中。
 //
 // 现在按逗号切分并剥离 ';' 之后的参数：q=0（含 0.0 / 0.00）表示明确拒绝，
 // 其余 q 值只用于确认客户端接受。最终选哪种编码仍交给服务端既有优先级

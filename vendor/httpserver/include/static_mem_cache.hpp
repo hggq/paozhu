@@ -13,7 +13,7 @@ namespace http
 {
 
 inline constexpr std::size_t STATIC_MEM_MAX_FILE_SIZE = 512 * 1024;
-inline constexpr std::size_t STATIC_MEM_MAX_ENTRIES   = 8192;
+inline constexpr std::size_t STATIC_MEM_MAX_ENTRIES   = 1024;
 // 本地表容量：条目真身都在全局 map，清本地表不丢数据，下次查表即回填；
 // 上限只为约束单线程在极端混流下钉住的（可能已被全局淘汰的）旧条目体量。
 inline constexpr std::size_t STATIC_MEM_LOCAL_MAX_ENTRIES = 1024;
@@ -51,6 +51,7 @@ struct static_mem_entry
     std::int64_t  mtime_sec  = 0;
     std::int64_t  mtime_nsec = 0;
     std::uint64_t file_size  = 0;
+    unsigned int  add_time   = 0;
 
     bool match_version(const struct stat &st) const
     {
@@ -107,6 +108,7 @@ inline std::shared_ptr<const static_mem_entry> static_mem_store_raw(const std::s
     entry->mtime_sec   = mem_st_mtime_sec(st);
     entry->mtime_nsec  = mem_st_mtime_nsec(st);
     entry->file_size   = static_cast<std::uint64_t>(st.st_size);
+    entry->add_time    = http::timeid();
 
     std::shared_ptr<const static_mem_entry> pub(entry);
     std::unique_lock<std::shared_mutex> lk(static_mem_mtx);
@@ -211,6 +213,53 @@ inline bool static_mem_read_file(const std::string &path, const struct stat &pre
     }
 
     return true;
+}
+
+// gzip_static 语义的短路快路：需要压缩时先探源文件旁边的预压缩兄弟文件
+// （<source>.br / <source>.gz），存在就整体读入挂进对应 codec 的 L1 槽并返回正文
+// 指针；不存在（或超过内存体上限）返回 nullptr，调用方回退 L2 压缩缓存/进程内
+// 压缩路径。
+// 版本戳记沿用源文件 stat：兄弟文件随源一起更新，与源之间不单独校验（nginx
+// gzip_static 同一约定）。兄弟文件只在槽未命中时被 stat 一次，热路径仍零额外
+// syscall。源文件没有 L1 条目（大文件）时 attach 未命中缓存，返回已读正文但
+// 不备忘——每次请求从磁盘重读，属可接受的回退。
+inline std::shared_ptr<const std::string> static_mem_load_sibling(std::shared_ptr<const static_mem_entry> &entry, const std::string &path, const struct stat &st, bool want_br)
+{
+    // 高并发收口：c=1024 冷启动时同文件的 N 个请求会在槽未命中的同一刻全部来探
+    // 兄弟文件。先拿读锁查一次全局表的同 codec 槽——已有线程发布过就直接复用那份，
+    // 不再重复读盘、也不再重复镜像写 L2，把冷启动的重复读盘/写盘从 O(N) 收敛到 O(1)。
+    // Concurrency funnel: under a c=1024 cold burst every request for the same file probes
+    // the sibling while the slot is still empty. A shared-lock peek at the global slot lets
+    // everyone after the first publisher reuse it instead of re-reading disk and re-mirroring.
+    {
+        std::shared_lock<std::shared_mutex> lk(static_mem_mtx);
+        auto it = static_mem_cache_map.find(path);
+        if (it != static_mem_cache_map.end() && it->second->match_version(st))
+        {
+            auto slot = want_br ? it->second->br_body : it->second->gzip_body;
+            if (slot)
+            {
+                entry = it->second;
+                lk.unlock();
+                static_mem_local_publish(path, entry);
+                return slot;
+            }
+        }
+    }
+
+    const std::string sib_path = want_br ? path + ".br" : path + ".gz";
+    struct stat sib_st {};
+    if (::stat(sib_path.c_str(), &sib_st) != 0 || !S_ISREG(sib_st.st_mode) ||
+        sib_st.st_size <= 0 ||
+        static_cast<std::size_t>(sib_st.st_size) > STATIC_MEM_MAX_FILE_SIZE)
+        return nullptr;
+
+    std::string body;
+    if (!static_mem_read_file(sib_path, sib_st, body))
+        return nullptr;
+
+    return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
+                   : static_mem_attach_gzip(entry, path, st, std::move(body));
 }
 
 } // namespace http
