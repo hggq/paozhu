@@ -40,6 +40,16 @@ inline std::int64_t mem_st_mtime_nsec(const struct stat &st)
 #endif
 }
 
+// Windows CRT 没有 POSIX S_ISREG 宏，用等价的 _S_IFREG 掩码定义
+inline bool mem_st_isreg(const struct stat &st)
+{
+#if defined(_WIN32)
+    return (st.st_mode & _S_IFMT) == _S_IFREG;
+#else
+    return S_ISREG(st.st_mode) != 0;
+#endif
+}
+
 // 条目发布后不可变：正文都是 shared_ptr<const std::string>，任何更新（补挂压缩体、
 // 版本变化）都是新建条目整体替换 map 槽位。发送方拿着旧指针继续发完，不受换表影响，
 // 这是缓存从 thread_local 收敛成全局一份的前提。
@@ -249,7 +259,7 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling(std::shared_pt
 
     const std::string sib_path = want_br ? path + ".br" : path + ".gz";
     struct stat sib_st {};
-    if (::stat(sib_path.c_str(), &sib_st) != 0 || !S_ISREG(sib_st.st_mode) ||
+    if (::stat(sib_path.c_str(), &sib_st) != 0 || !mem_st_isreg(sib_st) ||
         sib_st.st_size <= 0 ||
         static_cast<std::size_t>(sib_st.st_size) > STATIC_MEM_MAX_FILE_SIZE)
         return nullptr;
