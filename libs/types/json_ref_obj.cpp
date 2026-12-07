@@ -107,7 +107,7 @@ static unsigned int _paozhu_json_skip_value(const std::string &_json_data, unsig
 }
 
 
-void json_encode(std::string &_out, const json_ref_obj_recent_orders_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const json_ref_obj_recent_orders_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"id\":\"";
 if (escape_json)
@@ -719,7 +719,7 @@ unsigned int json_decode(std::vector<json_ref_obj_recent_orders_t> &json_reflect
     }
          
 
-void json_encode(std::string &_out, const json_ref_obj &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const json_ref_obj &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"status\":\"";
 if (escape_json)

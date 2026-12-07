@@ -29,7 +29,7 @@ static constexpr struct jr_esc_tab_t
 } jr_esc_tab{};
 
 
-void json_encode(std::string &_out, const techempower_outjson_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const techempower_outjson_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"message\":\"";
 if (escape_json)

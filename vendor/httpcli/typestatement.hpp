@@ -376,7 +376,6 @@ class typejsonfiles
                 offset = offset + 7;
                 for (; offset < filecontent.size(); offset++)
                 {
-                    // struct
                     bool isalpha = false;
                     if (filecontent[offset] > 0x2F && filecontent[offset] < 0x3A)
                     {
@@ -400,37 +399,40 @@ class typejsonfiles
                     }
                     else
                     {
-                        // think struct name at next line
+                        // name ends at next non-identifier char
                         break;
                     }
                 }
-                if (classname.size() > 0)
+                if (classname.empty())
                 {
-                    if (filecontent[offset] != '{')
-                    {
-                        for (; offset < filecontent.size(); offset++)
-                        {
-                            if (filecontent[offset] == '{')
-                            {
-                                offset++;
-                                break;
-                            }
-                        }
-                    }
-                    else
+                    // no name after 'struct ', skip
+                    continue;
+                }
+                // Look for '{' or ';' (forward declaration like "struct Foo;")
+                bool found_open = false;
+                for (; offset < filecontent.size(); offset++)
+                {
+                    if (filecontent[offset] == '{')
                     {
                         offset++;
+                        found_open = true;
+                        break;
                     }
-                    // main content begin
-
-                    temp.typevalue = 1;
-                    temp.type      = "struct";
-                    break;
+                    if (filecontent[offset] == ';')
+                    {
+                        offset++;
+                        break; // forward decl, skip
+                    }
                 }
-                else
+                if (!found_open)
                 {
-                    break;
+                    classname.clear();
+                    continue;
                 }
+                // main content begin
+                temp.typevalue = 1;
+                temp.type      = "struct";
+                break;
             }
             // class
             if ((offset + 5) < filecontent.size() && filecontent[offset] == 'c' && filecontent[offset + 1] == 'l' &&
@@ -440,7 +442,6 @@ class typejsonfiles
                 offset = offset + 6;
                 for (; offset < filecontent.size(); offset++)
                 {
-                    // struct
                     bool isalpha = false;
                     if (filecontent[offset] > 0x2F && filecontent[offset] < 0x3A)
                     {
@@ -464,37 +465,40 @@ class typejsonfiles
                     }
                     else
                     {
-                        // think class name at next line
+                        // name ends at next non-identifier char
                         break;
                     }
                 }
-                if (classname.size() > 0)
+                if (classname.empty())
                 {
-                    if (filecontent[offset] != '{')
-                    {
-                        for (; offset < filecontent.size(); offset++)
-                        {
-                            if (filecontent[offset] == '{')
-                            {
-                                offset++;
-                                break;
-                            }
-                        }
-                    }
-                    else
+                    // no name after 'class ', skip
+                    continue;
+                }
+                // Look for '{' or ';' (forward declaration like "class Foo;")
+                bool found_open = false;
+                for (; offset < filecontent.size(); offset++)
+                {
+                    if (filecontent[offset] == '{')
                     {
                         offset++;
+                        found_open = true;
+                        break;
                     }
-                    // main content begin
-
-                    temp.typevalue = 2;
-                    temp.type      = "class";
-                    break;
+                    if (filecontent[offset] == ';')
+                    {
+                        offset++;
+                        break; // forward decl, skip
+                    }
                 }
-                else
+                if (!found_open)
                 {
-                    break;
+                    classname.clear();
+                    continue;
                 }
+                // main content begin
+                temp.typevalue = 2;
+                temp.type      = "class";
+                break;
             }
         }
         if (classname.size() > 0)
@@ -1488,7 +1492,7 @@ static constexpr struct jr_esc_tab_t
     {
         std::string temp;
         // to_json: sink 版是字段遍历真身，string 版只做 reserve + 转发
-        temp = "\n\nvoid json_encode(std::string &_out, const " + jsonobjtypename + " &json_reflectobj, bool escape_json)\n\t{\n";
+        temp = "\n\nvoid json_encode(std::string &_out, const " + jsonobjtypename + " &json_reflectobj, [[maybe_unused]] bool escape_json)\n\t{\n";
         temp += single_obj_to_json(json_reflect_data, jsonobjtypename, "json_reflectobj", true, 1);
         temp += "\n\t}\n";
 
@@ -1526,7 +1530,7 @@ static constexpr struct jr_esc_tab_t
         {
             // T3 零拷贝：view struct 只带源行指针 + 计算字段，encode 直接读 v.src->，无中间行拷贝
             temp += "\n\nvoid json_encode(std::string &_out, const " + jsonobjtypename +
-                    "_view_t &v, bool escape_json)\n\t{\n";
+                    "_view_t &v, [[maybe_unused]] bool escape_json)\n\t{\n";
             temp += single_obj_to_json(json_reflect_data, jsonobjtypename, "v.src->", false, 1, true,
                                        &json_reflect_data.view_computed);
             temp += "\n\t}\n";

@@ -29,7 +29,7 @@ static constexpr struct jr_esc_tab_t
 } jr_esc_tab{};
 
 
-void json_encode(std::string &_out, const img_upload_list_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const img_upload_list_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"url\":\"";
 if (escape_json)
@@ -389,7 +389,7 @@ unsigned int json_decode(std::vector<img_upload_list_t> &json_reflectobj,const s
     }
          
 
-void json_encode(std::string &_out, const img_upload_outjson_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const img_upload_outjson_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"state\":\"";
 if (escape_json)

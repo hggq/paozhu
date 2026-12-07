@@ -29,7 +29,7 @@ static constexpr struct jr_esc_tab_t
 } jr_esc_tab{};
 
 
-void json_encode(std::string &_out, const department_outjson_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const department_outjson_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"id\":";
 {
@@ -530,7 +530,7 @@ unsigned int json_decode(std::vector<department_outjson_t> &json_reflectobj,cons
     }
          
 
-void json_encode(std::string &_out, const department_listoutjson_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const department_listoutjson_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"code\":";
 {

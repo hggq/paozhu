@@ -29,7 +29,7 @@ static constexpr struct jr_esc_tab_t
 } jr_esc_tab{};
 
 
-void json_encode(std::string &_out, const arena_rating_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const arena_rating_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"score\":";
 {
@@ -355,7 +355,7 @@ unsigned int json_decode(std::vector<arena_rating_t> &json_reflectobj,const std:
     }
          
 
-void json_encode(std::string &_out, const arena_item_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const arena_item_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"id\":";
 {
@@ -622,7 +622,7 @@ std::string json_encode(const std::vector<arena_item_t> &json_reflectobj, bool e
         }
             
 
-void json_encode(std::string &_out, const arena_item_t_view_t &v, bool escape_json)
+void json_encode(std::string &_out, const arena_item_t_view_t &v, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"id\":";
 {
@@ -1247,7 +1247,7 @@ unsigned int json_decode(std::vector<arena_item_t> &json_reflectobj,const std::s
     }
          
 
-void json_encode(std::string &_out, const arena_response_t &json_reflectobj, bool escape_json)
+void json_encode(std::string &_out, const arena_response_t &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
 _out += "{\"items\":";
 _out += "[";

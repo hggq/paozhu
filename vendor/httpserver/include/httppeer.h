@@ -379,7 +379,19 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         std::atomic<std::uint64_t> send_reserved{0};
         std::uint64_t send_pos = 0;            // 当前正文偏移，补读后归零
         std::string send_content;
-        bool is_send_content        = false;
+        // 正文来源判别字节：三源互斥，读方按它选源，不再靠 is_send_content/body_ref
+        // 两字段的优先级隐式拼状态——残留字段没被选中就是死数据，不会劫持下一次发送。
+        enum : unsigned char
+        {
+            src_out      = 0,  // 发 peer->output
+            src_content  = 10, // 发 send_content（压缩后的控制器输出）
+            src_body_ref = 20  // 发 body_ref（静态缓存零拷贝正文）
+        };
+        unsigned char is_send_type = src_out;
+        // 静态缓存正文的零拷贝引用：指向全局 static_mem_cache 发布的 shared_ptr 正文。
+        // 数据由这个指针独立钉住，peer 在发送环里跨轮存活期间，缓存条目换版/清表都不
+        // 影响在途响应；出环回池（reset）时随指针一同归还。
+        std::shared_ptr<const std::string> body_ref;
         std::atomic<bool> headers_sent           = false;
         bool refill_pending         = false;
         bool refill_running         = false;

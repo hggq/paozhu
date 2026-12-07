@@ -429,24 +429,28 @@ asio::awaitable<void> httpserver::http2_send_response(std::shared_ptr<httppeer> 
     {
         peer->compress = 0;
         peer->length(peer->output.size());
-        peer->h2s().is_send_content = false;
+        peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
     }
     else if (peer->compress == 0)
     {
         http2_compress_output(peer, peer->h2s().send_content, clen);
-        peer->h2s().is_send_content = !peer->h2s().send_content.empty();
+        peer->h2s().is_send_type = peer->h2s().send_content.empty()
+                                       ? httppeer::h2send_state_t::src_out
+                                       : httppeer::h2send_state_t::src_content;
     }
     else
     {
-        peer->length(peer->output.size());
-        peer->h2s().is_send_content = false;
+        peer->length(peer->h2s().body_ref ? peer->h2s().body_ref->size() : peer->output.size());
+        peer->h2s().is_send_type = peer->h2s().body_ref ? httppeer::h2send_state_t::src_body_ref
+                                                        : httppeer::h2send_state_t::src_out;
     }
 
     auto sess = peer->socket_session;
     if (!sess)
         co_return;
     if (peer->h2s().headers_sent.load(std::memory_order_acquire) &&
-        peer->output.empty() && peer->h2s().send_content.empty() && !peer->h2file)
+        peer->output.empty() && peer->h2s().send_content.empty() &&
+        !peer->h2s().body_ref && !peer->h2file)
     {
         co_await sess->async_http2_send_data_payload(peer, std::string_view(), HTTP2_DATA_END_STREAM);
     }
@@ -607,30 +611,22 @@ asio::awaitable<void> httpserver::http2_send_file_range(std::shared_ptr<httppeer
 asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> peer, const std::string &etag, const std::string &content_type)
 {
     // 304 无正文，END_STREAM 在 HEADERS 上（make_http2_header 对 304 不写 CL）。
+    // L1 压缩命中路进这里时 compress 已被置 1/2，而头生成器不看状态码，必须清掉，
+    // 否则 304 会带 Content-Encoding（RFC 9110 §15.4.5 禁止）。
+    peer->compress = 0;
     peer->status(304);
     peer->length(0);
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     peer->type(content_type);
     peer->output.clear();
-    peer->h2s().is_send_content = false;
+    peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
     auto sess = peer->socket_session;
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
 }
 namespace
 {
-// 双 codec 变体的姊妹缓存路径：主变体 ".br" ↔ ".gzip" 互换。
-// Sibling L2 path for the other codec: ".br" <-> ".gzip".
-inline std::string static_cache_sibling_name(const std::string &main_name, unsigned char main_type)
-{
-    if (main_type == 17 && main_name.size() >= 3 && main_name.compare(main_name.size() - 3, 3, ".br") == 0)
-        return main_name.substr(0, main_name.size() - 3) + ".gzip";
-    if (main_type == 16 && main_name.size() >= 5 && main_name.compare(main_name.size() - 5, 5, ".gzip") == 0)
-        return main_name.substr(0, main_name.size() - 5) + ".br";
-    return std::string();
-}
-
 // 压缩缓存落盘：临时文件 + rename，0600 —— 并发首访不会读到半截或 0 字节文件；
 // 写坏或 rename 失败只丢自己的临时文件，已存在的缓存留着不动（同源文件同 ETag，
 // 谁先到内容都一样）。目录是 0700（见 http2_co_send_compress 里的 fs::permissions），
@@ -698,11 +694,8 @@ struct http2_compress_job
     std::string content_type;
     std::string etag;
     std::string content;
-    // 双压变体：主 codec 之外的另一种压缩结果（16 gzip / 17 br，0 表示没有），
-    // 供调用方补挂 L1；随作业回池时清空。
-    // Dual-codec variant body (16 gzip / 17 br, 0 = absent) for the caller's L1 attach.
-    std::string alt_content;
-    unsigned char alt_type = 0;
+    // 静态缓存原始体引用：非空即代表正文已在内存，压缩直接读它，省一次源文拷贝。
+    std::shared_ptr<const std::string> src_raw;
     unsigned long long content_length = 0;
     std::unique_ptr<std::FILE, int (*)(FILE *)> fp{nullptr, std::fclose};
     unsigned char type = 0;
@@ -811,38 +804,6 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                     {
                         job.type = peer->state.br ? 17 : 16;
                         cache_ok = true;
-                        // 小文件命中顺手把姊妹变体也读进来：两种 codec 一起交给调用方挂
-                        // L1，Accept-Encoding 不同的下个请求就是纯内存命中，不再多一趟磁盘。
-                        // 姊妹文件缺失或读失败都不影响本次命中，主变体照常发送。
-                        // A small-file hit also pulls in the sibling variant so both codecs reach
-                        // L1: the next request from a client with the other Accept-Encoding is a
-                        // pure memory hit instead of another disk round-trip. Best effort — an
-                        // absent or unreadable sibling still leaves the main hit intact.
-                        std::error_code sib_ec;
-                        const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
-                        if (!sib_name.empty() && fs::exists(sib_name, sib_ec))
-                        {
-                            std::unique_ptr<std::FILE, int (*)(FILE *)> sfp(std::fopen(sib_name.c_str(), "rb"), std::fclose);
-                            if (sfp)
-                            {
-                                fseek(sfp.get(), 0, SEEK_END);
-                                long long sib_len = ftell(sfp.get());
-                                fseek(sfp.get(), 0, SEEK_SET);
-                                if (sib_len > 0 && static_cast<std::size_t>(sib_len) <= STATIC_MEM_MAX_FILE_SIZE)
-                                {
-                                    job.alt_content.resize(static_cast<std::size_t>(sib_len));
-                                    if (std::fread(job.alt_content.data(), 1, static_cast<std::size_t>(sib_len), sfp.get()) ==
-                                        static_cast<std::size_t>(sib_len))
-                                    {
-                                        job.alt_type = (job.type == 17) ? 16 : 17;
-                                    }
-                                    else
-                                    {
-                                        job.alt_content.clear();
-                                    }
-                                }
-                            }
-                        }
                     }
                     else
                     {
@@ -880,12 +841,6 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         if (source_length >= CONST_HTTP_STATIC_CACHE_REFRESH_MIN_SIZE)
         {
             static_cache_touch_file(job.file_name);
-            // 姊妹变体随主文件一起续龄：否则主文件被反复命中留着、姊妹文件先被扫掉，
-            // 重启后一次请求补不满 L1 两槽，另一种编码还得重压一遍。
-            // The sibling ages with the main file: otherwise the sweeper collects it while
-            // the main one survives repeated hits, and after a restart the other codec must
-            // recompress instead of refilling both L1 slots in one request.
-            static_cache_touch_file(static_cache_sibling_name(job.file_name, peer->state.br ? 17 : 16));
         }
         co_return;
     }
@@ -898,8 +853,8 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         }
 
         long long file_size = static_cast<long long>(job.content_length);
-        std::shared_ptr<const std::string> src_raw;
-        if (!job.fp.get() && !job.content.empty())
+        std::shared_ptr<const std::string> src_raw = job.src_raw;
+        if (!src_raw && !job.fp.get() && !job.content.empty())
             src_raw = std::make_shared<const std::string>(std::move(job.content));
         job.content.clear();
 
@@ -970,80 +925,10 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
             job.type           = 16;
         }
 
-        // 双压：主变体压成功后顺手把另一种 codec 也压出来，两份一起落 L2。
-        // 小文件（src_raw 在内存）的 alt 还会交调用方挂 L1；大文件（fp 流源）只落盘
-        // ——产物超过 L1 上限，调用方 mem_entry 为空，attach 天然被挡住。主变体失败
-        // 已带原文 co_return，这里 alt 失败只留空槽，绝不影响本次响应。
-        // Dual compression: once the main variant succeeds, compress the sibling codec too and
-        // persist both to L2. For small files (src_raw in memory) the caller also attaches the
-        // alt into L1; for large files (fp source) it is disk-only — the body exceeds the L1
-        // cap and the caller's mem_entry is null, so the attach is naturally skipped. A main
-        // failure already returned with the identity body; an alt failure only leaves the slot
-        // empty and never affects this response.
-        if (job.type == 16 || job.type == 17)
-        {
-            const bool want_br = (job.type == 16);// 主 gzip → alt br；主 br → alt gzip
-            auto astep = co_await co_pool_run_step(
-                [fp = job.fp.get(), file_size, src_raw, want_br]() -> std::string
-            {
-                std::string out;
-                if (src_raw)
-                {
-                    if (want_br)
-                    {
-                        if (!brotli_encode(*src_raw, out) || out.empty())
-                            return std::string();
-                    }
-                    else if (compress(src_raw->data(), src_raw->size(), out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
-                    {
-                        return std::string();
-                    }
-                }
-                else
-                {
-                    if (!fp)
-                        return std::string();
-                    // 主变体那趟已把文件读到 EOF，姊妹变体从文件头重读。MSVC 的 <cstdio>
-                    // 把 fseek 宏重映射为 _fseeki64，std::fseek 在其上编不过，与既有代码同形不带 std::。
-                    // The main pass read this FILE to EOF; the sibling re-reads from the start.
-                    // Plain fseek: MSVC's <cstdio> remaps the name to _fseeki64, so std::fseek
-                    // does not compile there — same spelling as the existing calls in this file.
-                    fseek(fp, 0, SEEK_SET);
-                    if (want_br)
-                    {
-                        if (!brotli_encode_file(fp, file_size, out) || out.empty())
-                            return std::string();
-                    }
-                    else if (compress_file(fp, file_size, out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
-                    {
-                        return std::string();
-                    }
-                }
-                return out; });
-            if (!astep.rejected && !astep.eptr && !astep.ret.empty())
-            {
-                job.alt_content = std::move(astep.ret);
-                job.alt_type    = want_br ? 17 : 16;
-            }
-        }
-
-        // 压缩结果落盘（临时文件 + rename，见 static_cache_write_file）；
-        // 姊妹文件不存在才写：alt 压缩期间可能已有线程把它落盘，同源同 ETag 内容一致。
-        // Persist both compressed bodies via static_cache_write_file (temp + rename). The
-        // sibling is written only when absent — another thread may have persisted it during
-        // our alt pass, and same source + same ETag means the first writer's copy is final.
+        // 压缩结果落盘（临时文件 + rename，见 static_cache_write_file）。
         if (job.type == 16 || job.type == 17)
         {
             static_cache_write_file(job.file_name, job.content);
-            if (job.alt_type != 0)
-            {
-                std::error_code sib_ec;
-                const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
-                if (!sib_name.empty() && !fs::exists(sib_name, sib_ec))
-                {
-                    static_cache_write_file(sib_name, job.alt_content);
-                }
-            }
         }
     }
     // 转成了内存型（16/17）就不再读盘：源文件句柄在这里放掉，否则它会一路挂到对象回池，
@@ -1060,7 +945,7 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
 }
 asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> peer)
 {
-    std::shared_ptr<static_mem_entry> mem_entry;
+    std::shared_ptr<const static_mem_entry> mem_entry;
     const bool is_small_file = peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -1088,18 +973,18 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
 
     const std::string etag = make_header_etag(file_length, peer->fileinfo.st_mtime + peer->url.size());
 
-    // Level 1 compressed hit: zero file I/O
+    // Level 1 compressed hit: zero file I/O，正文指针直接交给发送环，省一次拷贝
     if (mem_entry && peer->method != static_cast<unsigned char>(HEAD_METHOD::HEAD) &&
         (peer->state.br || peer->state.gzip) &&
         file_ext.size() > 0 && mime_compress.contains(file_ext))
     {
-        bool l1_hit = false;
-        if (peer->state.br && mem_entry->has_br)
-        { peer->compress = 2; l1_hit = true; }
-        else if (peer->state.gzip && mem_entry->has_gzip)
-        { peer->compress = 1; l1_hit = true; }
+        std::shared_ptr<const std::string> l1_body;
+        if (peer->state.br && mem_entry->br_body)
+        { peer->compress = 2; l1_body = mem_entry->br_body; }
+        else if (peer->state.gzip && mem_entry->gzip_body)
+        { peer->compress = 1; l1_body = mem_entry->gzip_body; }
 
-        if (l1_hit)
+        if (l1_body)
         {
             if (peer->etag == etag)
             {
@@ -1110,9 +995,12 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             peer->type(content_type);
             peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", etag);
-            peer->output = (peer->compress == 2) ? mem_entry->br_body : mem_entry->gzip_body;
-            peer->length(peer->output.size());
-            co_await http2_send_response(peer);
+            peer->length(l1_body->size());
+            peer->h2s().body_ref  = std::move(l1_body);
+            peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
+            auto sess = peer->socket_session;
+            if (sess)
+                sess->http2_send_queue_add(peer);
             co_return;
         }
     }
@@ -1131,7 +1019,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         peer->length(file_length);
         peer->type(content_type);
         peer->output.clear();
-        peer->h2s().is_send_content = false;
+        peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
         auto sess = peer->socket_session;
         if (sess)
             sess->http2_send_queue_add(peer);
@@ -1139,7 +1027,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     }
 
     // Level 1 raw hit, no compression needed or compression skipped
-    if (mem_entry && !((peer->state.gzip || peer->state.br) &&
+    if (mem_entry && mem_entry->raw && !((peer->state.gzip || peer->state.br) &&
         file_length > 0 && file_length < 16877216 &&
         file_ext.size() > 0 && mime_compress.contains(file_ext) && etag.size() > 0))
     {
@@ -1150,8 +1038,8 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             peer->set_header("accept-ranges", "bytes");
         peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
         peer->set_header("etag", etag);
-        peer->output = mem_entry->raw;
-        peer->h2s().is_send_content = false;
+        peer->h2s().body_ref = mem_entry->raw;
+        peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
         auto sess = peer->socket_session;
         if (sess)
             sess->http2_send_queue_add(peer);
@@ -1183,48 +1071,54 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         job.content_type   = content_type;
         job.etag           = etag;
         if (mem_entry)
-            job.content = mem_entry->raw;
+            job.src_raw = mem_entry->raw;
         else
             job.fp.reset(fp.release());
         co_await http2_co_send_compress(peer, job);
 
+        std::shared_ptr<const std::string> cached_body;
         if (mem_entry)
         {
-            if (job.type == 17 && !mem_entry->has_br)
-                static_mem_attach_br(mem_entry, job.content);
-            else if (job.type == 16 && !mem_entry->has_gzip)
-                static_mem_attach_gzip(mem_entry, job.content);
-            // 双压出的另一变体同挂 L1（copy —— job.content 还要留着发送）。
-            // Attach the dual-compressed sibling too (copy — job.content is still sent).
-            if (job.alt_type == 17 && !mem_entry->has_br)
-                static_mem_attach_br(mem_entry, job.alt_content);
-            else if (job.alt_type == 16 && !mem_entry->has_gzip)
-                static_mem_attach_gzip(mem_entry, job.alt_content);
+            if (job.type == 17)
+                cached_body = static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, std::move(job.content));
+            else if (job.type == 16)
+                cached_body = static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, std::move(job.content));
         }
 
         peer->status(200);
-        peer->length(job.content_length);
         peer->type(content_type);
         if (peer->compress == 0)
             peer->set_header("accept-ranges", "bytes");
         peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
         peer->set_header("etag", etag);
 
-        if (job.type == 16 || job.type == 17)
+        if (cached_body)
+        {
+            peer->h2s().body_ref = std::move(cached_body);
+            peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
+            peer->length(peer->h2s().body_ref->size());
+            auto sess = peer->socket_session;
+            if (sess)
+                sess->http2_send_queue_add(peer);
+        }
+        else if (job.type == 16 || job.type == 17)
         {
             peer->output = std::move(job.content);
             co_await http2_send_response(peer);
         }
         else if (mem_entry && !job.fp.get())
         {
-            peer->output = std::move(job.content);
-            peer->h2s().is_send_content = false;
+            // 压缩失败回退原文：直接用缓存里的 raw，省掉 co_send_compress 里那份拷贝
+            peer->h2s().body_ref = mem_entry->raw;
+            peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
+            peer->length(peer->h2s().body_ref->size());
             auto sess = peer->socket_session;
             if (sess)
                 sess->http2_send_queue_add(peer);
         }
         else
         {
+            peer->length(job.content_length);
             co_await http2_send_file(peer, std::move(job.fp), 0, job.content_length);
         }
         co_return;
@@ -1250,7 +1144,7 @@ asio::awaitable<void> httpserver::http2_send_status_content(std::shared_ptr<http
     peer->type("text/html; charset=utf-8");
     const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
     peer->output = head ? std::string() : bodycontent;
-    peer->h2s().is_send_content = false;
+    peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
     auto sess = peer->socket_session;
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
@@ -1417,7 +1311,7 @@ asio::awaitable<void> httpserver::send_cors_domain(std::shared_ptr<httppeer> pee
         // 预检响应空正文，END_STREAM 在 HEADERS 上。
         peer->compress = 0;
         peer->output.clear();
-        peer->h2s().is_send_content = false;
+        peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
         auto sess = peer->socket_session;
         if (sess)
             sess->http2_send_queue_add(peer);
@@ -1931,6 +1825,8 @@ asio::awaitable<void> httpserver::http1_co_send_304(std::shared_ptr<httppeer> pe
 {
 
     DEBUG_LOG("http1_send_file:status 304");
+    // 同 h2：L1 命中路已置 compress，304 不得声明载荷编码
+    peer->compress = 0;
     peer->status(304);
     peer->length(0);
     peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
@@ -1950,7 +1846,8 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
     http1_send_queue_pool &send_queue_obj = get_http1_send_queue_pool();
     auto send_file_obj               = send_queue_obj.get_cache_ptr();
 
-    std::shared_ptr<static_mem_entry> mem_entry;
+    std::shared_ptr<const static_mem_entry> mem_entry;
+    std::shared_ptr<const std::string> cached_body;
     const bool is_small_file = peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -1971,16 +1868,15 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
         std::string fext = get_fileext(peer->sendfilename);
         if (fext.size() > 0 && mime_compress.contains(fext))
         {
-            bool l1_hit = false;
-            if (peer->state.br && mem_entry->has_br)
-            { peer->compress = 2; l1_hit = true; }
-            else if (peer->state.gzip && mem_entry->has_gzip)
-            { peer->compress = 1; l1_hit = true; }
+            std::shared_ptr<const std::string> l1_body;
+            if (peer->state.br && mem_entry->br_body)
+            { peer->compress = 2; l1_body = mem_entry->br_body; }
+            else if (peer->state.gzip && mem_entry->gzip_body)
+            { peer->compress = 1; l1_body = mem_entry->gzip_body; }
 
-            if (l1_hit)
+            if (l1_body)
             {
                 send_file_obj->peer           = peer;
-                send_file_obj->content_length = mem_entry->file_size;
                 send_file_obj->file_ext       = fext;
                 send_file_obj->content_type.clear();
                 if (auto mime_iter = mime_map.find(fext); mime_iter != mime_map.end())
@@ -1997,14 +1893,13 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                 }
 
                 if (peer->compress == 2)
-                { send_file_obj->type = 17; send_file_obj->content = mem_entry->br_body; }
+                    send_file_obj->type = 17;
                 else
-                { send_file_obj->type = 16; send_file_obj->content = mem_entry->gzip_body; }
-                send_file_obj->content_length = send_file_obj->content.size();
+                    send_file_obj->type = 16;
+                send_file_obj->content_length = l1_body->size();
 
                 co_await http1_send_file_header(peer, peer_session, send_file_obj);
-                co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
-                send_file_obj->content.clear();
+                co_await peer_session->async_send_writer(send_file_obj->header, *l1_body);
                 send_queue_obj.back_cache_ptr(std::move(send_file_obj));
                 co_return;
             }
@@ -2079,18 +1974,12 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                         if (send_file_obj->etag.size() > 0)
                         {
                             if (mem_entry)
-                                send_file_obj->content = mem_entry->raw;
+                                send_file_obj->src_raw = mem_entry->raw;
                             co_await http2_co_send_compress(peer, *send_file_obj);
-                            if (mem_entry && send_file_obj->type == 17 && !mem_entry->has_br)
-                                static_mem_attach_br(mem_entry, send_file_obj->content);
-                            else if (mem_entry && send_file_obj->type == 16 && !mem_entry->has_gzip)
-                                static_mem_attach_gzip(mem_entry, send_file_obj->content);
-                            // 双压出的另一变体同挂 L1（copy —— content 还要留着发送）。
-                            // Attach the dual-compressed sibling too (copy — content is still sent).
-                            if (mem_entry && send_file_obj->alt_type == 17 && !mem_entry->has_br)
-                                static_mem_attach_br(mem_entry, send_file_obj->alt_content);
-                            else if (mem_entry && send_file_obj->alt_type == 16 && !mem_entry->has_gzip)
-                                static_mem_attach_gzip(mem_entry, send_file_obj->alt_content);
+                            if (mem_entry && send_file_obj->type == 17)
+                                cached_body = static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, std::move(send_file_obj->content));
+                            else if (mem_entry && send_file_obj->type == 16)
+                                cached_body = static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, std::move(send_file_obj->content));
                         }
                     }
                 }
@@ -2105,10 +1994,9 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                 co_return;
             }
 
-            if (send_file_obj->type == 1 && mem_entry && !send_file_obj->fp.get() && send_file_obj->current_num == 0)
+            if (send_file_obj->type == 1 && mem_entry && mem_entry->raw && !send_file_obj->fp.get() && send_file_obj->current_num == 0)
             {
-                send_file_obj->content = mem_entry->raw;
-                co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
+                co_await peer_session->async_send_writer(send_file_obj->header, *mem_entry->raw);
             }
             else if (send_file_obj->type == 1)
             {
@@ -2190,8 +2078,11 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
             }
             else
             {
-                // 内存压缩体（type 16/17）：头与正文一次 gather 写出
-                co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
+                // 内存压缩体（type 16/17）：头与正文一次 gather 写出；L1 命中时直接发缓存指针
+                if (cached_body)
+                    co_await peer_session->async_send_writer(send_file_obj->header, *cached_body);
+                else
+                    co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
             }
         }
         else
@@ -3514,7 +3405,11 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 auto &peer = *it;
                 auto &state = peer->h2s();
                 if (state.refill_pending || state.refill_running) continue;
-                const auto content_size = state.is_send_content ? state.send_content.size() : peer->output.size();
+                const auto content_size = state.is_send_type == httppeer::h2send_state_t::src_content
+                    ? state.send_content.size()
+                    : (state.is_send_type == httppeer::h2send_state_t::src_body_ref
+                           ? state.body_ref->size()
+                           : peer->output.size());
                 const bool sendable = !state.stream_is_dead && !state.rst_pending &&
                                       !state.completion_done && !peer->isclose.load(std::memory_order_relaxed);
                 const bool needs_data = sendable && state.headers_sent.load(std::memory_order_acquire) &&
@@ -3570,9 +3465,11 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
 
                 state.in_batch = true;
                 batch_reserved[i] = 0;
-                const std::string_view content = state.is_send_content
+                const std::string_view content = state.is_send_type == httppeer::h2send_state_t::src_content
                                                      ? std::string_view(state.send_content)
-                                                     : std::string_view(peer->output);
+                                                     : (state.is_send_type == httppeer::h2send_state_t::src_body_ref
+                                                            ? std::string_view(*state.body_ref)
+                                                            : std::string_view(peer->output));
                 const bool has_more_file = peer->h2file && peer->h2file->remaining > 0;
                 const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
                 const bool end_on_headers = head ||
@@ -3647,9 +3544,11 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     continue;
                 if (!state.in_batch) continue;
                 state.in_batch = false;
-                const std::string_view content = state.is_send_content
+                const std::string_view content = state.is_send_type == httppeer::h2send_state_t::src_content
                                                      ? std::string_view(state.send_content)
-                                                     : std::string_view(peer->output);
+                                                     : (state.is_send_type == httppeer::h2send_state_t::src_body_ref
+                                                            ? std::string_view(*state.body_ref)
+                                                            : std::string_view(peer->output));
                 const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
                 if (head || state.send_pos >= content.size())
                 {

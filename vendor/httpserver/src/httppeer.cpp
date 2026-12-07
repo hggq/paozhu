@@ -2466,7 +2466,8 @@ void httppeer::h2send_state_t::reset()
     send_reserved.store(0, std::memory_order_relaxed);
     send_pos = 0;
     send_content.clear();
-    is_send_content = false;
+    is_send_type = src_out;
+    body_ref.reset();
     headers_sent.store(false, std::memory_order_release);
     refill_pending = false;
     refill_running = false;

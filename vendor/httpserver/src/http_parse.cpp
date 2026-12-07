@@ -3103,8 +3103,8 @@ void httpparse::post_multipart_itemcontent(bool isfilefull)
     bool         cd_found      = false;
 
     {
-        unsigned int header_count = 0;
-        unsigned int header_bytes = 0;
+        unsigned int part_header_count = 0;
+        unsigned int header_bytes      = 0;
         for (;;)
         {
             keyname_field.clear();
@@ -3137,7 +3137,7 @@ void httpparse::post_multipart_itemcontent(bool isfilefull)
                 break;
             }
             header_bytes += static_cast<unsigned int>(keyname_field.size()) + 2;
-            if (header_bytes > 1024 || ++header_count > 17)
+            if (header_bytes > 1024 || ++part_header_count > 17)
             {
                 error = 40059;
                 return;
