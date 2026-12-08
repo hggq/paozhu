@@ -1935,6 +1935,11 @@ std::string client_session::getremoteip()
 
         return "";
     }
+    // getpeername 只取一次：同一次调用已经把端口带回来了，别再发一遍。
+    if (client_port <= 1)
+    {
+        client_port = ep.port();
+    }
     asio::ip::address addr = ep.address();
     if (addr.is_v6())
     {

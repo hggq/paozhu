@@ -4212,7 +4212,9 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
         DEBUG_LOG("client_http2_loop");
         std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
         peer_session->time_limit.store(timeid());
+#ifndef BENCHMARK
         peer->client_ip = peer_session->getremoteip();
+#endif
         // 这个 peer 只用于连接级错误时的提示响应。必须绑定 socket_session：
         // 发送侧第一步就查 socket_session 是否为空，未绑定会直接把作业回收，
         // 403 正文永远发不出去（只剩 GOAWAY）。
@@ -8779,12 +8781,16 @@ asio::awaitable<void> httpserver::acceptDispatch(
         else
             peer_session->socket->set_option(asio::ip::tcp::no_delay(true));
 
+#ifndef BENCHMARK
+        // 压测档没有任何读取点：访问日志、限流、错误归属都在 #ifndef BENCHMARK 内，
+        // 这里每连接付一次 getpeername + inet_ntop + string 分配却没人消费。
         peer_session->getremoteip();
         if (peer_session->isclose)
             co_return;
         peer_session->getremoteport();
         if (peer_session->isclose)
             co_return;
+#endif
 
         peer_session->time_begin = timeid();
         accept_count_guard count_guard(isssl ? total_http2_count : total_http1_count);
