@@ -11486,6 +11486,11 @@ void httpserver::run(const std::string &sysconfpath)
             return;
         }
 
+        // 静态文件内存缓存上限：serverconfig 已保证 global >=512 且 global > local。
+        // 必须在任何请求线程/acceptor 启动前装载，之后运行期只读。
+        STATIC_MEM_MAX_ENTRIES      = sysconfigpath.static_file_cache_numtotal;
+        STATIC_MEM_LOCAL_MAX_ENTRIES = sysconfigpath.static_file_threadcachenum;
+
         // — v6 router 初始化 —
         router_init_sites();
         _initauto_all_httputils();

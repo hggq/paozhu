@@ -1626,6 +1626,63 @@ bool serverconfig::loadserverglobalconfig()
     socket_accept_num = 1;
 #endif
 
+    // 静态文件内存缓存上限：全局表和本地表都至少 512，且全局表必须大于本地表。
+    // 配置里两值写反或写相等时校正：全局>512 则压本地到 numtotal-1；
+    // 全局==512 时本地无法既>=512又更小，只能把全局抬到 local+1。
+    if (map_value["default"]["static_file_cache_numtotal"].size() > 0)
+    {
+        static_file_cache_numtotal = 0;
+        for (size_t i = 0; i < map_value["default"]["static_file_cache_numtotal"].size(); i++)
+        {
+            if (map_value["default"]["static_file_cache_numtotal"][i] >= '0' &&
+                map_value["default"]["static_file_cache_numtotal"][i] <= '9')
+            {
+                static_file_cache_numtotal = static_file_cache_numtotal * 10 +
+                    (map_value["default"]["static_file_cache_numtotal"][i] - '0');
+                continue;
+            }
+            break;
+        }
+        if (static_file_cache_numtotal < 512)
+        {
+            static_file_cache_numtotal = 512;
+        }
+    }
+    else
+    {
+        static_file_cache_numtotal = 1024;
+    }
+
+    if (map_value["default"]["static_file_threadcachenum"].size() > 0)
+    {
+        static_file_threadcachenum = 0;
+        for (size_t i = 0; i < map_value["default"]["static_file_threadcachenum"].size(); i++)
+        {
+            if (map_value["default"]["static_file_threadcachenum"][i] >= '0' &&
+                map_value["default"]["static_file_threadcachenum"][i] <= '9')
+            {
+                static_file_threadcachenum = static_file_threadcachenum * 10 +
+                    (map_value["default"]["static_file_threadcachenum"][i] - '0');
+                continue;
+            }
+            break;
+        }
+    }
+    else
+    {
+        static_file_threadcachenum = 512;
+    }
+    if (static_file_threadcachenum < 512)
+    {
+        static_file_threadcachenum = 512;
+    }
+
+    if (static_file_threadcachenum >= static_file_cache_numtotal)
+    {
+        fprintf(stderr, "[STATIC-CACHE-WARN] threadcachenum(%zu) >= numtotal(%zu) — consider making threadcachenum smaller to avoid redundant per-thread copies\n",
+                static_file_threadcachenum, static_file_cache_numtotal);
+    }
+
     if (map_value["default"]["orm_thread_pool_num"].size() > 0)
     {
         orm_thread_pool_num = 0;

@@ -3,6 +3,7 @@
 #define FRAME_SERVERCONFIG_H
 #include <string>
 #include <string_view>
+#include <cstddef>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -178,6 +179,10 @@ class serverconfig
     unsigned int ioc_thread_num      = 4;// HTTP/ORM 共用 io_context 个数硬上限，最小 1
     unsigned int orm_thread_pool_num = 0;// ORM 自托管线程池线程数，0 use hardware_concurrency()
     unsigned int ocsp_interval_time  = 14400;
+
+    // 静态文件内存缓存上限：全局表和本地 thread_local 表都至少 512，且全局表必须大于本地表。
+    std::size_t static_file_cache_numtotal = 1024;
+    std::size_t static_file_threadcachenum = 512;
 
     std::vector<unsigned short> http_port;
     std::vector<unsigned short> https_port;
