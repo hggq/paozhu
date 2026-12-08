@@ -176,27 +176,27 @@ namespace http
         reg_raw("", "/admin/addcataloguepost", admin_islogin, nullptr, admin_addcataloguepost, nullptr, 0, 0, 0, ""); // controller/src/admin/category.cpp:41
         reg_raw("", "/admin/editcataloguepost", admin_islogin, nullptr, admin_editcataloguepost, nullptr, 0, 0, 0, ""); // controller/src/admin/category.cpp:77
         reg_raw("", "/admin/deletecatalogue", admin_islogin, nullptr, admin_deletecatalogue, nullptr, 0, 0, 0, ""); // controller/src/admin/category.cpp:92
-        reg_raw("", "/admin/login", admin_csrf_issue, nullptr, admin_login, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:90
-        reg_raw("", "/admin/loginpost", admin_csrf_check, nullptr, admin_loginpost, nullptr, 0, 60, 5, ""); // controller/src/admin/main.cpp:98
-        reg_raw("", "/admin/logout", nullptr, nullptr, admin_logout, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:216
-        reg_raw("", "/admin/islogin", nullptr, nullptr, admin_islogin, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:231
-        reg_raw("", "/admin/isloginjson", nullptr, nullptr, admin_isloginjson, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:242
-        reg_raw("", "/admin/main", admin_islogin, nullptr, admin_main, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:256
-        reg_raw("", "/admin/welcome", admin_islogin, nullptr, admin_welcome, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:269
-        reg_raw("", "/admin/siteinfo", admin_islogin, nullptr, admin_siteinfo, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:294
-        reg_raw("", "/admin/siteinfopost", admin_islogin, nullptr, admin_siteinfopost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:319
-        reg_raw("", "/admin/footscript", admin_islogin, nullptr, admin_footscript, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:377
-        reg_raw("", "/admin/footscriptpost", admin_islogin, nullptr, admin_footscriptpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:398
-        reg_raw("", "/admin/copyright", admin_islogin, nullptr, admin_copyright, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:441
-        reg_raw("", "/admin/copyrightpost", admin_islogin, nullptr, admin_copyrightpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:462
-        reg_raw("", "/admin/sitelogo", admin_islogin, nullptr, admin_sitelogo, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:505
-        reg_raw("", "/admin/sitelogopost", admin_islogin, nullptr, admin_sitelogopost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:527
-        reg_raw("", "/admin/sitebannerpost", admin_islogin, nullptr, admin_sitebannerpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:713
-        reg_raw("", "/admin/userinfo", admin_islogin, nullptr, admin_userinfo, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:899
-        reg_raw("", "/admin/editpassword", admin_islogin, nullptr, admin_editpassword, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:939
-        reg_raw("", "/admin/editpwdpost", admin_islogin, nullptr, admin_editpwdpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:948
-        reg_raw("", "/admin/favicon", admin_islogin, nullptr, admin_favicon, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:1020
-        reg_raw("", "/admin/faviconpost", admin_islogin, nullptr, admin_faviconpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:1028
+        reg_raw("", "/admin/login", admin_csrf_issue, nullptr, admin_login, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:50
+        reg_raw("", "/admin/loginpost", admin_csrf_check, nullptr, admin_loginpost, nullptr, 0, 60, 5, ""); // controller/src/admin/main.cpp:58
+        reg_raw("", "/admin/logout", nullptr, nullptr, admin_logout, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:176
+        reg_raw("", "/admin/islogin", nullptr, nullptr, admin_islogin, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:191
+        reg_raw("", "/admin/isloginjson", nullptr, nullptr, admin_isloginjson, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:202
+        reg_raw("", "/admin/main", admin_islogin, nullptr, admin_main, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:216
+        reg_raw("", "/admin/welcome", admin_islogin, nullptr, admin_welcome, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:229
+        reg_raw("", "/admin/siteinfo", admin_islogin, nullptr, admin_siteinfo, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:254
+        reg_raw("", "/admin/siteinfopost", admin_islogin, nullptr, admin_siteinfopost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:279
+        reg_raw("", "/admin/footscript", admin_islogin, nullptr, admin_footscript, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:337
+        reg_raw("", "/admin/footscriptpost", admin_islogin, nullptr, admin_footscriptpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:358
+        reg_raw("", "/admin/copyright", admin_islogin, nullptr, admin_copyright, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:401
+        reg_raw("", "/admin/copyrightpost", admin_islogin, nullptr, admin_copyrightpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:422
+        reg_raw("", "/admin/sitelogo", admin_islogin, nullptr, admin_sitelogo, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:465
+        reg_raw("", "/admin/sitelogopost", admin_islogin, nullptr, admin_sitelogopost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:487
+        reg_raw("", "/admin/sitebannerpost", admin_islogin, nullptr, admin_sitebannerpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:673
+        reg_raw("", "/admin/userinfo", admin_islogin, nullptr, admin_userinfo, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:859
+        reg_raw("", "/admin/editpassword", admin_islogin, nullptr, admin_editpassword, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:899
+        reg_raw("", "/admin/editpwdpost", admin_islogin, nullptr, admin_editpwdpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:908
+        reg_raw("", "/admin/favicon", admin_islogin, nullptr, admin_favicon, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:980
+        reg_raw("", "/admin/faviconpost", admin_islogin, nullptr, admin_faviconpost, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:988
         reg_raw("", "/admin/marbrand", admin_islogin, nullptr, admin_marbrand, nullptr, 0, 0, 0, ""); // controller/src/admin/marbrand.cpp:10
         reg_raw("", "/admin/brandaddpost", admin_islogin, nullptr, admin_brandaddpost, nullptr, 0, 0, 0, ""); // controller/src/admin/marbrand.cpp:85
         reg_raw("", "/admin/deletebrand", admin_islogin, nullptr, admin_deletebrand, nullptr, 0, 0, 0, ""); // controller/src/admin/marbrand.cpp:119

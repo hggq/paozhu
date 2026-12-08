@@ -1831,29 +1831,22 @@ std::string httppeer::make_http2_header(unsigned char flag_code, bool index_head
     DEBUG_LOG("make_http2_header end");
     return http2header;
 }
-// 302 Location 跳转：代替原来的 meta refresh HTML 拼接。
-// meta refresh 的 gourl 直接进属性值（含 " 就能闭合），msg 直接进 <h3>（含 <script> 就能注入）
-// 两处都无转义，是典型反射型 XSS 汇聚点。改成纯 302 响应后：
-//   - Location 只需要 CRLF strip + scheme 白名单校验（防 javascript:/data: 协议注入、防响应拆分）
-//   - 彻底不需要 msg（302 响应 body 被浏览器忽略）
-// 比审计报告建议的"URL 白名单 + 百分号编码 + html_escape"方案更干净、更符合 HTTP 规范（RFC 7231）。
-// 302 Location redirect instead of a meta-refresh HTML page. The old implementation
-// concatenated user-supplied gourl straight into an attribute and msg into <h3>, both
-// without escaping — a classic reflected-XSS sink. With a plain 302 we only need
-// CRLF stripping + a scheme allowlist, and msg is dropped entirely (302 bodies are ignored).
+// meta refresh redirect with scheme allowlist + HTML escape.
+// 保留历史上的延迟跳转（second）和提示文字（msg），同时对 gourl 做 scheme
+// 白名单校验（拒绝 javascript:/data: 等），对 gourl 和 msg 都做 html_escape
+// 转义（防属性注入和标签注入）。
+// Meta-refresh redirect with scheme allowlist + HTML escape: keeps the old-style
+// delay (second) and visible message (msg), while guarding the URL with a scheme
+// allowlist and escaping both gourl/msg before concatenation.
 void httppeer::goto_url(const std::string &gourl, unsigned char second, const std::string &msg)
 {
-    (void)second; // 302 是即时跳转，不用延迟
-    (void)msg;    // 302 响应 body 被浏览器忽略，msg 彻底没用
-
     std::string safe_url = strip_crlf(gourl);
 
     // scheme / 路径白名单校验，只接受：
     //   - 以 / 开头的站内相对路径
     //   - http:// 或 https://
     // 拒绝 javascript:, data:, file:, //（协议相对 URL，仍有钓鱼风险）等。
-    // Allowlist only: site-relative paths, http://, https://. Reject javascript:,
-    // data:, file:, protocol-relative //... and anything else.
+    // Allowlist only: site-relative paths, http://, https://.
     bool ok = false;
     if (!safe_url.empty())
     {
@@ -1861,16 +1854,9 @@ void httppeer::goto_url(const std::string &gourl, unsigned char second, const st
         {
             ok = true;
         }
-        else if (safe_url.size() >= 8 &&
-                 (safe_url[0] == 'h' || safe_url[0] == 'H') &&
-                 (safe_url[1] == 't' || safe_url[1] == 'T') &&
-                 (safe_url[2] == 't' || safe_url[2] == 'T') &&
-                 (safe_url[3] == 'p' || safe_url[3] == 'P') &&
-                 safe_url[4] == ':' &&
-                 safe_url[5] == '/' &&
-                 safe_url[6] == '/')
+        else if (str_casecmp_pre(safe_url, "http://") ||
+                 str_casecmp_pre(safe_url, "https://"))
         {
-            // http://... 或 https://...
             ok = true;
         }
     }
@@ -1881,9 +1867,24 @@ void httppeer::goto_url(const std::string &gourl, unsigned char second, const st
         safe_url = "/";
     }
 
-    set_header("Location", safe_url);
-    status(302);
-    output.clear();
+    // gourl 写进 meta refresh 的 content="...url=X" 属性值里，html_escape
+    // 转义掉 " < > & 等字符，防属性逃逸注入。msg 写进 <h3> 标签体里，同样转义。
+    // Both gourl (attribute) and msg (tag body) are HTML-escaped before concat.
+    std::string escaped_url = html_escape(safe_url);
+    std::string escaped_msg = html_escape(msg);
+
+    output.append("<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"");
+    output.append(std::to_string(second));
+    output.append(";url=");
+    output.append(escaped_url);
+    output.append("\"></head><body>");
+    if (!escaped_msg.empty())
+    {
+        output.append("<div style=\"margin-top:20px;margin-left:auto;margin-right:auto;width:60%\"><h3>");
+        output.append(escaped_msg);
+        output.append("</h3></div>");
+    }
+    output.append("</body></html>");
 }
 
 httppeer &httppeer::operator<<(obj_val &a)
