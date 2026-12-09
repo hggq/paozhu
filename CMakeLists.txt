@@ -16,6 +16,14 @@ project(Paozhu_web_framework
   LANGUAGES CXX
 )
 
+# GCC 12 and older miscompile the C++20 coroutine paths used by the server.
+# Fail at configure time instead of producing a binary that fails at run time.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+  message(FATAL_ERROR
+    "Paozhu requires GCC 13 or newer: GCC 12 and older have a coroutine miscompile "
+    "that breaks the server at run time. Detected GCC ${CMAKE_CXX_COMPILER_VERSION}.")
+endif()
+
 # ---- Set the default build type to Debug ----
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build type" FORCE)
