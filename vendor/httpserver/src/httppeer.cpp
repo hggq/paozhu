@@ -2479,6 +2479,7 @@ void httppeer::h2send_state_t::reset()
     rst_error_code = 0;
     completion_done = false;
     send_queued = false;
+    send_aborted = false;
     in_batch = false;
     pool_returned = false;
     // control_frames_pending / end_stream_queued / recv_window 不在这里清：正文回退
@@ -2650,9 +2651,6 @@ void httppeer::clear()
 
     user_code_handler_call.clear();
     flow_method.reset();
-    // H1 peer 级发送标记在每条同步请求结束/彻底回池时复位；已入队的 peer
-    // 由 H1 writer 自己复位，不走这里。
-    h1send.reset();
 }
 
 void httppeer::reset_for_reuse()

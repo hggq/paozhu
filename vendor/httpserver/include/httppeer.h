@@ -405,6 +405,8 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         // 所以必须是 atomic。relaxed 即可：闸只收窄竞态窗口，账目闭环靠 exchange。
         std::atomic<bool> completion_done        = false;
         bool send_queued            = false;
+        // HTTP/1 peer queue reuses this state too: handler 异常时标记放弃发送。
+        bool send_aborted           = false;
         bool in_batch               = false;
         // 已交回本连接池 idle：入队即移交后同一 peer 有两个归还点，靠它挡住第二次归还。
         bool pool_returned          = false;
@@ -416,20 +418,6 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         void reset();
     };
     h2send_state_t h2send;
-    // HTTP/1 peer-level 发送状态：只有「已入队」和「放弃发送」两个标记。
-    // 正常的 H1 响应在 http1loop 里已经完整拼进 output，消费者只负责写出。
-    struct h1send_state_t
-    {
-        bool send_queued = false;
-        bool send_aborted = false;
-        void reset()
-        {
-            send_queued = false;
-            send_aborted = false;
-        }
-    };
-    h1send_state_t h1send;
-    h1send_state_t &h1s() { return h1send; }
     // 块的唯一入口：内置成员，对象与块同生共死，析构即一起释放——不再有「peer 已销毁、
     // 块还被人 pin 着」的两段生命周期。发送环消费者与 ThreadPool 写者经残留 weak_ptr
     // 访问「已回池复用」的 peer 时读到的就是复位后的账本（见 ring_client_http2_send_loop

@@ -3214,7 +3214,7 @@ void httpserver::add_nullptrlog(const std::string &logstrb)
 bool client_session::h1_send_queue_add(std::shared_ptr<httppeer> peer)
 {
     // 只在连接 strand 上调用；http1loop 已经填好 peer->output。
-    if (!peer || peer->h1s().send_queued || peer->h1s().send_aborted ||
+    if (!peer || peer->h2s().send_queued || peer->h2s().send_aborted ||
         isclose.load(std::memory_order_acquire) || iserror.load(std::memory_order_acquire) ||
         h1_closing.load(std::memory_order_acquire))
     {
@@ -3223,7 +3223,7 @@ bool client_session::h1_send_queue_add(std::shared_ptr<httppeer> peer)
 
     httppeer *raw = peer.get();
     h1_send_queue.push_back(std::move(peer));
-    raw->h1s().send_queued = true;
+    raw->h2s().send_queued = true;
     wake_ring_consumer();
     return true;
 }
@@ -3255,18 +3255,20 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 peer_session->h1_send_queue.pop_front();
                 continue;
             }
-            if (peer->h1s().send_aborted)
+            if (peer->h2s().send_aborted)
             {
                 peer_session->h1_send_queue.pop_front();
                 clear_peer_data(peer);
-                peer->h1s().reset();
+                peer->h2s().send_queued = false;
+                peer->h2s().send_aborted = false;
                 continue;
             }
             if (peer->output.empty())
             {
                 peer_session->h1_send_queue.pop_front();
                 clear_peer_data(peer);
-                peer->h1s().reset();
+                peer->h2s().send_queued = false;
+                peer->h2s().send_aborted = false;
                 continue;
             }
 
@@ -3285,7 +3287,8 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
 
             peer_session->h1_send_queue.pop_front();
             clear_peer_data(peer);
-            peer->h1s().reset();
+            peer->h2s().send_queued = false;
+            peer->h2s().send_aborted = false;
         }
     }
     catch (const std::exception &e)
@@ -3310,7 +3313,8 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
         if (peer)
         {
             clear_peer_data(peer);
-            peer->h1s().reset();
+            peer->h2s().send_queued = false;
+            peer->h2s().send_aborted = false;
         }
     }
     DEBUG_LOG("ring_send_http1_loop exit ");
@@ -4226,7 +4230,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
 #endif
                 // clear() 会把 readoffset 归零，先记下本次解析真正吃掉的字节数
                 unsigned int consumed = http1pre->readoffset;
-                const bool queued = peer->h1s().send_queued;
+                const bool queued = peer->h2s().send_queued;
                 http1pre->clear();
                 if (queued)
                 {
