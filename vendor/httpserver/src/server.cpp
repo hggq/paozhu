@@ -3913,6 +3913,38 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
     return i;
 }
 
+// H1 responses now go through the per-connection send ring.  On a closing
+// response, give the single writer a bounded chance to drain before stop()
+// cancels the socket; keep the same 2 s budget used by the WebSocket path.
+static asio::awaitable<void> h1_drain_send_ring(std::shared_ptr<client_session> peer_session)
+{
+    if (!peer_session->send_ring_queue)
+    {
+        co_return;
+    }
+    asio::steady_timer timer(peer_session->strand_);
+    for (unsigned int i = 0; i < 200; ++i)
+    {
+        if (peer_session->iserror.load(std::memory_order_acquire))
+        {
+            co_return;
+        }
+        if (peer_session->send_ring_queue->head_.load(std::memory_order_acquire) ==
+                peer_session->send_ring_queue->tail_.load(std::memory_order_acquire) &&
+            peer_session->send_ring_queue->bytes.load(std::memory_order_acquire) == 0)
+        {
+            co_return;
+        }
+        timer.expires_after(std::chrono::milliseconds(10));
+        asio::error_code ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (ec)
+        {
+            co_return;
+        }
+    }
+}
+
 asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned int readnum, std::shared_ptr<client_session> peer_session)
 {
     try
@@ -3939,6 +3971,12 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         http1pre->setpeer(peer);
         peer_session->httpv = 1;
         peer->httpv         = 1;
+        if (!peer_session->send_ring_queue)
+        {
+            auto &ring_pool = get_send_ring_pool();
+            peer_session->send_ring_queue = ring_pool.get_cache_ptr();
+            asio::co_spawn(peer_session->strand_, ring_client_send_loop(peer_session), asio::detached);
+        }
 
         for (;;)
         {
@@ -6890,9 +6928,9 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
                 }
                 else if (client_type_num == 3)
                 {
-                    // h1 loop 的契约是「返回 3 == 本连接不再复用」：响应字节已在 loop 里
-                    // co_await 到 async_send_writer 写完，这里关连接不会吞正文。
-                    // 重复调用安全：stop() 靠 socket->is_open() 兜住，已关就是空操作。
+                    // H1 responses are queued on the send ring now; drain the
+                    // bounded backlog before stop() cancels the socket.
+                    co_await h1_drain_send_ring(peer_session);
                     peer_session->stop();
                     co_return;
                 }
