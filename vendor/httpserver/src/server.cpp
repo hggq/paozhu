@@ -3355,6 +3355,9 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                         q->bytes.store(0, std::memory_order_relaxed);
                     q->head_.store(upto, std::memory_order_release);
                 }
+                // A producer parked in h1_wait_send_space is waiting for exactly
+                // this head_/bytes advance; wake it outside send_mutex.
+                peer_session->wake_ring_consumer();
 
                 if (sendbuf.empty())
                 {

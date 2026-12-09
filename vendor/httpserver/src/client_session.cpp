@@ -1493,6 +1493,36 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
 // WebSocket/MQTT/raw-socket paths.  The ring has a single consumer, so
 // response ordering is preserved while the request coroutine can continue
 // parsing the next pipelined request instead of waiting for the socket.
+// When the ring is full, park on the same continuation slot that the plain
+// ring consumer uses; the consumer wakes it after advancing head_/bytes.
+// No timer is involved, so the idle path pays nothing.
+static asio::awaitable<size_t> h1_wait_send_space(std::shared_ptr<client_session> self)
+{
+    auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
+                       std::shared_ptr<client_session> in_session) mutable
+    {
+        {
+            std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+            in_session->user_code_handler_call.push_back(std::move(handler));
+        }
+        bool ready = false;
+        {
+            std::unique_lock lk(in_session->send_ring_queue->send_mutex);
+            auto *q = in_session->send_ring_queue.get();
+            ready = in_session->isclose.load(std::memory_order_acquire) ||
+                    in_session->iserror.load(std::memory_order_acquire) ||
+                    (q->has_size() < q->capacity_ - 1 &&
+                     q->bytes.load(std::memory_order_relaxed) < SEND_RING_BYTE_LIMIT);
+        }
+        if (ready)
+        {
+            in_session->wake_ring_consumer();
+        }
+    };
+    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(
+        initiate, asio::use_awaitable_t<>{}, self);
+}
+
 static asio::awaitable<unsigned int> h1_queue_write(std::shared_ptr<client_session> self,
                                                      std::string_view msg)
 {
@@ -1507,14 +1537,7 @@ static asio::awaitable<unsigned int> h1_queue_write(std::shared_ptr<client_sessi
         {
             co_return 0;
         }
-        asio::steady_timer timer(self->strand_);
-        timer.expires_after(std::chrono::milliseconds(1));
-        asio::error_code wait_ec;
-        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, wait_ec));
-        if (wait_ec)
-        {
-            co_return 0;
-        }
+        co_await h1_wait_send_space(self);
     }
     co_return static_cast<unsigned int>(msg.size());
 }
