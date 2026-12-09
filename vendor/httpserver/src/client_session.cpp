@@ -1496,7 +1496,8 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
 // When the ring is full, park on the same continuation slot that the plain
 // ring consumer uses; the consumer wakes it after advancing head_/bytes.
 // No timer is involved, so the idle path pays nothing.
-static asio::awaitable<size_t> h1_wait_send_space(std::shared_ptr<client_session> self)
+static asio::awaitable<size_t> h1_wait_send_space(std::shared_ptr<client_session> self,
+                                                    asio::use_awaitable_t<> h = {})
 {
     auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
                        std::shared_ptr<client_session> in_session) mutable
@@ -1519,8 +1520,7 @@ static asio::awaitable<size_t> h1_wait_send_space(std::shared_ptr<client_session
             in_session->wake_ring_consumer();
         }
     };
-    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(
-        initiate, asio::use_awaitable_t<>{}, self);
+    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, self);
 }
 
 static asio::awaitable<unsigned int> h1_queue_write(std::shared_ptr<client_session> self,
