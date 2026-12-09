@@ -267,6 +267,11 @@ class client_session : public std::enable_shared_from_this<client_session>
     mutable std::mutex h2_send_window_mutex;
 
     std::list<std::shared_ptr<httppeer>> http2_send_queue;
+    // H1 peer 级发送队列：只在连接 strand 上 push/pop，无锁。
+    std::list<std::shared_ptr<httppeer>> h1_send_queue;
+    bool h1_consumer_started = false;
+    std::atomic_bool h1_closing{false};
+    bool h1_send_queue_add(std::shared_ptr<httppeer> peer);
 
     // true = peer 已入发送环，所有权就此移交，调用方不得再读写它；
     // false = 未入队（已排队/死流/连接收尾中），peer 仍归调用方处置。

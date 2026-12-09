@@ -2650,6 +2650,9 @@ void httppeer::clear()
 
     user_code_handler_call.clear();
     flow_method.reset();
+    // H1 peer 级发送标记在每条同步请求结束/彻底回池时复位；已入队的 peer
+    // 由 H1 writer 自己复位，不走这里。
+    h1send.reset();
 }
 
 void httppeer::reset_for_reuse()

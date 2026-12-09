@@ -2627,10 +2627,20 @@ asio::awaitable<size_t> httpserver::co_client_session_task(std::shared_ptr<clien
         // 它先入环则这里看到非空、立刻自唤；它后入环则它那边取得刚登记的续体。
         // 两条路都封死了，不需要超时兜底。关闭判据一起复查，否则 stop 先到会把续体留到这。
         bool has_item = false;
+        if (in_session->send_ring_queue)
         {
             std::unique_lock lk(in_session->send_ring_queue->send_mutex);
             has_item = in_session->send_ring_queue->head_.load(std::memory_order_acquire) !=
                            in_session->send_ring_queue->tail_.load(std::memory_order_acquire) ||
+                       !in_session->h1_send_queue.empty() ||
+                       in_session->h1_closing.load(std::memory_order_acquire) ||
+                       in_session->half_close || in_session->isclose || in_session->iserror;
+        }
+        else
+        {
+            // H1 peer queue does not allocate the plain byte ring.
+            has_item = !in_session->h1_send_queue.empty() ||
+                       in_session->h1_closing.load(std::memory_order_acquire) ||
                        in_session->half_close || in_session->isclose || in_session->iserror;
         }
         if (has_item)
@@ -3027,90 +3037,24 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
             std::string htmlcontent = peer->make_http1_header();
             htmlcontent.append("\r\n");
             wrotetoclient = true;
+            // 普通动态响应走 peer 级 H1 发送队列：这里只负责把完整响应
+            // 拼进 peer->output 并入队，socket 写出交给唯一 writer。
+            // Connection: close 仍走同步路径，避免请求循环先退出时丢尾部。
             if (peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD))
             {
-                // HEAD：头已带 Content-Length，不写 body（RFC 9110 §9.3.2）
-#ifdef BENCHMARK
-                if (!peer_session->isssl)
-                {
-                    auto *sock = peer_session->socket.get();
-                    if (sock != nullptr && htmlcontent.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
-                    {
-                        asio::error_code ec;
-                        if (!sock->non_blocking())
-                        {
-                            sock->non_blocking(true, ec);
-                        }
-                        if (!ec)
-                        {
-                            std::size_t written = sock->write_some(asio::buffer(htmlcontent.data(), htmlcontent.size()), ec);
-                            if (written == htmlcontent.size())
-                            {
-                                DEBUG_LOG("---  http1 head fast-path --------");
-                                clear_peer_data(peer);
-                                co_return;
-                            }
-                            if (written > 0)
-                            {
-                                co_await asio::async_write(*sock, asio::buffer(htmlcontent.data() + written, htmlcontent.size() - written), asio::use_awaitable);
-                                clear_peer_data(peer);
-                                co_return;
-                            }
-                        }
-                    }
-                }
-#endif
-                co_await peer_session->async_send_writer(htmlcontent);
+                // HEAD：只写头，不带 body（RFC 9110 §9.3.2）
+                peer->output = std::move(htmlcontent);
             }
-#ifdef BENCHMARK
-            else if (!peer_session->isssl)
-            {
-                auto *sock = peer_session->socket.get();
-                auto total = htmlcontent.size() + peer->output.size();
-                if (sock != nullptr && total <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
-                {
-                    asio::error_code ec;
-                    if (!sock->non_blocking())
-                    {
-                        sock->non_blocking(true, ec);
-                    }
-                    if (!ec)
-                    {
-                        // 头 + 体一次 writev，不拼合并缓冲；剩余按落点自己切
-                        const std::size_t hsz = htmlcontent.size();
-                        const std::size_t bsz = peer->output.size();
-                        std::size_t hn = sock->write_some(
-                            std::array<asio::const_buffer, 2>{
-                                asio::const_buffer(htmlcontent.data(), hsz),
-                                asio::const_buffer(peer->output.data(), bsz)},
-                            ec);
-                        if (hn > 0)
-                        {
-                            // 一个偏移定出两段剩余，零长度段由 asio 跳过，补发只此一种形状
-                            if (hn < hsz + bsz)
-                            {
-                                const std::size_t hoff = hn < hsz ? hn : hsz;
-                                const std::size_t boff = hn - hoff;
-                                co_await asio::async_write(*sock,
-                                    std::array<asio::const_buffer, 2>{
-                                        asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
-                                        asio::const_buffer(peer->output.data() + boff, bsz - boff)},
-                                    asio::use_awaitable);
-                            }
-                            DEBUG_LOG("---  http1 output fast-path --------");
-                            clear_peer_data(peer);
-                            co_return;
-                        }
-                        // hn == 0：没进内核，整段落回发送环
-                    }
-                }
-                co_await peer_session->async_send_writer(htmlcontent, peer->output);
-            }
-#endif
             else
             {
-                co_await peer_session->async_send_writer(htmlcontent, peer->output);
+                htmlcontent.append(peer->output);
+                peer->output = std::move(htmlcontent);
             }
+            if (peer->state.keepalive && peer_session->h1_send_queue_add(peer))
+            {
+                co_return;
+            }
+            co_await peer_session->async_send_writer(peer->output);
             DEBUG_LOG("---  http1 output send --------");
             clear_peer_data(peer);
         }
@@ -3265,6 +3209,112 @@ void httpserver::add_nullptrlog(const std::string &logstrb)
     std::unique_lock<std::mutex> lock(log_mutex);
     error_loglist.emplace_back(log_item);
     lock.unlock();
+}
+
+bool client_session::h1_send_queue_add(std::shared_ptr<httppeer> peer)
+{
+    // 只在连接 strand 上调用；http1loop 已经填好 peer->output。
+    if (!peer || peer->h1s().send_queued || peer->h1s().send_aborted ||
+        isclose.load(std::memory_order_acquire) || iserror.load(std::memory_order_acquire) ||
+        h1_closing.load(std::memory_order_acquire))
+    {
+        return false;
+    }
+
+    httppeer *raw = peer.get();
+    h1_send_queue.push_back(std::move(peer));
+    raw->h1s().send_queued = true;
+    wake_ring_consumer();
+    return true;
+}
+
+// HTTP/1 peer 队列的唯一 writer。生产者在 http1loop 里把完整的
+// peer->output 拼好并 h1_send_queue_add()，这里一次写一个 peer，写完后
+// clear_peer_data()，shared_ptr 离开局部作用域时由 peer 池的 deleter 回池。
+asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_session> peer_session)
+{
+    try
+    {
+        while (!isstop)
+        {
+            if (peer_session->h1_send_queue.empty())
+            {
+                if (peer_session->h1_closing.load(std::memory_order_acquire) ||
+                    peer_session->isclose.load(std::memory_order_acquire) ||
+                    peer_session->iserror.load(std::memory_order_acquire))
+                {
+                    break;
+                }
+                co_await co_client_session_task(peer_session);
+                continue;
+            }
+
+            auto peer = peer_session->h1_send_queue.front();
+            if (!peer)
+            {
+                peer_session->h1_send_queue.pop_front();
+                continue;
+            }
+            if (peer->h1s().send_aborted)
+            {
+                peer_session->h1_send_queue.pop_front();
+                clear_peer_data(peer);
+                peer->h1s().reset();
+                continue;
+            }
+            if (peer->output.empty())
+            {
+                peer_session->h1_send_queue.pop_front();
+                clear_peer_data(peer);
+                peer->h1s().reset();
+                continue;
+            }
+
+            if (peer_session->isssl)
+            {
+                co_await asio::async_write(*peer_session->sslsocket,
+                                           asio::const_buffer(peer->output.data(), peer->output.size()),
+                                           asio::use_awaitable);
+            }
+            else
+            {
+                co_await asio::async_write(*peer_session->socket,
+                                           asio::const_buffer(peer->output.data(), peer->output.size()),
+                                           asio::use_awaitable);
+            }
+
+            peer_session->h1_send_queue.pop_front();
+            clear_peer_data(peer);
+            peer->h1s().reset();
+        }
+    }
+    catch (const std::exception &e)
+    {
+        DEBUG_LOG("ring_send_http1_loop exception %s", e.what());
+        peer_session->h1_closing.store(true, std::memory_order_release);
+        peer_session->isclose = true;
+        peer_session->iserror = true;
+    }
+    catch (...)
+    {
+        peer_session->h1_closing.store(true, std::memory_order_release);
+        peer_session->isclose = true;
+        peer_session->iserror = true;
+    }
+
+    // 收尾：队列里剩余的 peer 全部清场回池，不能让连接销毁时还攥着引用。
+    while (!peer_session->h1_send_queue.empty())
+    {
+        auto peer = peer_session->h1_send_queue.front();
+        peer_session->h1_send_queue.pop_front();
+        if (peer)
+        {
+            clear_peer_data(peer);
+            peer->h1s().reset();
+        }
+    }
+    DEBUG_LOG("ring_send_http1_loop exit ");
+    co_return;
 }
 
 // WebSocket、MQTT client 和 Socket client 共用的发送循环。
@@ -3918,17 +3968,23 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
     try
     {
         std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
-        // 提前绑定当前连接：CORS 预检在 http1loop 之前就会用它回包，无条件覆盖池化 peer 可能残留的旧连接。
-        // Bind the current session early: the CORS preflight writes before http1loop, and this overwrites any stale one.
-        peer->socket_session = peer_session;
+        // 连接入口和每个「已入队」请求之后都用同一套端点绑定；CORS/回包前
+        // peer->socket_session 必须已经指向当前连接。
+        auto bind_h1_peer = [&](std::shared_ptr<httppeer> &item) {
+            item->socket_session = peer_session;
+#ifndef BENCHMARK
+            item->client_ip      = peer_session->getremoteip();
+            // 四个端点字段在连接入口绑一次。getlocalip()/getlocalport() 要查 socket，
+            // 不能放进每请求的分支；池化复用后也不能靠「server_port 还是 0」来判断该不该绑。
+            item->server_ip   = peer_session->getlocalip();
+            item->client_port = peer_session->getremoteport();
+            item->server_port = peer_session->getlocalport();
+#endif
+            item->httpv = 1;
+        };
+        bind_h1_peer(peer);
 #ifndef BENCHMARK
         peer_session->time_limit.store(timeid());
-        peer->client_ip      = peer_session->getremoteip();
-        // 四个端点字段在连接入口绑一次。getlocalip()/getlocalport() 要查 socket，
-        // 不能放进每请求的分支；池化复用后也不能靠「server_port 还是 0」来判断该不该绑。
-        peer->server_ip   = peer_session->getlocalip();
-        peer->client_port = peer_session->getremoteport();
-        peer->server_port = peer_session->getlocalport();
 #endif
         std::unique_ptr<httpparse> http1pre = std::make_unique<httpparse>();
 
@@ -3938,7 +3994,11 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         [[maybe_unused]] unsigned int single_link_count = 1;
         http1pre->setpeer(peer);
         peer_session->httpv = 1;
-        peer->httpv         = 1;
+        if (!peer_session->h1_consumer_started)
+        {
+            peer_session->h1_consumer_started = true;
+            asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
+        }
 
         for (;;)
         {
@@ -4166,8 +4226,21 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
 #endif
                 // clear() 会把 readoffset 归零，先记下本次解析真正吃掉的字节数
                 unsigned int consumed = http1pre->readoffset;
+                const bool queued = peer->h1s().send_queued;
                 http1pre->clear();
-                peer->clear();
+                if (queued)
+                {
+                    // 这个 peer 已经交给 H1 writer，不能在请求循环里 clear()；
+                    // 换一个干净 peer 继续解析下一条 pipeline 请求。
+                    peer.reset();
+                    peer = acquire_peer(peer_session->ioc_index);
+                    bind_h1_peer(peer);
+                    http1pre->setpeer(peer);
+                }
+                else
+                {
+                    peer->clear();
+                }
                 peer_session->time_limit.store(timeid());
                 single_link_count++;
                 // 同一个包里没被吃掉的字节，是本条连接的下一条请求：read_some 固定从下标 0
