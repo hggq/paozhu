@@ -3267,6 +3267,88 @@ void httpserver::add_nullptrlog(const std::string &logstrb)
     lock.unlock();
 }
 
+// HTTP/1.1 writer: take exactly one response frame at a time from the plain
+// send ring.  bytes is decremented after the socket write completes, so the
+// close path can wait for a fully drained ring instead of racing an in-flight
+// batch.  The continuation slot is shared with h1_wait_send_space().
+asio::awaitable<void> httpserver::http1_send_loop(std::shared_ptr<client_session> peer_session)
+{
+    try
+    {
+        while (!isstop && !peer_session->iserror.load(std::memory_order_acquire))
+        {
+            std::string frame;
+            bool ring_empty = false;
+            unsigned long long frame_bytes = 0;
+            {
+                std::unique_lock lk(peer_session->send_ring_queue->send_mutex);
+                auto *q = peer_session->send_ring_queue.get();
+                const unsigned char h = q->head_.load(std::memory_order_acquire);
+                const unsigned char t = q->tail_.load(std::memory_order_acquire);
+                if (h == t)
+                {
+                    ring_empty = true;
+                    if (peer_session->isclose.load(std::memory_order_acquire) ||
+                        peer_session->half_close)
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    frame = std::move(q->data[h]);
+                    frame_bytes = frame.size();
+                    q->head_.store(static_cast<unsigned char>((h + 1) & (q->capacity_ - 1)),
+                                   std::memory_order_release);
+                }
+            }
+
+            if (ring_empty)
+            {
+                co_await co_client_session_task(peer_session);
+                if (isstop) break;
+                continue;
+            }
+            if (frame.empty())
+            {
+                peer_session->wake_ring_consumer();
+                continue;
+            }
+
+            if (peer_session->isssl)
+            {
+                co_await asio::async_write(*peer_session->sslsocket,
+                                           asio::const_buffer(frame.data(), frame.size()),
+                                           asio::use_awaitable);
+            }
+            else
+            {
+                co_await asio::async_write(*peer_session->socket,
+                                           asio::const_buffer(frame.data(), frame.size()),
+                                           asio::use_awaitable);
+            }
+            // Only now is the frame really on the wire; h1_drain_send_ring()
+            // checks bytes == 0 before it lets stop() close the socket.
+            auto *q = peer_session->send_ring_queue.get();
+            const auto left = q->bytes.load(std::memory_order_relaxed);
+            if (left >= frame_bytes)
+                q->bytes.fetch_sub(frame_bytes, std::memory_order_relaxed);
+            else
+                q->bytes.store(0, std::memory_order_relaxed);
+            peer_session->wake_ring_consumer();
+        }
+        co_return;
+    }
+    catch (const std::exception &e)
+    {
+        DEBUG_LOG("http1_send_loop std::exception %s", e.what());
+        peer_session->iserror = true;
+        peer_session->isclose = true;
+    }
+    DEBUG_LOG("http1_send_loop exit ");
+    co_return;
+}
+
 // WebSocket、MQTT client 和 Socket client 共用的发送循环。
 // 从普通协议共用发送环按 FIFO 取头，写入后前移 head_；
 // 不执行 HTTP/2 的控制帧优先、peer 轮转、死流复查和窗口补量。
@@ -3978,7 +4060,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         {
             auto &ring_pool = get_send_ring_pool();
             peer_session->send_ring_queue = ring_pool.get_cache_ptr();
-            asio::co_spawn(peer_session->strand_, ring_client_send_loop(peer_session), asio::detached);
+            asio::co_spawn(peer_session->strand_, http1_send_loop(peer_session), asio::detached);
         }
 
         for (;;)
