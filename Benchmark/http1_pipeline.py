@@ -135,7 +135,8 @@ def _worker(args: argparse.Namespace, stop: threading.Event, stats: Stats) -> No
             try:
                 sock.sendall(request * args.pipeline)
             except OSError:
-                stats.errors += 1
+                if not stop.is_set():
+                    stats.errors += 1
                 return
             for _ in range(args.pipeline):
                 if not _read_response(sock, buf, stats):
