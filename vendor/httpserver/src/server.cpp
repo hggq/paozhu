@@ -220,7 +220,7 @@ static void h2_distribute_frames(std::size_t n_peers, unsigned int budget, unsig
     unsigned int remaining = budget;
     for (std::size_t i = 0; i < n_peers; ++i)
     {
-        const std::size_t remaining_peers = n_peers - i;
+        const unsigned int remaining_peers = static_cast<unsigned int>(n_peers - i);
         unsigned int frames = (remaining + remaining_peers - 1) / remaining_peers;
         if ((frames & 1U) != 0) ++frames;
         // 奇偶钳制在 budget 为奇数时会让 frames 超出 remaining，无钳制则 unsigned 回绕；
