@@ -4,6 +4,13 @@
 #include <zlib.h>
 #include <functional>
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include "version.h"
 #include "terminal_color.h"
 #include "cost_define.h"
@@ -215,7 +222,7 @@ static void h2_distribute_frames(std::size_t n_peers, unsigned int budget, unsig
     unsigned int remaining = budget;
     for (std::size_t i = 0; i < n_peers; ++i)
     {
-        const std::size_t remaining_peers = n_peers - i;
+        const unsigned int remaining_peers = static_cast<unsigned int>(n_peers - i);
         unsigned int frames = (remaining + remaining_peers - 1) / remaining_peers;
         if ((frames & 1U) != 0) ++frames;
         // 奇偶钳制在 budget 为奇数时会让 frames 超出 remaining，无钳制则 unsigned 回绕；
@@ -655,7 +662,10 @@ inline void static_cache_write_file(const std::string &final_path, const std::st
         return;
     }
     static std::atomic<unsigned long> tmp_seq{0};
-    std::string cache_tmp = final_path + ".tmp" + std::to_string(tmp_seq.fetch_add(1));
+    // pid + 进程内序号：多个 paozhu 进程共用 temp_path 时不会抢同一个 .tmpN。
+    std::string cache_tmp = final_path + ".tmp" +
+                            get_server_app().process_id_str +
+                            std::to_string(tmp_seq.fetch_add(1));
     std::FILE *wfp        = std::fopen(cache_tmp.c_str(), "wb");
     if (!wfp)
     {
@@ -748,6 +758,25 @@ inline void static_cache_mirror_sibling(const std::shared_ptr<httppeer> &peer, c
         return;
     static_cache_write_file(name, body);
 }
+
+// 首访压缩 single-flight：键为 L2 目标路径（已含 codec 区分），同一时刻同一路径
+// 只放一个协程进压缩段，其余并发请求本次按原文回退、下一请求即命中落盘缓存。
+// 只挂在 miss 路径上，稳态命中（L1/cache_ok）完全不触碰这把锁。
+// 析构在 co_return / 异常展开时都会执行，槽位不残留。
+inline std::mutex h2_compress_inflight_mtx;
+inline std::unordered_set<std::string> h2_compress_inflight;
+struct h2_compress_inflight_guard
+{
+    std::string key;
+    explicit h2_compress_inflight_guard(std::string k) : key(std::move(k)) {}
+    h2_compress_inflight_guard(const h2_compress_inflight_guard &) = delete;
+    h2_compress_inflight_guard &operator=(const h2_compress_inflight_guard &) = delete;
+    ~h2_compress_inflight_guard()
+    {
+        std::lock_guard<std::mutex> lk(h2_compress_inflight_mtx);
+        h2_compress_inflight.erase(key);
+    }
+};
 } // namespace
 
 // 框架侧 L2 压缩缓存写入口（声明见 static_mem_cache.hpp）。
@@ -795,27 +824,28 @@ struct http2_compress_job
     unsigned char type = 0;
 };
 template <typename JobT>
-asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job)
+asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job,
+                                                         bool l2_already_missed)
 {
 
     server_loaclvar &static_server_var = get_server_global_var();
-    if (static_server_var.static_file_compress_cache == false)
-    {
-        co_return;
-    }
-
-    if (static_server_var.temp_path.empty())
-    {
-        co_return;
-    }
+    // static_file_compress_cache 只管 L2 磁盘落盘（temp/statichtml 读写）：关闭时
+    // 照样压成 br/gzip 发送，只是不落盘——>512KB 或 L1 关闭的请求会每请求重压。
+    // 压缩发送总开关是 send_compress_enable（server.h 成员），在 h1/h2 loop 入口
+    // （prefetch_routing 之前）清掉 state.br/gzip，所有 "需要压缩" 判定自然短路，这里不会被调到。
+    // L2 disk cache switch: compression still happens and is sent; only persistence
+    // (and the fp-streaming hit that needs the file on disk) is skipped.
+    const bool l2_disk = static_server_var.static_file_compress_cache &&
+        !static_server_var.temp_path.empty();
 
     // L2 磁盘缓存路径：纯文件系统语义键（hash(abs_path) + stat 版本戳），
     // 与 HTTP etag 解耦。热身入口和运行时请求都能用文件路径直接算出同一个键。
     // L2 disk cache path: filesystem-semantics key (hash(abs_path) + stat version).
     // Decoupled from HTTP etag; warm-up and runtime compute the same key from file path.
+    const bool want_br = peer->state.br;
+    peer->compress = want_br ? 2 : (peer->state.gzip ? 1 : 0);
+    if (l2_disk)
     {
-        const bool want_br = peer->state.br;
-        peer->compress = want_br ? 2 : (peer->state.gzip ? 1 : 0);
         job.file_name = static_cache_l2_path(
             static_server_var.temp_path, peer->sendfilename, peer->fileinfo, want_br);
     }
@@ -823,13 +853,17 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
     // 失败就当没有缓存，压缩结果照样在内存里发出去，只是不落盘。
     // Create all intermediate dirs with 0700 (compressed copies of possibly 0600 private files).
     std::error_code cache_ec;
-    fs::path cache_dir = fs::path(job.file_name).parent_path();
-    if (!fs::exists(cache_dir, cache_ec))
+    fs::path paths;
+    if (l2_disk)
     {
-        fs::create_directories(cache_dir, cache_ec);
-        fs::permissions(cache_dir, fs::perms::owner_all, fs::perm_options::replace, cache_ec);
+        fs::path cache_dir = fs::path(job.file_name).parent_path();
+        if (!fs::exists(cache_dir, cache_ec))
+        {
+            fs::create_directories(cache_dir, cache_ec);
+            fs::permissions(cache_dir, fs::perms::owner_all, fs::perm_options::replace, cache_ec);
+        }
+        paths = job.file_name;
     }
-    fs::path paths = job.file_name;
 
     // 命中成功会把 content_length 覆盖成“压缩后缓存文件的长度”，先存源文件长度。
     // A hit overwrites content_length with the cached (compressed) size below; keep the
@@ -837,7 +871,10 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
     const unsigned long long source_length = job.content_length;
 
     bool cache_ok = false;
-    if (fs::exists(paths, cache_ec))
+    // 调用方已按 L1 codec → L2 → 源旁查过；只有“L2 确认不存在或不可用”才跳过
+    // 这里的 exists。L2 存在但超过内存上限时调用方会传 false，让下面的 fp 流式命中
+    // 继续生效。路径仍要算出来供压缩结果落盘。
+    if (l2_disk && !l2_already_missed && fs::exists(paths, cache_ec))
     {
         // If a compressed cache file already exists, return directly.
         std::unique_ptr<std::FILE, int (*)(FILE *)> fp(std::fopen(job.file_name.c_str(), "rb"), std::fclose);
@@ -858,16 +895,31 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                 {
                     job.content.resize(static_cast<std::size_t>(file_length));
                     std::size_t nread = std::fread(job.content.data(), 1, static_cast<std::size_t>(file_length), fp.get());
-                    if (nread == static_cast<std::size_t>(file_length))
+                    if (nread == static_cast<std::size_t>(file_length) &&
+                        static_cache_compressed_body_intact(job.content, peer->state.br, source_length))
                     {
                         job.type = peer->state.br ? 17 : 16;
                         cache_ok = true;
                     }
                     else
                     {
+                        // 短读或正文校验失败 = L2 缓存文件已损坏（并发覆盖 / 崩溃残留 / 外部截断 / 磁盘坏块）。
+                        // 删掉坏缓存让它落到下面的正常压缩分支重新生成。
+                        // 注意：局部 fp 是 L2 文件句柄，不能赋给 job.fp（job.fp 是调用方
+                        // 传进来的源文件句柄）。还原 content_length 让重压/回退都用源文件语义。
+                        // Short read = corrupted L2 cache; delete and fall through to recompress.
+                        // Local fp is the L2 file — do NOT overwrite job.fp (which is the source
+                        // handle from the caller). Restore content_length so recompression/fallback
+                        // operate on the real source semantics.
+                        // 不变量：源数据必在 job.fp 或 job.src_raw（两个调用点保证），
+                        // 这里的 content 只是压缩产物，清掉不会丢源。
+                        // Invariant: source always lives in job.fp or job.src_raw (guaranteed by
+                        // both call sites); content here is only compressed output, safe to clear.
                         job.content.clear();
-                        job.fp   = std::move(fp);
-                        cache_ok = true;
+                        job.content_length = source_length;
+                        std::error_code ec;
+                        fs::remove(paths, ec);
+                        // L2 的 fp 是局部 unique_ptr，出作用域自动 fclose；job.fp 保持源句柄不变
                     }
                 }
                 else
@@ -914,6 +966,25 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
             peer->compress = 0;
             co_return;
         }
+        // single-flight 键：正常用 L2 路径（天然含源文件+版本戳）；不落盘时
+        // job.file_name 为空，退化到「源路径 + codec」，否则空键会把不同文件的压缩
+        // 互相误伤成"已有在压"。
+        std::string inflight_key = job.file_name;
+        if (inflight_key.empty())
+        {
+            inflight_key = peer->sendfilename;
+            inflight_key += (peer->compress == 2) ? "\x01br" : "\x01gz";
+        }
+        {
+            std::lock_guard<std::mutex> inflight_lk(h2_compress_inflight_mtx);
+            if (!h2_compress_inflight.emplace(inflight_key).second)
+            {
+                // 同目标已有协程在压：本次按原文回退，等它压完/落盘后走缓存命中
+                peer->compress = 0;
+                co_return;
+            }
+        }
+        const h2_compress_inflight_guard inflight_guard(std::move(inflight_key));
 
         long long file_size = static_cast<long long>(job.content_length);
         std::shared_ptr<const std::string> src_raw = job.src_raw;
@@ -1004,17 +1075,19 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         {
             if (job.src_raw)
             {
-                // 磁盘上另一种 L2 已存在则跳过，避免重复压缩
+                // 磁盘上另一种 L2 已存在则跳过，避免重复压缩；不落盘时没有姊妹文件可查，
+                // 直接双压（另一种 codec 至少能挂进 L1）。
                 std::error_code sib_ec;
-                const std::string sib_name = static_cache_sibling_name(job.file_name, job.type);
-                if (!sib_name.empty() && !fs::exists(sib_name, sib_ec))
+                const std::string sib_name = l2_disk
+                    ? static_cache_sibling_name(job.file_name, job.type) : std::string();
+                if (!l2_disk || (!sib_name.empty() && !fs::exists(sib_name, sib_ec)))
                 {
-                    const bool want_br = (job.type == 16);
+                    const bool alt_br = (job.type == 16);
                     auto astep = co_await co_pool_run_step(
-                        [src_raw = job.src_raw, want_br]() -> std::string
+                        [src_raw = job.src_raw, alt_br]() -> std::string
                     {
                         std::string out;
-                        if (want_br)
+                        if (alt_br)
                         {
                             if (!brotli_encode(*src_raw, out) || out.empty())
                                 return std::string();
@@ -1027,16 +1100,16 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                     if (!astep.rejected && !astep.eptr && !astep.ret.empty())
                     {
                         job.alt_content = std::move(astep.ret);
-                        job.alt_type    = want_br ? 17 : 16;
+                        job.alt_type    = alt_br ? 17 : 16;
                     }
                 }
             }
         }
 
-        // 压缩结果落盘；姊妹文件不存在才写（另一个首次请求可能抢先落了盘，同源同 ETag）。
-        // Persist compressed bodies; write sibling only when absent — another concurrent
-        // first-hit may have persisted it first, same source + same ETag means identical content.
-        if (job.type == 16 || job.type == 17)
+        // 压缩结果落盘（仅 l2_disk 开启）；姊妹文件不存在才写（另一个首次请求可能抢先落了盘，
+        // 同源同 ETag 意味着内容一致）。关闭落盘时压缩体只在内存/L1 里发，不碰 temp。
+        // Persist compressed bodies only when L2 disk caching is on.
+        if (l2_disk && (job.type == 16 || job.type == 17))
         {
             static_cache_write_file(job.file_name, job.content);
             if (job.alt_type != 0)
@@ -1066,8 +1139,9 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
 asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> peer)
 {
     std::shared_ptr<const static_mem_entry> mem_entry;
-    // static_file_enable 全局关时不走内存缓存，所有文件走磁盘 fopen 路径（和
-    // >512KB 大文件同一分支）。默认开启，见 server.conf 的 [default] static_file_enable
+    // static_file_enable 控制内存静态缓存（L1 raw/codec）：
+    // 关闭时大文件仍可命中 L2 压缩缓存或源旁兄弟文件，但 mem_entry 保持为空、原文走 fopen。
+    // 默认关闭（无配置键时为 false），shipped server.conf 已设为 1 开启。
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -1197,7 +1271,9 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             if (!tp.empty() && get_server_global_var().static_file_compress_cache)
                 l2_path = static_cache_l2_path(tp, peer->sendfilename, peer->fileinfo, want_br);
         }
-        auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo, want_br, l2_path);
+        bool l2_existed_but_too_big = false;
+        auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo,
+                                                        want_br, l2_path, &l2_existed_but_too_big);
         if (sib_body)
         {
             // 读进来的兄弟压缩体同样落一份 L2 磁盘缓存。
@@ -1227,7 +1303,9 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             job.src_raw = mem_entry->raw;
         else
             job.fp.reset(fp.release());
-        co_await http2_co_send_compress(peer, job);
+        // runtime 已按 L1 codec → L2 → 源旁查过；只有“L2 确实不存在/不可用”才跳过
+        // compress 里的 exists。L2 存在但超过内存上限时仍要进去走 fp 流式命中。
+        co_await http2_co_send_compress(peer, job, !l2_existed_but_too_big);
 
         std::shared_ptr<const std::string> cached_body;
         if (mem_entry)
@@ -1827,6 +1905,15 @@ asio::awaitable<void> httpserver::http2loop(std::shared_ptr<httppeer> peer)
         if (peer->isclose.load(std::memory_order_relaxed))
             co_return;
 
+        // send_compress_enable=0：压缩发送总开关，请求头解析完的最早收口点清掉标志，
+        // 之后路由预查 / 静态三层缓存 / 动态链路看到的全是「客户端不支持压缩」状态。
+        // 语义与 http1loop 同处一致。
+        if (!send_compress_enable)
+        {
+            peer->state.br = false;
+            peer->state.gzip = false;
+        }
+
         serverconfig &sysconfigpath = getserversysconfig();
 
         // sitepath 必须在预查之前定好：带点 URL 的「先落盘」要用它拼出盘上那个文件
@@ -2022,8 +2109,9 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
 
     std::shared_ptr<const static_mem_entry> mem_entry;
     std::shared_ptr<const std::string> cached_body;
-    // static_file_enable 全局关时不走内存缓存，所有文件走磁盘 fopen 路径（和
-    // >512KB 大文件同一分支）。默认开启，见 server.conf 的 [default] static_file_enable
+    // static_file_enable 控制内存静态缓存（L1 raw/codec）：
+    // 关闭时大文件仍可命中 L2 压缩缓存或源旁兄弟文件，但 mem_entry 保持为空、原文走 fopen。
+    // 默认关闭（无配置键时为 false），shipped server.conf 已设为 1 开启。
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -2159,7 +2247,10 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                                     l2_path = static_cache_l2_path(
                                         tp, peer->sendfilename, peer->fileinfo, want_br);
                             }
-                            auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo, want_br, l2_path);
+                            bool l2_existed_but_too_big = false;
+                            auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename,
+                                                                            peer->fileinfo, want_br, l2_path,
+                                                                            &l2_existed_but_too_big);
                             if (sib_body)
                             {
                                 // 读进来的兄弟压缩体同样落一份 L2 磁盘缓存。
@@ -2173,7 +2264,9 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                             {
                                 if (mem_entry)
                                     send_file_obj->src_raw = mem_entry->raw;
-                                co_await http2_co_send_compress(peer, *send_file_obj);
+                                // L2 存在但超过内存上限时不能跳过 exists，否则每请求都会重压。
+                                co_await http2_co_send_compress(peer, *send_file_obj,
+                                                                !l2_existed_but_too_big);
                                 // 同 h2 路径，双压体一次 attach_both 合并发布。
                                 if (mem_entry)
                                 {
@@ -2786,6 +2879,13 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
     std::string excepttext;
     try
     {
+        // send_compress_enable=0：最早收口点清压缩标志，见 http2loop 同处注释
+        if (!send_compress_enable)
+        {
+            peer->state.br = false;
+            peer->state.gzip = false;
+        }
+
         serverconfig &sysconfigpath = getserversysconfig();
 
         // sitepath 必须在预查之前定好：带点 URL 的「先落盘」要用它拼出盘上那个文件
@@ -10531,7 +10631,7 @@ void httpserver::httpwatch_clear_static_cache(unsigned int age_limit)
     fs::file_time_type expire_before = fs::file_time_type::clock::now() - std::chrono::seconds(age_limit);
     unsigned int remove_num          = 0;
 
-    // 两级目录：<root>/<etag[0]>/<etag>.<hash>[.br|.gzip]
+    // 两级目录：<root>/<path_hash[0]>/<path_hash>.<size>_<mtime>[.br|.gzip]
     // Two levels: <root>/<etag[0]>/<etag>.<hash>[.br|.gzip]
     for (const fs::directory_entry &level1 :
          fs::directory_iterator(root, fs::directory_options::skip_permission_denied, errcode))
@@ -11675,6 +11775,13 @@ void httpserver::run(const std::string &sysconfpath)
     {
         isstop = stop_requested.load();
 
+#ifdef _WIN32
+        process_id = static_cast<unsigned int>(::_getpid());
+#else
+        process_id = static_cast<unsigned int>(::getpid());
+#endif
+        process_id_str = std::to_string(process_id) + "_";
+
         // get_client_context_obj 是"首个调用者定型"的单例（默认参数 nullptr）。
         // 必须在任何 acceptor / worker 线程以及配置加载里的无参调用之前，用真 io_context
         // 把它构造出来；否则先到的调用会把 ioc 永久钉成 nullptr，后续 make_strand(*ioc)
@@ -11700,6 +11807,8 @@ void httpserver::run(const std::string &sysconfpath)
         STATIC_MEM_LOCAL_MAX_ENTRIES = sysconfigpath.static_file_threadcachenum;
         // 内存缓存总开关：server.conf [default] static_file_enable=1 开启
         static_file_enable = sysconfigpath.static_file_enable;
+        // 压缩发送总开关：server.conf [default] send_compress_enable，缺键=开启，0/f/F=关闭
+        send_compress_enable = sysconfigpath.send_compress_enable;
 
         // — v6 router 初始化 —
         router_init_sites();

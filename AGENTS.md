@@ -156,7 +156,8 @@ ocsp_intv_time = 14400    ; OCSP update interval (seconds)
 
 ; Session settings
 session_type = 1          ; 0=file 1=memory 2=redis
-static_file_compress_cache = 1  ; Static file compression cache
+static_file_compress_cache = 1  ; L2 disk persistence of compressed bodies only (0 = still compress br/gzip and send, never touch temp/)
+send_compress_enable = 1  ; Master switch for sending compressed responses (0 = static files always served raw)
 
 ; Upload settings
 upload_max_size = 16777216  ; Maximum upload size (16 MB)
