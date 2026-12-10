@@ -1428,7 +1428,7 @@ void httppeer::set_cookie(std::string key,
     if (exptime > 0)
     {
         temph.append("; Expires=");
-        temph.append(get_gmttime((unsigned long long)exptime));
+        temph.append(header_gmttime((unsigned long long)exptime));
     }
 
     if (domain.size() > 1)
@@ -3188,7 +3188,7 @@ asio::awaitable<void> httppeer::async_make_sse_header()
 {
     type("text/event-stream");
     set_header("Cache-Control", "no-cache");
-    set_header("Last-Modified", get_gmttime((unsigned long long)fileinfo.st_mtime));
+    set_header("Last-Modified", header_gmttime((unsigned long long)fileinfo.st_mtime));
     if (!etag.empty())
     {
         set_header("ETag", etag);
@@ -3218,7 +3218,7 @@ void httppeer::make_sse_header()
 {
     type("text/event-stream");
     set_header("Cache-Control", "no-cache");
-    set_header("Last-Modified", get_gmttime((unsigned long long)fileinfo.st_mtime));
+    set_header("Last-Modified", header_gmttime((unsigned long long)fileinfo.st_mtime));
     if (!etag.empty())
     {
         set_header("ETag", etag);

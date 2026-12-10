@@ -159,6 +159,7 @@ class serverconfig
     bool is_limit_upload      = false;
     bool ip6_enable           = false;
     bool resident_client_show = false;
+    bool static_file_enable   = false;
 
     unsigned char server_timezone = 0;
 
@@ -180,7 +181,10 @@ class serverconfig
     unsigned int orm_thread_pool_num = 0;// ORM 自托管线程池线程数，0 use hardware_concurrency()
     unsigned int ocsp_interval_time  = 14400;
 
-    // 静态文件内存缓存上限：全局表和本地 thread_local 表都至少 512，且全局表必须大于本地表。
+    // 静态文件内存缓存上限：两值解析时都垫底 512；thread > numtotal 时只 warn 并
+    // 压到 numtotal（允许相等），全局上限只由 numtotal 一个配置决定。
+    // threadcachenum 是本地热点表的真硬上限（发布序环形 LRU，死活条目一起弹，
+    // 2026-12-09 裁定），见 static_mem_cache.hpp。
     std::size_t static_file_cache_numtotal = 1024;
     std::size_t static_file_threadcachenum = 512;
 

@@ -147,7 +147,7 @@ std::string cookie::makeheader(std::string key)
             // {
 
             tempc.append("; Expires=");
-            tempc.append(http::get_gmttime(timeexp));
+            tempc.append(http::header_gmttime(timeexp));
             //}
         }
 

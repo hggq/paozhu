@@ -469,12 +469,13 @@ class httpserver
     // threads and coroutines — they must be atomic. A plain bool here is a data race (UB);
     // the compiler is free to hoist 'while (isstop == false)' into an infinite loop.
     std::atomic_bool isstop             = false;
-    std::atomic_bool stop_requested      = false;
-    std::atomic_bool runtime_ready       = false;
+    std::atomic_bool stop_requested     = false;
+    std::atomic_bool runtime_ready      = false;
     std::atomic_bool istraffic          = false;
     std::atomic_bool hard_kill_old_link = false;
     std::atomic_bool rate_limit_status  = false;
     bool server_ip6_listen              = false;
+    bool static_file_enable             = false;
 
     // 各 accept_ioc 的 HTTP/HTTPS acceptor，建好监听后登记，stop_accept_pool() 负责唤醒挂起的 async_accept() 并关掉它。
     // 存 shared_ptr 而不是裸 fd：fd 号在 ::close 之后会被别的线程立刻复用，
