@@ -78,6 +78,11 @@ std::string h2_make_data_chunk(unsigned int sid, unsigned char flags, const char
 
 inline constexpr std::size_t HTTP1_OPTIMISTIC_WRITE_LIMIT = 4096;
 
+// H1 peer 队列上限。pipeline 请求可以比 writer 快；没有上限时队列会一直涨，
+// 最终把内存交给一个不读数据的客户端。达到上限后生产者在
+// http1loop 里挂起，writer 每出队一条就唤醒一次（无定时器）。
+inline constexpr std::size_t HTTP1_SEND_QUEUE_MAX = 2048;
+
 // post_write 字节闸：单连接发送环积压总量上限（累计闸——环空时任何单帧放行）。
 inline constexpr unsigned long long SEND_RING_BYTE_LIMIT = 1024 * 1024;
 
@@ -294,6 +299,11 @@ class client_session : public std::enable_shared_from_this<client_session>
     // H1: wait until the shared peer queue is empty, using the same
     // continuation slot as the ring/HTTP2 consumers (no timer).
     asio::awaitable<size_t> h1_wait_send_queue_empty(asio::use_awaitable_t<> h = {});
+    // H1: number of responses waiting for the single writer.
+    std::size_t h1_send_queue_size() const;
+    // H1: park the producer while the queue is at its limit. The writer wakes
+    // this continuation after every dequeue, so no timer or polling is needed.
+    asio::awaitable<void> h1_wait_send_queue_space(asio::use_awaitable_t<> h = {});
 
     bool http2_apply_initial_window_size(unsigned int size, const http2parse &parser);
 

@@ -985,6 +985,41 @@ asio::awaitable<size_t> client_session::h1_wait_send_queue_empty(asio::use_await
     co_return http2_send_queue.size();
 }
 
+std::size_t client_session::h1_send_queue_size() const
+{
+    return http2_send_queue.size();
+}
+
+asio::awaitable<void> client_session::h1_wait_send_queue_space(asio::use_awaitable_t<> h)
+{
+    // 背压点：队列达到 HTTP1_SEND_QUEUE_MAX 后生产者才挂起。writer 每出队
+    // 一条就 wake_ring_consumer()，这里循环重挂能覆盖一次唤醒只腾出一格的情况。
+    while (http2_send_queue.size() >= HTTP1_SEND_QUEUE_MAX &&
+           !http2_closing.load(std::memory_order_acquire) &&
+           !isclose.load(std::memory_order_acquire) &&
+           !iserror.load(std::memory_order_acquire))
+    {
+        auto self = shared_from_this();
+        auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
+                           std::shared_ptr<client_session> in_session) mutable
+        {
+            {
+                std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+                in_session->user_code_handler_call.push_back(std::move(handler));
+            }
+            bool ready = in_session->http2_closing.load(std::memory_order_acquire) ||
+                         in_session->isclose.load(std::memory_order_acquire) ||
+                         in_session->iserror.load(std::memory_order_acquire);
+            if (ready)
+            {
+                in_session->wake_ring_consumer();
+            }
+        };
+        co_await asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, self);
+    }
+    co_return;
+}
+
 static std::int64_t h2_window_remaining(std::int64_t total_window, std::uint64_t sent_bytes)
 {
     if (total_window <= 0) return total_window;
