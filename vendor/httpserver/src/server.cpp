@@ -602,7 +602,7 @@ asio::awaitable<void> httpserver::http2_send_file_range(std::shared_ptr<httppeer
         peer->set_header("accept-ranges", "bytes");
     }
     DEBUG_LOG("start send file range");
-    peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+    peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     co_await http2_send_file(peer, std::move(fp), offset, total);
     co_return;
@@ -616,7 +616,7 @@ asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> pe
     peer->compress = 0;
     peer->status(304);
     peer->length(0);
-    peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+    peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     peer->type(content_type);
     peer->output.clear();
@@ -697,55 +697,83 @@ inline void static_cache_touch_file(const std::string &path)
     }
 }
 
+// L2 压缩缓存路径：纯文件系统语义键（hash(abs_path) + stat 版本戳），
+// 与 HTTP 协议层 etag 解耦。热身入口和运行时请求都能用文件路径直接算出。
+// HTTP 响应头里的 etag 保持不变（浏览器缓存契约），只改磁盘缓存命名。
+// L2 cache key: filesystem-semantics only — hash(abs_path) + stat version.
+// Decoupled from HTTP-layer etag; both warm-up and runtime compute from file path.
+inline std::string static_cache_l2_path(
+    const std::string &temp_path,
+    const std::string &abs_path, const struct stat &st, bool want_br)
+{
+    std::string name = temp_path;
+    if (!name.empty() && name.back() != '/')
+        name.push_back('/');
+    name.append("statichtml/");
+    const std::string path_hash = to_hexstring(std::hash<std::string>{}(abs_path));
+    name.push_back(path_hash[0]);   // 首字符一级分桶，避免单目录文件过多
+    name.push_back('/');
+    name.append(path_hash);
+    name.push_back('.');
+    name.append(std::to_string(st.st_size));
+    name.push_back('_');
+    name.append(std::to_string(static_cast<long long>(st.st_mtime)));
+    name.append(want_br ? ".br" : ".gzip");
+    return name;
+}
+
 // 预压缩兄弟文件命中时顺带镜像落盘：源旁 <src>.br / <src>.gz 与压缩缓存正文逐字节
 // 相同，落进 L2 后 L1 槽被清或重启后的请求即可走既有 L2 命中路径（超大正文还能按
-// fp 流式发），续龄与回收规则也一并覆盖。目录与文件名和 http2_co_send_compress 同
-// 一套键（etag 首字符一级目录 + host/urlpath 判别后缀）；L2 已存在就不再写。
+// fp 流式发），续龄与回收规则也一并覆盖。用纯文件系统语义键（hash(path) + stat
+// 版本戳），与 http2_co_send_compress 同一套路径生成；L2 已存在就不再写。
 // When a pre-compressed sibling is loaded, mirror it into the L2 cache too: the bytes are
 // identical to what in-process compression would produce, so after an L1 slot clear (or a
 // restart) later requests take the existing L2 hit path, and the refresh/reap rules cover
 // them. Same key layout as http2_co_send_compress; skipped when L2 already holds the entry.
-inline void static_cache_mirror_sibling(const std::shared_ptr<httppeer> &peer, const std::string &etag, const std::string &body, bool want_br)
+inline void static_cache_mirror_sibling(const std::shared_ptr<httppeer> &peer, const std::string &body, bool want_br)
 {
     server_loaclvar &static_server_var = get_server_global_var();
-    if (!static_server_var.static_file_compress_cache || static_server_var.temp_path.empty() || etag.empty() || body.empty())
-    {
+    if (!static_server_var.static_file_compress_cache || static_server_var.temp_path.empty() || body.empty())
         return;
-    }
-    std::string name = static_server_var.temp_path;
-    if (name.back() != '/')
-    {
-        name.push_back('/');
-    }
-    name.append("statichtml");
+    std::string name = static_cache_l2_path(
+        static_server_var.temp_path, peer->sendfilename, peer->fileinfo, want_br);
     std::error_code ec;
-    fs::path paths = name;
-    if (!fs::exists(paths, ec))
+    fs::path parent = fs::path(name).parent_path();
+    if (!fs::exists(parent, ec))
     {
-        fs::create_directories(paths, ec);
-        fs::permissions(paths, fs::perms::owner_all, fs::perm_options::replace, ec);
+        fs::create_directories(parent, ec);
+        fs::permissions(parent, fs::perms::owner_all, fs::perm_options::replace, ec);
     }
-    name.push_back('/');
-    name.push_back(etag[0]);
-    paths = name;
-    if (!fs::exists(paths, ec))
-    {
-        fs::create_directories(paths, ec);
-        fs::permissions(paths, fs::perms::owner_all, fs::perm_options::replace, ec);
-    }
-    name.push_back('/');
-    name.append(etag);
-    name.push_back('.');
-    name.append(to_hexstring(std::hash<std::string>{}(peer->host + "\n" + peer->urlpath)));
-    name.append(want_br ? ".br" : ".gzip");
-    paths = name;
-    if (fs::exists(paths, ec))
-    {
+    if (fs::exists(name, ec))
         return;
-    }
     static_cache_write_file(name, body);
 }
 } // namespace
+
+// 框架侧 L2 压缩缓存写入口（声明见 static_mem_cache.hpp）。
+// 给预热/运维入口用：业务层只交源文件路径、路由 stat 和压缩正文，
+// temp/statichtml 的分桶路径、存在性检查和 0600 原子写都留在框架内。
+bool static_mem_cache_write_compressed(const std::string &abs_path, const struct stat &st,
+                                       const std::string &body, bool want_br)
+{
+    server_loaclvar &static_server_var = get_server_global_var();
+    if (!static_server_var.static_file_compress_cache || static_server_var.temp_path.empty() || body.empty())
+        return false;
+
+    const std::string name = static_cache_l2_path(static_server_var.temp_path, abs_path, st, want_br);
+    std::error_code ec;
+    fs::path parent = fs::path(name).parent_path();
+    if (!fs::exists(parent, ec))
+    {
+        fs::create_directories(parent, ec);
+        fs::permissions(parent, fs::perms::owner_all, fs::perm_options::replace, ec);
+    }
+    if (fs::exists(name, ec))
+        return true;
+    static_cache_write_file(name, body);
+    return true;
+}
+
 // 压缩缓存作业的字段载体，只服务 http2_co_send_compress。
 struct http2_compress_job
 {
@@ -781,63 +809,27 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         co_return;
     }
 
-    job.file_name = static_server_var.temp_path;
-    if (job.file_name.size() > 0 && job.file_name.back() != '/')
+    // L2 磁盘缓存路径：纯文件系统语义键（hash(abs_path) + stat 版本戳），
+    // 与 HTTP etag 解耦。热身入口和运行时请求都能用文件路径直接算出同一个键。
+    // L2 disk cache path: filesystem-semantics key (hash(abs_path) + stat version).
+    // Decoupled from HTTP etag; warm-up and runtime compute the same key from file path.
     {
-        job.file_name.push_back('/');
+        const bool want_br = peer->state.br;
+        peer->compress = want_br ? 2 : (peer->state.gzip ? 1 : 0);
+        job.file_name = static_cache_l2_path(
+            static_server_var.temp_path, peer->sendfilename, peer->fileinfo, want_br);
     }
-    job.file_name.append("statichtml");
     // 缓存目录缺失/只读/无权限时不能把异常抛出协程：整段用 error_code 重载，
     // 失败就当没有缓存，压缩结果照样在内存里发出去，只是不落盘。
+    // Create all intermediate dirs with 0700 (compressed copies of possibly 0600 private files).
     std::error_code cache_ec;
+    fs::path cache_dir = fs::path(job.file_name).parent_path();
+    if (!fs::exists(cache_dir, cache_ec))
+    {
+        fs::create_directories(cache_dir, cache_ec);
+        fs::permissions(cache_dir, fs::perms::owner_all, fs::perm_options::replace, cache_ec);
+    }
     fs::path paths = job.file_name;
-    if (!fs::exists(paths, cache_ec))
-    {
-        fs::create_directories(paths, cache_ec);
-        // 0700 而不是 0777：缓存里放的是站点正文的压缩副本，原文件可能是 0600 的私有资源。
-        // 用 replace 而不是 add —— add 只"加上"权限位，改不动 umask 已经给过的位。
-        // 存量 0777 目录需要升级时手动改一次。
-        // 0700, not 0777: the cache holds compressed copies of site content, and the original
-        // may be a private 0600 file. Use replace, not add — add only ORs bits in and cannot
-        // clear whatever umask already granted. Pre-existing 0777 dirs must be fixed manually
-        // once on upgrade.
-        fs::permissions(paths, fs::perms::owner_all, fs::perm_options::replace, cache_ec);
-    }
-
-    job.file_name.push_back('/');
-    job.file_name.push_back(job.etag.size() > 0 ? job.etag[0] : '0');
-    paths = job.file_name;
-    if (!fs::exists(paths, cache_ec))
-    {
-        fs::create_directories(paths, cache_ec);
-        fs::permissions(paths, fs::perms::owner_all, fs::perm_options::replace, cache_ec);
-    }
-    job.file_name.push_back('/');
-    job.file_name.append(job.etag);
-    // 缓存键必须带上站点与 URL：ETag 只是 hex(size)+"-"+hex(st_mtime + url.size())，
-    // 不含内容也不含 host。两个站点（或同一站点的两个 URL）只要"同大小 + 同 mtime 秒 +
-    // 同 URL 长度"就撞键，B 站会拿到 A 站的压缩内容 —— 跨租户内容泄漏。
-    // HTTP 响应头里的 ETag 保持不变（它是对外契约，一改就使所有客户端缓存失效），
-    // 只把区分度加在磁盘文件名上。
-    // The cache key must include site and URL: the ETag is only hex(size)+"-"+hex(st_mtime +
-    // url.size()) — no content, no host. Two sites (or two URLs) with the same size, same
-    // mtime second and same URL length collide, and one tenant's body is served to another.
-    // The ETag sent on the wire is untouched (it is the external contract); only the on-disk
-    // file name gains the discriminator.
-    job.file_name.push_back('.');
-    job.file_name.append(to_hexstring(
-        std::hash<std::string>{}(peer->host + "\n" + peer->urlpath)));
-    if (peer->state.br)
-    {
-        peer->compress = 2;
-        job.file_name.append(".br");
-    }
-    else if (peer->state.gzip)
-    {
-        peer->compress = 1;
-        job.file_name.append(".gzip");
-    }
-    paths = job.file_name;
 
     // 命中成功会把 content_length 覆盖成“压缩后缓存文件的长度”，先存源文件长度。
     // A hit overwrites content_length with the cached (compressed) size below; keep the
@@ -1074,7 +1066,9 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
 asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> peer)
 {
     std::shared_ptr<const static_mem_entry> mem_entry;
-    const bool is_small_file = peer->fileinfo.st_size > 0 &&
+    // static_file_enable 全局关时不走内存缓存，所有文件走磁盘 fopen 路径（和
+    // >512KB 大文件同一分支）。默认开启，见 server.conf 的 [default] static_file_enable
+    const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
     {
@@ -1114,6 +1108,8 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
 
         if (l1_body)
         {
+            DEBUG_LOG("http2 send cache file: %s",peer->sendfilename.c_str());
+
             if (peer->etag == etag)
             {
                 co_await http2_co_send_304(peer, etag, content_type);
@@ -1121,7 +1117,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             }
             peer->status(200);
             peer->type(content_type);
-            peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+            peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", etag);
             peer->length(l1_body->size());
             peer->h2s().body_ref  = std::move(l1_body);
@@ -1164,7 +1160,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         peer->type(content_type);
         if (peer->compress == 0)
             peer->set_header("accept-ranges", "bytes");
-        peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+        peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
         peer->set_header("etag", etag);
         peer->h2s().body_ref = mem_entry->raw;
         peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
@@ -1192,20 +1188,25 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     if ((peer->state.gzip || peer->state.br) &&
         file_length > 0 && file_length < 16877216 && file_ext.size() > 0 && mime_compress.contains(file_ext) && etag.size() > 0)
     {
-        // 先探源文件旁边的预压缩兄弟文件（<src>.br / <src>.gz）：存在就整体读入挂进
-        // L1 对应 codec 槽零拷贝发送（并镜像一份进 L2），跳过进程内压缩；未命中
-        // 再走下面的压缩缓存/压缩路径。br 优先，与 L1 槽选择逻辑一致。
+        // 先探源文件旁边的预压缩兄弟文件（<src>.br / <src>.gz）；miss 追加查 L2 磁盘缓存
+        // （temp/statichtml 下进程内压缩产出，进程重启后仍在）。两个来源都挂进 L1 codec 槽。
         const bool want_br = peer->state.br;
-        auto sib_body = static_mem_load_sibling(mem_entry, peer->sendfilename, peer->fileinfo, want_br);
+        std::string l2_path;
+        {
+            const std::string &tp = get_server_global_var().temp_path;
+            if (!tp.empty() && get_server_global_var().static_file_compress_cache)
+                l2_path = static_cache_l2_path(tp, peer->sendfilename, peer->fileinfo, want_br);
+        }
+        auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo, want_br, l2_path);
         if (sib_body)
         {
             // 读进来的兄弟压缩体同样落一份 L2 磁盘缓存。
             // The loaded sibling body is mirrored into the L2 disk cache as well.
-            static_cache_mirror_sibling(peer, etag, *sib_body, want_br);
+            static_cache_mirror_sibling(peer, *sib_body, want_br);
             peer->compress = want_br ? 2 : 1;
             peer->status(200);
             peer->type(content_type);
-            peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+            peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", etag);
             peer->length(sib_body->size());
             peer->h2s().body_ref = std::move(sib_body);
@@ -1231,23 +1232,38 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         std::shared_ptr<const std::string> cached_body;
         if (mem_entry)
         {
+            // 主副两个压缩体合并为一次 attach_both——单写锁、至多一次
+            // 条目拷贝、单次本地发布，取代两轮 attach 的两次锁与两代条目。
+            // 主体 move 交接（失配/复用时任一分支都经出参拿回所有权）；
+            // 副体 copy，job.alt_content 保持不动的原语义。
+            std::string alt_copy;
+            std::string *bp = nullptr, *gp = nullptr;
             if (job.type == 17)
-                cached_body = static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, std::move(job.content));
+                bp = &job.content;
             else if (job.type == 16)
-                cached_body = static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, std::move(job.content));
-            // 双压出的另一变体同挂 L1（copy —— job.content 还要留着发送）。
-            // Attach the dual-compressed sibling too (copy — job.content is still sent).
-            if (job.alt_type == 17)
-                static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, job.alt_content);
-            else if (job.alt_type == 16)
-                static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, job.alt_content);
+                gp = &job.content;
+            if (job.alt_type == 17 && bp == nullptr)
+            {
+                alt_copy = job.alt_content;
+                bp = &alt_copy;
+            }
+            else if (job.alt_type == 16 && gp == nullptr)
+            {
+                alt_copy = job.alt_content;
+                gp = &alt_copy;
+            }
+            std::shared_ptr<const std::string> br_body, gzip_body;
+            static_mem_attach_both(mem_entry, peer->sendfilename, peer->fileinfo, bp, gp, br_body, gzip_body);
+            cached_body = (job.type == 17)   ? std::move(br_body)
+                        : (job.type == 16)   ? std::move(gzip_body)
+                                             : nullptr;
         }
 
         peer->status(200);
         peer->type(content_type);
         if (peer->compress == 0)
             peer->set_header("accept-ranges", "bytes");
-        peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+        peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
         peer->set_header("etag", etag);
 
         if (cached_body)
@@ -1288,7 +1304,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     peer->type(content_type);
     if (peer->compress == 0)
         peer->set_header("accept-ranges", "bytes");
-    peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+    peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", etag);
     co_await http2_send_file(peer, std::move(fp), 0, file_length);
     co_return;
@@ -1970,7 +1986,7 @@ asio::awaitable<void> httpserver::http1_send_file_header([[maybe_unused]] std::s
         peer->set_header("accept-ranges", "bytes");
     }
     DEBUG_LOG("start send file");
-    peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+    peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
 
     peer->set_header("etag", sq_obj->etag);
 
@@ -1987,7 +2003,7 @@ asio::awaitable<void> httpserver::http1_co_send_304(std::shared_ptr<httppeer> pe
     peer->compress = 0;
     peer->status(304);
     peer->length(0);
-    peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+    peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
     peer->set_header("etag", send_file_obj->etag);
     peer->type(send_file_obj->content_type);
     send_file_obj->content.clear();
@@ -2006,7 +2022,9 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
 
     std::shared_ptr<const static_mem_entry> mem_entry;
     std::shared_ptr<const std::string> cached_body;
-    const bool is_small_file = peer->fileinfo.st_size > 0 &&
+    // static_file_enable 全局关时不走内存缓存，所有文件走磁盘 fopen 路径（和
+    // >512KB 大文件同一分支）。默认开启，见 server.conf 的 [default] static_file_enable
+    const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
     {
@@ -2131,14 +2149,21 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                     {
                         if (send_file_obj->etag.size() > 0)
                         {
-                            // 先探源旁预压缩兄弟文件（<src>.br / <src>.gz）：命中即读入
-                            // L1 槽直接发（并镜像一份进 L2），跳过进程内压缩；未命中走下面的压缩路径。
+                            // 先探源旁预压缩兄弟文件（<src>.br / <src>.gz）；miss 追加查 L2 磁盘缓存
+                            // （temp/statichtml 下进程内压缩产出，进程重启后仍在）。两个来源都挂 L1 槽。
                             const bool want_br = peer->state.br;
-                            auto sib_body = static_mem_load_sibling(mem_entry, peer->sendfilename, peer->fileinfo, want_br);
+                            std::string l2_path;
+                            {
+                                const std::string &tp = get_server_global_var().temp_path;
+                                if (!tp.empty() && get_server_global_var().static_file_compress_cache)
+                                    l2_path = static_cache_l2_path(
+                                        tp, peer->sendfilename, peer->fileinfo, want_br);
+                            }
+                            auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo, want_br, l2_path);
                             if (sib_body)
                             {
                                 // 读进来的兄弟压缩体同样落一份 L2 磁盘缓存。
-                                static_cache_mirror_sibling(peer, send_file_obj->etag, *sib_body, want_br);
+                                static_cache_mirror_sibling(peer, *sib_body, want_br);
                                 peer->compress = want_br ? 2 : 1;
                                 send_file_obj->type = want_br ? 17 : 16;
                                 send_file_obj->content_length = sib_body->size();
@@ -2149,16 +2174,31 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                                 if (mem_entry)
                                     send_file_obj->src_raw = mem_entry->raw;
                                 co_await http2_co_send_compress(peer, *send_file_obj);
-                                if (mem_entry && send_file_obj->type == 17)
-                                    cached_body = static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, std::move(send_file_obj->content));
-                                else if (mem_entry && send_file_obj->type == 16)
-                                    cached_body = static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, std::move(send_file_obj->content));
-                                // 双压出的另一变体同挂 L1。
-                                // Attach the dual-compressed sibling too.
-                                if (mem_entry && send_file_obj->alt_type == 17)
-                                    static_mem_attach_br(mem_entry, peer->sendfilename, peer->fileinfo, send_file_obj->alt_content);
-                                else if (mem_entry && send_file_obj->alt_type == 16)
-                                    static_mem_attach_gzip(mem_entry, peer->sendfilename, peer->fileinfo, send_file_obj->alt_content);
+                                // 同 h2 路径，双压体一次 attach_both 合并发布。
+                                if (mem_entry)
+                                {
+                                    std::string alt_copy;
+                                    std::string *bp = nullptr, *gp = nullptr;
+                                    if (send_file_obj->type == 17)
+                                        bp = &send_file_obj->content;
+                                    else if (send_file_obj->type == 16)
+                                        gp = &send_file_obj->content;
+                                    if (send_file_obj->alt_type == 17 && bp == nullptr)
+                                    {
+                                        alt_copy = send_file_obj->alt_content;
+                                        bp = &alt_copy;
+                                    }
+                                    else if (send_file_obj->alt_type == 16 && gp == nullptr)
+                                    {
+                                        alt_copy = send_file_obj->alt_content;
+                                        gp = &alt_copy;
+                                    }
+                                    std::shared_ptr<const std::string> br_body, gzip_body;
+                                    static_mem_attach_both(mem_entry, peer->sendfilename, peer->fileinfo, bp, gp, br_body, gzip_body);
+                                    cached_body = (send_file_obj->type == 17) ? std::move(br_body)
+                                                : (send_file_obj->type == 16) ? std::move(gzip_body)
+                                                                              : nullptr;
+                                }
                             }
                         }
                     }
@@ -2399,7 +2439,7 @@ asio::awaitable<void> httpserver::http1_send_file_range(std::shared_ptr<httppeer
                 peer->set_header("accept-ranges", "bytes");
             }
             DEBUG_LOG("start http1 send file range");
-            peer->set_header("last-modified", get_gmttime(peer->fileinfo.st_mtime));
+            peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", send_file_obj->etag);
             send_file_obj->header = peer->make_http1_header();
             send_file_obj->header.append("\r\n");
@@ -11664,10 +11704,12 @@ void httpserver::run(const std::string &sysconfpath)
             return;
         }
 
-        // 静态文件内存缓存上限：serverconfig 已保证 global >=512 且 global > local。
+        // 静态文件内存缓存上限：serverconfig 已保证 global >=512 且 local <= global。
         // 必须在任何请求线程/acceptor 启动前装载，之后运行期只读。
         STATIC_MEM_MAX_ENTRIES      = sysconfigpath.static_file_cache_numtotal;
         STATIC_MEM_LOCAL_MAX_ENTRIES = sysconfigpath.static_file_threadcachenum;
+        // 内存缓存总开关：server.conf [default] static_file_enable=1 开启
+        static_file_enable = sysconfigpath.static_file_enable;
 
         // — v6 router 初始化 —
         router_init_sites();

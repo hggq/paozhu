@@ -17,10 +17,10 @@ jobs:
       - name: Restore vcpkg packages
         working-directory: ${{env.GITHUB_WORKSPACE}}
         run: |
-          powershell Invoke-WebRequest -OutFile vcpkg2024.zip https://github.com/microsoft/vcpkg/archive/refs/tags/2026.07.29.zip
-          unzip vcpkg2024.zip
-          mv vcpkg-2026.07.29 vcpkg
-          cd vcpkg
+          Invoke-WebRequest -OutFile vcpkg2024.zip https://github.com/microsoft/vcpkg/archive/refs/tags/2026.10.16.zip
+          Expand-Archive -Path vcpkg2024.zip -DestinationPath . -Force
+          Move-Item -Path vcpkg-2026.10.16 -Destination vcpkg
+          Set-Location vcpkg
       #   We'll need it later  -DCMAKE_TOOLCHAIN_FILE=${{github.workspace}}/vcpkg is fix vcpkg directory
       - run: |
           bootstrap-vcpkg.bat
@@ -46,7 +46,7 @@ jobs:
           arch: ${{ matrix.arch }}
       - name: List files in the repository
         run: |
-          unzip asio.zip
+          Expand-Archive -Path asio.zip -DestinationPath . -Force
           ls ${{ github.workspace }}
       - run: echo "🍏 This job's status is ${{ job.status }}."
       - name: Build

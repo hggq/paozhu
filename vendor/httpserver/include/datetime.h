@@ -15,6 +15,12 @@ namespace http
 
 std::string get_gmttime(time_t inputtime = 0);
 
+// 专门给 HTTP header 用的 GMT 时间串（定长 29 字符）。
+// 纯整数 UTC 自算，不走 gmtime/strftime，无锁，每次独立计算。
+// Dedicated to HTTP header GMT strings (29 chars).
+// Pure-integer UTC calendar, no gmtime/strftime, no lock, no static state.
+std::string header_gmttime(time_t inputtime);
+
 // HTTP date 头正文（RFC 9110 IMF-fixdate，如 "Sun, 02 Dec 2026 12:34:56 GMT"，定长 29 字符）。
 // 无锁自算：纯整数 UTC 换算，不走 gmtime/strftime，无任何静态/线程局部状态，
 // 结果直接 append 进调用方的 out 串。返回追加长度 29。

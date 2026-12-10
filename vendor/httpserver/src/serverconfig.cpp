@@ -874,6 +874,15 @@ bool serverconfig::loadserverglobalconfig()
         static_server_var.rate_limit_status = false;
     }
 
+    if (map_value["default"]["static_file_enable"].size() > 0 && (map_value["default"]["static_file_enable"][0] == '1' || map_value["default"]["static_file_enable"][0] == 'T' || map_value["default"]["static_file_enable"][0] == 't'))
+    {
+        static_file_enable = true;
+    }
+    else
+    {
+        static_file_enable = false;
+    }
+
     if (map_value["default"]["session_type"].size() > 0)
     {
         switch (map_value["default"]["session_type"][0])
@@ -1626,9 +1635,10 @@ bool serverconfig::loadserverglobalconfig()
     socket_accept_num = 1;
 #endif
 
-    // 静态文件内存缓存上限：全局表和本地表都至少 512，且全局表必须大于本地表。
-    // 配置里两值写反或写相等时校正：全局>512 则压本地到 numtotal-1；
-    // 全局==512 时本地无法既>=512又更小，只能把全局抬到 local+1。
+    // 静态文件内存缓存上限：全局表和本地表都至少 512；本地表生效值钳到
+    // numtotal（允许相等，环形 LRU 下无正确性问题，只是整表镜像全局的指针冗余）。
+    // 本地配置越界只 warn 并压到 numtotal，不再反向抬高全局上限
+    // （2026-12-09 裁定：全局内存上限只由 numtotal 一个配置决定）。
     if (map_value["default"]["static_file_cache_numtotal"].size() > 0)
     {
         static_file_cache_numtotal = 0;
@@ -1677,10 +1687,11 @@ bool serverconfig::loadserverglobalconfig()
         static_file_threadcachenum = 512;
     }
 
-    if (static_file_threadcachenum >= static_file_cache_numtotal)
+    if (static_file_threadcachenum > static_file_cache_numtotal)
     {
-        fprintf(stderr, "[STATIC-CACHE-WARN] threadcachenum(%zu) >= numtotal(%zu) — consider making threadcachenum smaller to avoid redundant per-thread copies\n",
+        fprintf(stderr, "[STATIC-CACHE] threadcachenum(%zu) > numtotal(%zu), clamped to numtotal\n",
                 static_file_threadcachenum, static_file_cache_numtotal);
+        static_file_threadcachenum = static_file_cache_numtotal;
     }
 
     if (map_value["default"]["orm_thread_pool_num"].size() > 0)
