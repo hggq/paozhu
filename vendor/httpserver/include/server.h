@@ -479,6 +479,10 @@ class httpserver
     std::atomic_bool rate_limit_status  = false;
     bool server_ip6_listen              = false;
     bool static_file_enable             = false;
+    // 压缩发送总开关（server.conf [default] send_compress_enable，缺键=开启）：
+    // 0/f/F 时在 http1loop / http2loop 入口（路由预查之前）清掉 peer->state.br/gzip，
+    // 整条请求链路（含静态 L1 codec 槽/源旁兄弟/L2/进程内压缩）只发原文。
+    bool send_compress_enable           = true;
     // run() 启动时取一次 pid，给 L2 压缩缓存的临时文件名加跨进程区分；
     // 避免多个进程共用 temp_path 时都从 .tmp0 开始写同一个临时文件。
     unsigned int process_id             = 0;

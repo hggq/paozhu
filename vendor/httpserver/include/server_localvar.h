@@ -23,7 +23,9 @@ struct server_loaclvar
     bool is_alias_uploadpath = false;
     bool is_alias_urlpath    = false;
     bool rate_limit_status   = false;
-    bool static_file_compress_cache = false;
+    // 缺配置键时默认开启（见 serverconfig.cpp）：仅控制压缩结果是否落盘（L2），
+    // 关闭时仍会进程内压缩 br/gzip 发送；压缩发送总开关是 server.h 的 send_compress_enable
+    bool static_file_compress_cache = true;
 
     unsigned char session_type      = 0;
     std::string reboot_password;
