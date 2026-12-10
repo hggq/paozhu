@@ -4192,6 +4192,17 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                 }
 #endif
 
+                // Connection: close 的响应在 http1loop / send_cors_domain 里同步写出，
+                // 不进 peer 队列；先把前面 pipeline 请求留在队列里的响应排空，否则同步
+                // 写会和 writer 的写交叉，响应顺序也乱。
+                // A Connection: close response is written synchronously; drain any earlier
+                // pipelined responses first so the direct write cannot interleave with the
+                // queue writer.
+                if (peer->state.keepalive == false)
+                {
+                    co_await peer_session->flush_http2_send_queue();
+                }
+
                 // 普通请求的 CORS 响应头已在解析阶段设好（解析到 Origin 头时按白名单判定）；
                 // OPTIONS 预检不进业务：由 send_cors_domain() 重新按白名单输出预检头
                 if (peer->iscors)
@@ -4205,6 +4216,13 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                 DEBUG_LOG("http1loop end");
                 if (peer->state.keepalive == false)
                 {
+                    // http1loop 的同步写已经完成；队列里若还有前面 pipeline 请求的响应，
+                    // 等 writer 写完再返回 3。clientpeerfun 拿到 3 后会立刻 stop() 关
+                    // socket，否则队列尾会被一起关掉。
+                    // The synchronous write is done; let the writer finish any earlier
+                    // pipelined responses before returning 3, because the caller closes
+                    // the socket immediately on that code.
+                    co_await peer_session->flush_http2_send_queue();
                     co_return 3;
                 }
 #ifndef BENCHMARK
