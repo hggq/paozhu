@@ -154,8 +154,11 @@ class httpserver
 
     asio::awaitable<void> http2_co_send_file(std::shared_ptr<httppeer> peer);
     asio::awaitable<void> http2_co_send_304(std::shared_ptr<httppeer> peer, const std::string &etag, const std::string &content_type);
+    // l2_already_missed：调用方已确认 L2 不存在/不可用；L2 存在但超内存上限时传 false，
+    // 以便本函数走 fp 流式命中。默认 false 是新调用点的保守选择。
     template <typename JobT>
-    asio::awaitable<void> http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job);
+    asio::awaitable<void> http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job,
+                                                 bool l2_already_missed = false);
 
     // HTTP/2 各发送路径共用的正文压缩与请求状态清理函数。
     void http2_compress_output(std::shared_ptr<httppeer> &peer, std::string &out_content, unsigned long long &out_len);
@@ -478,6 +481,11 @@ class httpserver
     std::atomic_bool rate_limit_status  = false;
     bool server_ip6_listen              = false;
     bool static_file_enable             = false;
+    // run() 启动时取一次 pid，给 L2 压缩缓存的临时文件名加跨进程区分；
+    // 避免多个进程共用 temp_path 时都从 .tmp0 开始写同一个临时文件。
+    unsigned int process_id             = 0;
+    // run() 中随 process_id 一次性生成，已含尾部分隔符 '_'，L2 临时文件名直接拼接。
+    std::string process_id_str          = "0_";
 
     // 各 accept_ioc 的 HTTP/HTTPS acceptor，建好监听后登记，stop_accept_pool() 负责唤醒挂起的 async_accept() 并关掉它。
     // 存 shared_ptr 而不是裸 fd：fd 号在 ::close 之后会被别的线程立刻复用，
