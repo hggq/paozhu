@@ -2479,7 +2479,6 @@ void httppeer::h2send_state_t::reset()
     rst_error_code = 0;
     completion_done = false;
     send_queued = false;
-    send_aborted = false;
     in_batch = false;
     pool_returned = false;
     // control_frames_pending / end_stream_queued / recv_window 不在这里清：正文回退

@@ -2632,15 +2632,15 @@ asio::awaitable<size_t> httpserver::co_client_session_task(std::shared_ptr<clien
             std::unique_lock lk(in_session->send_ring_queue->send_mutex);
             has_item = in_session->send_ring_queue->head_.load(std::memory_order_acquire) !=
                            in_session->send_ring_queue->tail_.load(std::memory_order_acquire) ||
-                       !in_session->h1_send_queue.empty() ||
-                       in_session->h1_closing.load(std::memory_order_acquire) ||
+                       !in_session->http2_send_queue.empty() ||
+                       in_session->http2_closing.load(std::memory_order_acquire) ||
                        in_session->half_close || in_session->isclose || in_session->iserror;
         }
         else
         {
-            // H1 peer queue does not allocate the plain byte ring.
-            has_item = !in_session->h1_send_queue.empty() ||
-                       in_session->h1_closing.load(std::memory_order_acquire) ||
+            // H1 复用 http2_send_queue，且不分配普通字节环。
+            has_item = !in_session->http2_send_queue.empty() ||
+                       in_session->http2_closing.load(std::memory_order_acquire) ||
                        in_session->half_close || in_session->isclose || in_session->iserror;
         }
         if (has_item)
@@ -3214,18 +3214,8 @@ void httpserver::add_nullptrlog(const std::string &logstrb)
 bool client_session::h1_send_queue_add(std::shared_ptr<httppeer> peer)
 {
     // 只在连接 strand 上调用；http1loop 已经填好 peer->output。
-    if (!peer || peer->h2s().send_queued || peer->h2s().send_aborted ||
-        isclose.load(std::memory_order_acquire) || iserror.load(std::memory_order_acquire) ||
-        h1_closing.load(std::memory_order_acquire))
-    {
-        return false;
-    }
-
-    httppeer *raw = peer.get();
-    h1_send_queue.push_back(std::move(peer));
-    raw->h2s().send_queued = true;
-    wake_ring_consumer();
-    return true;
+    // 复用 HTTP/2 的发送队列和入队闸：连接只可能是 H1 或 H2，消费者不会混用。
+    return http2_send_queue_add(std::move(peer));
 }
 
 // HTTP/1 peer 队列的唯一 writer。生产者在 http1loop 里把完整的
@@ -3237,9 +3227,9 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
     {
         while (!isstop)
         {
-            if (peer_session->h1_send_queue.empty())
+            if (peer_session->http2_send_queue.empty())
             {
-                if (peer_session->h1_closing.load(std::memory_order_acquire) ||
+                if (peer_session->http2_closing.load(std::memory_order_acquire) ||
                     peer_session->isclose.load(std::memory_order_acquire) ||
                     peer_session->iserror.load(std::memory_order_acquire))
                 {
@@ -3249,26 +3239,24 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 continue;
             }
 
-            auto peer = peer_session->h1_send_queue.front();
+            auto peer = peer_session->http2_send_queue.front();
             if (!peer)
             {
-                peer_session->h1_send_queue.pop_front();
+                peer_session->http2_send_queue.pop_front();
                 continue;
             }
-            if (peer->h2s().send_aborted)
+            if (peer->h2s().completion_done)
             {
-                peer_session->h1_send_queue.pop_front();
+                peer_session->http2_send_queue.pop_front();
                 clear_peer_data(peer);
                 peer->h2s().send_queued = false;
-                peer->h2s().send_aborted = false;
                 continue;
             }
             if (peer->output.empty())
             {
-                peer_session->h1_send_queue.pop_front();
+                peer_session->http2_send_queue.pop_front();
                 clear_peer_data(peer);
                 peer->h2s().send_queued = false;
-                peer->h2s().send_aborted = false;
                 continue;
             }
 
@@ -3285,36 +3273,39 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                                            asio::use_awaitable);
             }
 
-            peer_session->h1_send_queue.pop_front();
+            // 写等待期间 async_stop() 可能已经 cancel 掉整个队列（它按 H2 的
+            // http2_cancel_all_pending_peers 口径清空 http2_send_queue），所以不能
+            // 假设 front 还是刚写完的 peer：按身份摘除，找不到说明已被 cancel 收走。
+            // During the write await async_stop() may have drained the shared queue;
+            // erase this peer by identity instead of popping the new front.
+            peer_session->http2_send_queue.remove(peer);
             clear_peer_data(peer);
             peer->h2s().send_queued = false;
-            peer->h2s().send_aborted = false;
         }
     }
     catch (const std::exception &e)
     {
         DEBUG_LOG("ring_send_http1_loop exception %s", e.what());
-        peer_session->h1_closing.store(true, std::memory_order_release);
+        peer_session->http2_closing.store(true, std::memory_order_release);
         peer_session->isclose = true;
         peer_session->iserror = true;
     }
     catch (...)
     {
-        peer_session->h1_closing.store(true, std::memory_order_release);
+        peer_session->http2_closing.store(true, std::memory_order_release);
         peer_session->isclose = true;
         peer_session->iserror = true;
     }
 
     // 收尾：队列里剩余的 peer 全部清场回池，不能让连接销毁时还攥着引用。
-    while (!peer_session->h1_send_queue.empty())
+    while (!peer_session->http2_send_queue.empty())
     {
-        auto peer = peer_session->h1_send_queue.front();
-        peer_session->h1_send_queue.pop_front();
+        auto peer = peer_session->http2_send_queue.front();
+        peer_session->http2_send_queue.pop_front();
         if (peer)
         {
             clear_peer_data(peer);
             peer->h2s().send_queued = false;
-            peer->h2s().send_aborted = false;
         }
     }
     DEBUG_LOG("ring_send_http1_loop exit ");
@@ -3998,11 +3989,8 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         [[maybe_unused]] unsigned int single_link_count = 1;
         http1pre->setpeer(peer);
         peer_session->httpv = 1;
-        if (!peer_session->h1_consumer_started)
-        {
-            peer_session->h1_consumer_started = true;
-            asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
-        }
+        // client_http1_loop 每条连接只进入一次，消费者直接启动，不再用额外旗标。
+        asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
 
         for (;;)
         {

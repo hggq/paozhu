@@ -405,8 +405,6 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         // 所以必须是 atomic。relaxed 即可：闸只收窄竞态窗口，账目闭环靠 exchange。
         std::atomic<bool> completion_done        = false;
         bool send_queued            = false;
-        // HTTP/1 peer queue reuses this state too: handler 异常时标记放弃发送。
-        bool send_aborted           = false;
         bool in_batch               = false;
         // 已交回本连接池 idle：入队即移交后同一 peer 有两个归还点，靠它挡住第二次归还。
         bool pool_returned          = false;
