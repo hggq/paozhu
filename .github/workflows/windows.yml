@@ -30,7 +30,7 @@ jobs:
         #    ls include
       - name: List files in the repository
         run: |
-          unzip asio.zip
+          Expand-Archive -Path asio.zip -DestinationPath . -Force
           ls ${{ github.workspace }}
       - run: echo "🍏 This job's status is ${{ job.status }}."  
       - name: Build

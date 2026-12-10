@@ -18,13 +18,11 @@ jobs:
       - run: echo "🍏 This job's status is ${{ job.status }}."
       - name: Install dependencies
         run: |
-          sudo apt install cmake
-          sudo apt-get install -y libbrotli-dev libssl-dev zlib1g-dev
-          sudo apt install brotli 
-          sudo apt-get install openssl libssl-dev
+          sudo apt-get update
+          sudo apt-get install -y cmake libbrotli-dev libssl-dev zlib1g-dev brotli openssl unzip
           unzip asio.zip
-        # sudo apt install libgd-dev
-        # sudo apt install qrencode libqrencode-dev
+        # sudo apt-get install -y libgd-dev
+        # sudo apt-get install -y qrencode libqrencode-dev
       - name: Build
         run: |
           cmake .
