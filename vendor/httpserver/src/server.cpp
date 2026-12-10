@@ -3050,6 +3050,47 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                 htmlcontent.append(peer->output);
                 peer->output = std::move(htmlcontent);
             }
+#ifdef BENCHMARK
+            // 队列空 = writer 没有在途响应（出队发生在 async_write 完成之后），本协程
+            // 此刻独占 socket。小响应先试一次非阻塞 write_some，整笔进内核就不入队，
+            // 保留 main 的 baseline 快路；没写完/写不进就回落到队列或同步 async_write。
+            // 参考 websocket/MQTT 共用 send loop 的同一段快路。
+            if (!peer_session->isssl && peer_session->http2_send_queue.empty() &&
+                peer->output.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT)
+            {
+                auto *sock = peer_session->socket.get();
+                if (sock != nullptr && sock->is_open())
+                {
+                    asio::error_code ec;
+                    if (!sock->non_blocking())
+                    {
+                        sock->non_blocking(true, ec);
+                    }
+                    if (!ec)
+                    {
+                        std::size_t written = sock->write_some(
+                            asio::const_buffer(peer->output.data(), peer->output.size()), ec);
+                        if (!ec && written == peer->output.size())
+                        {
+                            DEBUG_LOG("---  http1 output fast-path --------");
+                            clear_peer_data(peer);
+                            co_return;
+                        }
+                        if (!ec && written > 0)
+                        {
+                            co_await asio::async_write(
+                                *sock,
+                                asio::const_buffer(peer->output.data() + written,
+                                                   peer->output.size() - written),
+                                asio::use_awaitable);
+                            DEBUG_LOG("---  http1 output fast-path --------");
+                            clear_peer_data(peer);
+                            co_return;
+                        }
+                    }
+                }
+            }
+#endif
             if (peer->state.keepalive && peer_session->h1_send_queue_add(peer))
             {
                 co_return;
