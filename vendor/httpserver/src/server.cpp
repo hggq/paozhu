@@ -885,6 +885,10 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                         // Local fp is the L2 file — do NOT overwrite job.fp (which is the source
                         // handle from the caller). Restore content_length so recompression/fallback
                         // operate on the real source semantics.
+                        // 不变量：源数据必在 job.fp 或 job.src_raw（两个调用点保证），
+                        // 这里的 content 只是压缩产物，清掉不会丢源。
+                        // Invariant: source always lives in job.fp or job.src_raw (guaranteed by
+                        // both call sites); content here is only compressed output, safe to clear.
                         job.content.clear();
                         job.content_length = source_length;
                         std::error_code ec;
