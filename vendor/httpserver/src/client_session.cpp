@@ -951,6 +951,40 @@ asio::awaitable<void> client_session::http2_wait_send_event()
     co_return;
 }
 
+asio::awaitable<size_t> client_session::h1_wait_send_queue_empty(asio::use_awaitable_t<> h)
+{
+    // 空队列 / 已收尾：不登记续体直接返回。只有队列非空才允许登记——此时 H1
+    // writer 正在写、没有挂在同一个续体槽里，writer 出队后的 wake 才只会取走
+    // 真正等待者的 handler。若空队列也登记，self-wake 可能取走 writer 自己的
+    // handler，等待者永远留在槽里（短连接 Connection: close 会卡住）。
+    if (http2_send_queue.empty() || http2_closing.load(std::memory_order_acquire) ||
+        isclose.load(std::memory_order_acquire) || iserror.load(std::memory_order_acquire))
+    {
+        co_return 0;
+    }
+
+    auto self = shared_from_this();
+    auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
+                       std::shared_ptr<client_session> in_session) mutable
+    {
+        {
+            std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+            in_session->user_code_handler_call.push_back(std::move(handler));
+        }
+        // 入队/出队都在连接 strand 上：从上面的空判定到登记之间没有挂起点，
+        // writer 不可能把队列清空并挂回续体槽；复查只兜住关闭旗。
+        bool ready = in_session->http2_send_queue.empty() ||
+                     in_session->http2_closing.load(std::memory_order_acquire) ||
+                     in_session->isclose.load(std::memory_order_acquire) ||
+                     in_session->iserror.load(std::memory_order_acquire);
+        if (ready)
+        {
+            in_session->wake_ring_consumer();
+        }
+    };
+    co_return co_await asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, self);
+}
+
 static std::int64_t h2_window_remaining(std::int64_t total_window, std::uint64_t sent_bytes)
 {
     if (total_window <= 0) return total_window;

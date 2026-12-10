@@ -291,6 +291,9 @@ class client_session : public std::enable_shared_from_this<client_session>
     // 复查刻意不含 http2_send_queue 非空：入队只发生在连接 strand 上，从批量扫描
     // 判空到登记之间没有挂起点插不进别的协程；全流停等时队列恒非空，纳入反而会空转。
     asio::awaitable<void> http2_wait_send_event();
+    // H1: wait until the shared peer queue is empty, using the same
+    // continuation slot as the ring/HTTP2 consumers (no timer).
+    asio::awaitable<size_t> h1_wait_send_queue_empty(asio::use_awaitable_t<> h = {});
 
     bool http2_apply_initial_window_size(unsigned int size, const http2parse &parser);
 
