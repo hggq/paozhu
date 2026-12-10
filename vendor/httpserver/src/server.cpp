@@ -3070,13 +3070,13 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                     {
                         std::size_t written = sock->write_some(
                             asio::const_buffer(peer->output.data(), peer->output.size()), ec);
-                        if (!ec && written == peer->output.size())
+                        if (written == peer->output.size())
                         {
                             DEBUG_LOG("---  http1 output fast-path --------");
                             clear_peer_data(peer);
                             co_return;
                         }
-                        if (!ec && written > 0)
+                        if (written > 0)
                         {
                             co_await asio::async_write(
                                 *sock,
@@ -3321,11 +3321,11 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                     {
                         std::size_t written = sock->write_some(
                             asio::const_buffer(peer->output.data(), peer->output.size()), ec);
-                        if (!ec && written == peer->output.size())
+                        if (written == peer->output.size())
                         {
                             fast_done = true;
                         }
-                        else if (!ec && written > 0)
+                        else if (written > 0)
                         {
                             co_await asio::async_write(
                                 *sock,
