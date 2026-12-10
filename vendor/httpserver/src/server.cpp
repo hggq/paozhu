@@ -1066,8 +1066,9 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
 asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> peer)
 {
     std::shared_ptr<const static_mem_entry> mem_entry;
-    // static_file_enable 全局关时不走内存缓存，所有文件走磁盘 fopen 路径（和
-    // >512KB 大文件同一分支）。默认开启，见 server.conf 的 [default] static_file_enable
+    // static_file_enable 关闭的是内存静态缓存（L1 raw/codec），>512KB 大文件也走这
+    // 一支：mem_entry 保持为空，原文走 fopen。压缩分支仍可命中 temp/statichtml 的
+    // L2 或源旁 .br/.gz，并可继续镜像写 L2。默认开启，见 server.conf 的 [default] static_file_enable
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -2022,8 +2023,9 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
 
     std::shared_ptr<const static_mem_entry> mem_entry;
     std::shared_ptr<const std::string> cached_body;
-    // static_file_enable 全局关时不走内存缓存，所有文件走磁盘 fopen 路径（和
-    // >512KB 大文件同一分支）。默认开启，见 server.conf 的 [default] static_file_enable
+    // static_file_enable 关闭的是内存静态缓存（L1 raw/codec），>512KB 大文件也走这
+    // 一支：mem_entry 保持为空，原文走 fopen。压缩分支仍可命中 temp/statichtml 的
+    // L2 或源旁 .br/.gz，并可继续镜像写 L2。默认开启，见 server.conf 的 [default] static_file_enable
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
