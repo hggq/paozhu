@@ -361,6 +361,12 @@ class httppeer : public std::enable_shared_from_this<httppeer>
         explicit h2_file_state_t(file_handle_t handle) : fp(std::move(handle)) {}
     };
     std::unique_ptr<h2_file_state_t> h2file;
+    // HTTP/1 静态文件体：生产者（http1_send_file / http1_send_file_range）把已打开的
+    // 文件句柄和起始偏移交给 peer，头进 peer->output，正文由 H1 发送环 writer 在线程池
+    // 逐块读取后流式写出。句柄归 peer 独占，写完或出错时随 reset 关闭。
+    // 与 h2file 分开保存：同一条连接不会同时有 H1/H2 流，但两者生命周期与消费者不同，
+    // 分开后在 clear()/clear_peer_data() 里各清各的，H2 行为不受影响。
+    std::unique_ptr<h2_file_state_t> h1file;
     // 每个 HTTP/2 流独立保存发送进度；完成通知和补读状态随流创建、随清理复位。
     // HTTP/2 的全部每流状态（发送窗口账、控制帧计数、尾帧旗标、接收窗口）合并进同一块
     // 内置成员：h1 快路后面也要复用这块（发送进度、补读旗标），内联后每条 peer 出池即有，

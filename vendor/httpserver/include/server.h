@@ -308,6 +308,16 @@ class httpserver
     asio::awaitable<void> http1_send_file(std::shared_ptr<httppeer> peer,
                                           std::shared_ptr<client_session> peer_session);
 
+    // 静态响应的两个入队出口（phase 2）：都先试 H1 peer 发送队列，入队被拒说明连接
+    // 已在收尾，才回退同步写。内存体走 http1_send_static_response，文件体走
+    // http1_send_static_file_body（头进 peer->output，句柄移交给 peer->h1file）。
+    asio::awaitable<void> http1_send_static_response(std::shared_ptr<httppeer> peer,
+                                                     std::shared_ptr<client_session> peer_session,
+                                                     std::string &payload);
+    asio::awaitable<void> http1_send_static_file_body(std::shared_ptr<httppeer> peer,
+                                                      std::shared_ptr<client_session> peer_session,
+                                                      std::shared_ptr<http1_send_data_t> sq_ob);
+
     asio::awaitable<void> http1_send_file_range(std::shared_ptr<httppeer> peer,
                                                 std::shared_ptr<client_session> peer_session);
 

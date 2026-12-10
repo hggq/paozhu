@@ -1681,6 +1681,9 @@ std::shared_ptr<httppeer> httpserver::acquire_peer(unsigned int ioc_index)
 
 void httpserver::clear_peer_data(std::shared_ptr<httppeer> &peer)
 {
+    // 文件体句柄不能跨响应残留：写完/出错后由这里关闭（writer 只在没有在途读作业时
+    // 调用本函数，见 ring_send_http1_loop 的收尾点）。
+    peer->h1file.reset();
     peer->output.clear();
     // 容量没过阈值就留着下个请求接着用，keep-alive 上省掉一次重新分配
     if (peer->output.capacity() > CONST_PEER_BUFFER_SHRINK_SIZE)
@@ -2096,8 +2099,62 @@ asio::awaitable<void> httpserver::http1_co_send_304(std::shared_ptr<httppeer> pe
     send_file_obj->content.clear();
     send_file_obj->content = peer->make_http1_header();
     send_file_obj->content.append("\r\n");
-    co_await peer_session->async_send_writer(send_file_obj->content);
+    // 304 与其它静态响应走同一条有序队列：请求路径上的同步写会越过仍在队列里的
+    // 前序 pipeline 响应（phase 2 起 200 静态响应已入队）。
+    co_await http1_send_static_response(peer, peer_session, send_file_obj->content);
 
+    co_return;
+}
+
+asio::awaitable<void> httpserver::http1_send_static_response(std::shared_ptr<httppeer> peer,
+                                                             std::shared_ptr<client_session> peer_session,
+                                                             std::string &payload)
+{
+    // 静态响应（含 HEAD / 304 / 内存压缩体）的生产者出口：只把完整响应放进 peer->output
+    // 并入队，写出交给 ring_send_http1_loop。入队被拒只会在连接收尾时发生，那时 writer
+    // 不会再取这个 peer，同步写也没有意义；保留旧的同步回退只为不改变既有语义。
+    peer->output = std::move(payload);
+    if (peer_session->h1_send_queue_add(peer))
+    {
+        co_return;
+    }
+    co_await peer_session->async_send_writer(peer->output);
+    clear_peer_data(peer);
+    co_return;
+}
+
+asio::awaitable<void> httpserver::http1_send_static_file_body(std::shared_ptr<httppeer> peer,
+                                                              std::shared_ptr<client_session> peer_session,
+                                                              std::shared_ptr<http1_send_data_t> send_file_obj)
+{
+    // 文件体生产者出口：头进 peer->output，句柄与偏移移交 peer->h1file。
+    // 正文由 writer 在线程池逐块读取后写出，请求协程不再持有发送生命周期。
+    peer->output = std::move(send_file_obj->header);
+    const unsigned long long remaining = send_file_obj->content_length - send_file_obj->current_num;
+    if (remaining > 0)
+    {
+        if (!send_file_obj->fp)
+        {
+            // 有长度却拿不到句柄（缓存里也没有 raw）：旧同步路径在同一状态下回 500。
+            // 不能只入队头——那会给客户端一个声明了 Content-Length 却没有正文的响应。
+            co_await http1_send_bad_server(peer, peer_session);
+            peer->state.keepalive = false;
+            peer->output.clear();
+            co_return;
+        }
+        auto state      = std::make_unique<httppeer::h2_file_state_t>(std::move(send_file_obj->fp));
+        state->offset   = send_file_obj->current_num;
+        state->remaining = remaining;
+        peer->h1file    = std::move(state);
+    }
+    if (peer_session->h1_send_queue_add(peer))
+    {
+        co_return;
+    }
+    // 入队被拒：连接已关闭或正在收尾，writer 不会再排空这条队列。丢掉响应并关闭句柄，
+    // 不能把文件留在 peer 上等一次永远不会发生的写。
+    peer->h1file.reset();
+    peer->output.clear();
     co_return;
 }
 asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer,
@@ -2163,7 +2220,8 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                 send_file_obj->content_length = l1_body->size();
 
                 co_await http1_send_file_header(peer, peer_session, send_file_obj);
-                co_await peer_session->async_send_writer(send_file_obj->header, *l1_body);
+                send_file_obj->header.append(*l1_body);
+                co_await http1_send_static_response(peer, peer_session, send_file_obj->header);
                 send_queue_obj.back_cache_ptr(std::move(send_file_obj));
                 co_return;
             }
@@ -2302,100 +2360,32 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
             // HEAD：头已带正确 Content-Length，不写 body 直接归还槽位
             if (send_file_obj->content_length == 0 || peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD))
             {
-                co_await peer_session->async_send_writer(send_file_obj->header);
+                co_await http1_send_static_response(peer, peer_session, send_file_obj->header);
                 send_queue_obj.back_cache_ptr(std::move(send_file_obj));
                 co_return;
             }
 
             if (send_file_obj->type == 1 && mem_entry && mem_entry->raw && !send_file_obj->fp.get() && send_file_obj->current_num == 0)
             {
-                co_await peer_session->async_send_writer(send_file_obj->header, *mem_entry->raw);
+                send_file_obj->header.append(*mem_entry->raw);
+                co_await http1_send_static_response(peer, peer_session, send_file_obj->header);
             }
             else if (send_file_obj->type == 1)
             {
-                try
-                {
-                    unsigned long long readnum = 0;
-                    // content_length is the absolute value "range end + 1"; readnum is bytes already
-                    // read this call (starts from 0). Must subtract current_num (always 0 for
-                    // non-range requests). Do not use the raw absolute value as the upper bound:
-                    // Range: bytes=500-599 would read 600 bytes → advertise 100 but actually send
-                    // 500, violating the request range and leaking file content.
-                    unsigned long long need_send_num = send_file_obj->content_length - send_file_obj->current_num;
-                    while (readnum < need_send_num)
-                    {
-                        // Per-read size must also cap at the remaining bytes — otherwise the
-                        // final fread reads a full chunk and overshoots.
-                        unsigned int want_num = CONST_HTTP1_FILE_CHUNK_BYTES;
-                        if ((need_send_num - readnum) < (unsigned long long)want_num)
-                        {
-                            want_num = (unsigned int)(need_send_num - readnum);
-                        }
-                        send_file_obj->content.resize(want_num);
-                        if (!send_file_obj->fp.get())
-                        {
-                            if (readnum == 0)
-                            {
-                                co_await http1_send_bad_server(peer, peer_session);
-                            }
-                            peer_session->isclose = true;
-                            peer->isclose         = true;
-                            peer->state.keepalive = false;
-                            break;
-                        }
-                        unsigned int nread = fread(&send_file_obj->content[0], 1, want_num, send_file_obj->fp.get());
-                        if (nread == 0)
-                        {
-                            ERROR_LOG("static file read failed: %s readnum=%llu need_send_num=%llu want_num=%u ferror=%d feof=%d errno=%d", peer->sendfilename.c_str(), readnum, need_send_num, want_num, ferror(send_file_obj->fp.get()), feof(send_file_obj->fp.get()), errno);
-                            // 头还没承诺长度：回 500 再断连，比静默断连可诊断（对齐 h2 撤流 RST）；
-                            // 中途失败（readnum>0）200+半截正文已上线，只能断连，不能追加 500。
-                            if (readnum == 0)
-                            {
-                                co_await http1_send_bad_server(peer, peer_session);
-                            }
-                            peer_session->isclose = true;
-                            peer->isclose         = true;
-                            peer->state.keepalive = false;
-                            break;
-                        }
-                        send_file_obj->content.resize(nread);
-                        // 首块与头 gather 一次写出；读失败时头还没承诺长度，直接断连即可。
-                        if (readnum == 0)
-                        {
-                            co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
-                        }
-                        else
-                        {
-                            co_await peer_session->async_send_writer(send_file_obj->content);
-                        }
-                        readnum += nread;
-                        if (peer_session->isclose)
-                        {
-                            break;
-                        }
-                        // 每块（64 KB）刷新一次：6.2 KB/s 的慢下载约 10s 一块，
-                        // 对 httpwatch 的 now-60s idle 阈值留足余量。
-                        peer_session->time_limit.store(timeid());
-                    }
-                    send_queue_obj.back_cache_ptr(std::move(send_file_obj));
-                    co_return;
-                }
-                catch (std::exception &e)
-                {
-                    DEBUG_LOG("http1_send_file exception");
-                }
-
-                co_await http1_send_bad_server(peer, peer_session);
+                // 文件体：句柄随 peer 进队列，writer 在 strand 之外（线程池）分块读取并写出。
+                // 请求协程只回响应头，不再自己走 fread/async_write 循环。
+                co_await http1_send_static_file_body(peer, peer_session, send_file_obj);
                 send_queue_obj.back_cache_ptr(std::move(send_file_obj));
                 co_return;
             }
             else
             {
-                // 内存压缩体（type 16/17）：头与正文一次 gather 写出；L1 命中时直接发缓存指针
+                // 内存压缩体（type 16/17）：头与正文合并成整段入队；L1 命中时直接发缓存指针。
                 if (cached_body)
-                    co_await peer_session->async_send_writer(send_file_obj->header, *cached_body);
+                    send_file_obj->header.append(*cached_body);
                 else
-                    co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
+                    send_file_obj->header.append(send_file_obj->content);
+                co_await http1_send_static_response(peer, peer_session, send_file_obj->header);
             }
         }
         else
@@ -2540,86 +2530,15 @@ asio::awaitable<void> httpserver::http1_send_file_range(std::shared_ptr<httppeer
             // 防御：零长度区间不写正文（分派处的 416 门禁已排除该情况，保留为不变量检查）
             if (send_file_obj->content_length == send_file_obj->current_num)
             {
-                co_await peer_session->async_send_writer(send_file_obj->header);
+                co_await http1_send_static_response(peer, peer_session, send_file_obj->header);
                 send_queue_obj.back_cache_ptr(std::move(send_file_obj));
                 co_return;
             }
 
             if (send_file_obj->type == 1)
             {
-                try
-                {
-                    unsigned long long readnum = 0;
-                    // content_length is the absolute value "range end + 1"; readnum is bytes already
-                    // read this call (starts from 0). Must subtract current_num (always 0 for
-                    // non-range requests). Do not use the raw absolute value as the upper bound:
-                    // Range: bytes=500-599 would read 600 bytes → advertise 100 but actually send
-                    // 500, violating the request range and leaking file content.
-                    unsigned long long need_send_num = send_file_obj->content_length - send_file_obj->current_num;
-                    while (readnum < need_send_num)
-                    {
-                        // Per-read size must also cap at the remaining bytes — otherwise the
-                        // final fread reads a full chunk and overshoots.
-                        unsigned int want_num = CONST_HTTP1_FILE_CHUNK_BYTES;
-                        if ((need_send_num - readnum) < (unsigned long long)want_num)
-                        {
-                            want_num = (unsigned int)(need_send_num - readnum);
-                        }
-                        send_file_obj->content.resize(want_num);
-                        if (!send_file_obj->fp.get())
-                        {
-                            if (readnum == 0)
-                            {
-                                co_await http1_send_bad_server(peer, peer_session);
-                            }
-                            peer_session->isclose = true;
-                            peer->isclose         = true;
-                            peer->state.keepalive = false;
-                            break;
-                        }
-                        unsigned int nread = fread(&send_file_obj->content[0], 1, want_num, send_file_obj->fp.get());
-                        if (nread == 0)
-                        {
-                            ERROR_LOG("static file read failed: %s readnum=%llu need_send_num=%llu want_num=%u ferror=%d feof=%d errno=%d", peer->sendfilename.c_str(), readnum, need_send_num, want_num, ferror(send_file_obj->fp.get()), feof(send_file_obj->fp.get()), errno);
-                            // 头还没承诺长度：回 500 再断连，比静默断连可诊断（对齐 h2 撤流 RST）；
-                            // 中途失败（readnum>0）200+半截正文已上线，只能断连，不能追加 500。
-                            if (readnum == 0)
-                            {
-                                co_await http1_send_bad_server(peer, peer_session);
-                            }
-                            peer_session->isclose = true;
-                            peer->isclose         = true;
-                            peer->state.keepalive = false;
-                            break;
-                        }
-                        send_file_obj->content.resize(nread);
-                        // 首块与头 gather 一次写出；读失败时头还没承诺长度，直接断连即可。
-                        if (readnum == 0)
-                        {
-                            co_await peer_session->async_send_writer(send_file_obj->header, send_file_obj->content);
-                        }
-                        else
-                        {
-                            co_await peer_session->async_send_writer(send_file_obj->content);
-                        }
-                        readnum += nread;
-                        if (peer_session->isclose)
-                        {
-                            break;
-                        }
-                        // 每块（64 KB）刷新一次：6.2 KB/s 的慢下载约 10s 一块，
-                        // 对 httpwatch 的 now-60s idle 阈值留足余量。
-                        peer_session->time_limit.store(timeid());
-                    }
-                    send_queue_obj.back_cache_ptr(std::move(send_file_obj));
-                    co_return;
-                }
-                catch (std::exception &e)
-                {
-                    DEBUG_LOG("http1_send_file exception");
-                }
-
-                co_await http1_send_bad_server(peer, peer_session);
+                // 文件体：句柄随 peer 进队列，writer 从 current_num 开始流式写出。
+                co_await http1_send_static_file_body(peer, peer_session, send_file_obj);
                 send_queue_obj.back_cache_ptr(std::move(send_file_obj));
                 co_return;
             }
@@ -3436,7 +3355,12 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 peer_session->wake_ring_consumer();
                 continue;
             }
-            if (peer->output.empty())
+            // 文件体：peer->output 只有响应头，正文在 peer->h1file 里。头与首块正文
+            // 一起写出，之后逐块从线程池读取并流式发送；全部写完才算出队。
+            // File body: peer->output holds the header only. The first chunk is read
+            // before the header goes out, so an unreadable source can still answer 500.
+            const bool has_file_body = peer->h1file && peer->h1file->remaining > 0;
+            if (peer->output.empty() && !has_file_body)
             {
                 peer_session->http2_send_queue.pop_front();
                 clear_peer_data(peer);
@@ -3445,9 +3369,150 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 continue;
             }
 
+            if (has_file_body)
+            {
+                bool file_done   = false;
+                bool fatal       = false;
+                try
+                {
+                    auto &file = *peer->h1file;
+                    std::string header = std::move(peer->output);
+                    peer->output.clear();
+
+                    // 首块：头尚未上线，读失败仍可回应 500（对齐旧同步路径）。
+                    unsigned long long want = std::min<unsigned long long>(
+                        file.remaining, CONST_HTTP1_FILE_CHUNK_BYTES);
+                    auto first = co_await co_pool_run_bool(
+                        h2_file_read_job{file.fp.get(), file.offset, static_cast<std::size_t>(want)}, peer);
+                    if (first.rejected || first.eptr || !first.value)
+                    {
+                        DEBUG_LOG("http1 file body first read failed: %s", peer->sendfilename.c_str());
+                        co_await http1_send_bad_server(peer, peer_session);
+                        peer_session->isclose = true;
+                        peer->isclose         = true;
+                        peer->state.keepalive = false;
+                        fatal = true;
+                    }
+                    else if (!peer_session->isclose.load(std::memory_order_relaxed) &&
+                             !peer_session->iserror.load(std::memory_order_relaxed) &&
+                             !peer_session->http2_closing.load(std::memory_order_relaxed))
+                    {
+                        if (peer_session->isssl)
+                            co_await asio::async_write(
+                                *peer_session->sslsocket,
+                                std::array<asio::const_buffer, 2>{
+                                    asio::const_buffer(header.data(), header.size()),
+                                    asio::const_buffer(peer->output.data(), peer->output.size())},
+                                asio::use_awaitable);
+                        else
+                            co_await asio::async_write(
+                                *peer_session->socket,
+                                std::array<asio::const_buffer, 2>{
+                                    asio::const_buffer(header.data(), header.size()),
+                                    asio::const_buffer(peer->output.data(), peer->output.size())},
+                                asio::use_awaitable);
+                        file.offset += want;
+                        file.remaining -= want;
+                        peer->output.clear();
+                        peer_session->time_limit.store(timeid());
+
+                        while (file.remaining > 0)
+                        {
+                            if (peer_session->isclose.load(std::memory_order_relaxed) ||
+                                peer_session->iserror.load(std::memory_order_relaxed) ||
+                                peer_session->http2_closing.load(std::memory_order_relaxed) ||
+                                peer->isclose.load(std::memory_order_relaxed))
+                            {
+                                fatal = true;
+                                break;
+                            }
+                            want = std::min<unsigned long long>(
+                                file.remaining, CONST_HTTP1_FILE_CHUNK_BYTES);
+                            auto step = co_await co_pool_run_bool(
+                                h2_file_read_job{file.fp.get(), file.offset, static_cast<std::size_t>(want)}, peer);
+                            if (step.rejected || step.eptr || !step.value)
+                            {
+                                // 头与部分正文已上线：不能追加 500，只能断连让客户端
+                                // 按不完整响应处理（同旧同步路径 readnum>0 分支）。
+                                ERROR_LOG("static file read failed in writer: %s offset=%llu remaining=%llu",
+                                          peer->sendfilename.c_str(), file.offset, file.remaining);
+                                peer_session->http2_closing.store(true, std::memory_order_release);
+                                peer_session->isclose = true;
+                                peer_session->iserror = true;
+                                peer->isclose         = true;
+                                peer->state.keepalive = false;
+                                fatal                 = true;
+                                break;
+                            }
+                            if (peer_session->isssl)
+                                co_await asio::async_write(
+                                    *peer_session->sslsocket,
+                                    asio::const_buffer(peer->output.data(), peer->output.size()),
+                                    asio::use_awaitable);
+                            else
+                                co_await asio::async_write(
+                                    *peer_session->socket,
+                                    asio::const_buffer(peer->output.data(), peer->output.size()),
+                                    asio::use_awaitable);
+                            file.offset += want;
+                            file.remaining -= want;
+                            peer->output.clear();
+                            // 每块刷新一次连接 active 时间：慢下载时 httpwatch 的 idle
+                            // 判据不能把这条连接当成空闲（同旧同步路径）。
+                            peer_session->time_limit.store(timeid());
+                        }
+                    }
+                    else
+                    {
+                        fatal = true;
+                    }
+                    if (!fatal && file.remaining == 0)
+                        file_done = true;
+                }
+                catch (const std::exception &e)
+                {
+                    DEBUG_LOG("http1 file body write exception %s", e.what());
+                    peer_session->http2_closing.store(true, std::memory_order_release);
+                    peer_session->isclose = true;
+                    peer_session->iserror = true;
+                    peer->isclose         = true;
+                    fatal                 = true;
+                }
+                catch (...)
+                {
+                    peer_session->http2_closing.store(true, std::memory_order_release);
+                    peer_session->isclose = true;
+                    peer_session->iserror = true;
+                    peer->isclose         = true;
+                    fatal                 = true;
+                }
+
+                peer->h1file.reset();
+                peer_session->time_limit.store(timeid());
+
+                if (fatal)
+                {
+                    // 连接已不可用：剩余队列不会再有出站字节，出队后进入收尾。
+                    peer_session->http2_send_queue.remove(peer);
+                    clear_peer_data(peer);
+                    peer->h2s().send_queued = false;
+                    peer_session->wake_ring_consumer();
+                    break;
+                }
+                if (!file_done)
+                {
+                    // 收尾旗在写等待期间被置位（async_stop）：正文没写完，按断开处理。
+                    peer_session->http2_send_queue.remove(peer);
+                    clear_peer_data(peer);
+                    peer->h2s().send_queued = false;
+                    peer_session->wake_ring_consumer();
+                    break;
+                }
+            }
+
             bool fast_done = false;
 #ifdef BENCHMARK
-            if (!peer_session->isssl)
+            if (!has_file_body && !peer_session->isssl)
             {
                 auto *sock = peer_session->socket.get();
                 if (sock != nullptr && peer->output.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
@@ -3478,7 +3543,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 }
             }
 #endif
-            if (!fast_done)
+            if (!fast_done && !has_file_body)
             {
                 if (peer_session->isssl)
                 {

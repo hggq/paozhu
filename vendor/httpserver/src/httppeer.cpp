@@ -2622,6 +2622,9 @@ void httppeer::clear()
     // 块是内置成员，h1 peer 也照走这条复位（reset 对全默认字段是幂等的）；在途访问者
     // 仍可能经残留 weak_ptr 复用 peer 摸到这本账，所以只复位字段、对象随 peer 同生命周期。
     h2file.reset();
+    // HTTP/1 文件体的句柄同样逐请求释放：队列入队的 peer 在 writer 写完正文后才回到
+    // 这里，keep-alive 的普通请求则本来就没有 h1file，reset 是幂等的。
+    h1file.reset();
     h2send.reset();
     h2send.end_stream_queued.store(false, std::memory_order_release);
     h2send.recv_window = 0;
