@@ -139,7 +139,10 @@ def _worker(args: argparse.Namespace, stop: threading.Event, stats: Stats) -> No
                 return
             for _ in range(args.pipeline):
                 if not _read_response(sock, buf, stats):
-                    stats.errors += 1
+                    # A connection closed by the stop event is not a server
+                    # error; only count a failed read while the run is active.
+                    if not stop.is_set():
+                        stats.errors += 1
                     return
                 stats.requests += 1
     finally:
