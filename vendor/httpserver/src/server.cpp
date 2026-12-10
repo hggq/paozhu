@@ -4,6 +4,11 @@
 #include <zlib.h>
 #include <functional>
 #include <cstring>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include "version.h"
 #include "terminal_color.h"
 #include "cost_define.h"
@@ -655,7 +660,10 @@ inline void static_cache_write_file(const std::string &final_path, const std::st
         return;
     }
     static std::atomic<unsigned long> tmp_seq{0};
-    std::string cache_tmp = final_path + ".tmp" + std::to_string(tmp_seq.fetch_add(1));
+    // pid + 进程内序号：多个 paozhu 进程共用 temp_path 时不会抢同一个 .tmpN。
+    std::string cache_tmp = final_path + ".tmp" +
+                            get_server_app().process_id_str +
+                            std::to_string(tmp_seq.fetch_add(1));
     std::FILE *wfp        = std::fopen(cache_tmp.c_str(), "wb");
     if (!wfp)
     {
@@ -870,15 +878,18 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                     else
                     {
                         // 短读 = L2 缓存文件已损坏（并发覆盖 / 崩溃残留 / 磁盘坏块）。
-                        // 删掉坏缓存让它落到下面的正常压缩分支重新生成；同时 rewind fp，
-                        // 万一压缩失败回退原文时从文件开头读（与 953/984 行的 fseek 对齐）。
-                        // Short read = corrupted L2 cache (concurrent overwrite, crash residue,
-                        // or disk error). Delete the bad entry so we fall through and recompress;
-                        // rewind fp too in case compression fails and falls back to raw source.
-                        std::fseek(fp.get(), 0, SEEK_SET);
-                        job.fp = std::move(fp);
+                        // 删掉坏缓存让它落到下面的正常压缩分支重新生成。
+                        // 注意：局部 fp 是 L2 文件句柄，不能赋给 job.fp（job.fp 是调用方
+                        // 传进来的源文件句柄）。还原 content_length 让重压/回退都用源文件语义。
+                        // Short read = corrupted L2 cache; delete and fall through to recompress.
+                        // Local fp is the L2 file — do NOT overwrite job.fp (which is the source
+                        // handle from the caller). Restore content_length so recompression/fallback
+                        // operate on the real source semantics.
+                        job.content.clear();
+                        job.content_length = source_length;
                         std::error_code ec;
                         fs::remove(paths, ec);
+                        // L2 的 fp 是局部 unique_ptr，出作用域自动 fclose；job.fp 保持源句柄不变
                     }
                 }
                 else
@@ -10385,7 +10396,7 @@ void httpserver::httpwatch_clear_static_cache(unsigned int age_limit)
     fs::file_time_type expire_before = fs::file_time_type::clock::now() - std::chrono::seconds(age_limit);
     unsigned int remove_num          = 0;
 
-    // 两级目录：<root>/<etag[0]>/<etag>.<hash>[.br|.gzip]
+    // 两级目录：<root>/<path_hash[0]>/<path_hash>.<size>_<mtime>[.br|.gzip]
     // Two levels: <root>/<etag[0]>/<etag>.<hash>[.br|.gzip]
     for (const fs::directory_entry &level1 :
          fs::directory_iterator(root, fs::directory_options::skip_permission_denied, errcode))
@@ -11528,6 +11539,13 @@ void httpserver::run(const std::string &sysconfpath)
     try
     {
         isstop = stop_requested.load();
+
+#ifdef _WIN32
+        process_id = static_cast<unsigned int>(::_getpid());
+#else
+        process_id = static_cast<unsigned int>(::getpid());
+#endif
+        process_id_str = std::to_string(process_id) + "_";
 
         // get_client_context_obj 是"首个调用者定型"的单例（默认参数 nullptr）。
         // 必须在任何 acceptor / worker 线程以及配置加载里的无参调用之前，用真 io_context

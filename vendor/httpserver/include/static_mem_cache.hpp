@@ -547,15 +547,23 @@ inline bool static_mem_load_sibling_business_both(
     if (!static_mem_load_sibling_both(entry, path, st, &br_out, &gzip_out))
         return false;
 
-    bool written = false;
+    // 返回值表示“找到并挂载了压缩体”，不表示 L2 镜像是否写成：
+    // 写盘失败只影响持久化，不影响本次预热命中。
+    bool hit = false;
     if (br_out)
-        written = static_mem_cache_write_compressed(path, st, *br_out, true) || written;
+    {
+        hit = true;
+        static_mem_cache_write_compressed(path, st, *br_out, true);
+    }
     if (gzip_out)
-        written = static_mem_cache_write_compressed(path, st, *gzip_out, false) || written;
-    return written;
+    {
+        hit = true;
+        static_mem_cache_write_compressed(path, st, *gzip_out, false);
+    }
+    return hit;
 }
 
-// 预热一站式入口：保留旧名字，语义即业务源旁优先 + L2 镜像。
+// 预热一站式入口：保留旧名字，语义即业务源旁优先 + L2 镜像；返回是否命中源旁压缩体。
 inline bool static_mem_warmup_compressed_both(
     std::shared_ptr<const static_mem_entry> &entry,
     const std::string &path, const struct stat &st)

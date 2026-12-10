@@ -479,6 +479,11 @@ class httpserver
     std::atomic_bool rate_limit_status  = false;
     bool server_ip6_listen              = false;
     bool static_file_enable             = false;
+    // run() 启动时取一次 pid，给 L2 压缩缓存的临时文件名加跨进程区分；
+    // 避免多个进程共用 temp_path 时都从 .tmp0 开始写同一个临时文件。
+    unsigned int process_id             = 0;
+    // run() 中随 process_id 一次性生成，已含尾部分隔符 '_'，L2 临时文件名直接拼接。
+    std::string process_id_str          = "0_";
 
     // 各 accept_ioc 的 HTTP/HTTPS acceptor，建好监听后登记，stop_accept_pool() 负责唤醒挂起的 async_accept() 并关掉它。
     // 存 shared_ptr 而不是裸 fd：fd 号在 ::close 之后会被别的线程立刻复用，
