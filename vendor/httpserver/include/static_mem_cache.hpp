@@ -86,7 +86,8 @@ struct static_mem_entry
 inline std::shared_mutex static_mem_mtx;
 inline std::unordered_map<std::string, std::shared_ptr<const static_mem_entry>> static_mem_cache_map;
 inline std::uint64_t static_mem_add_order = 0;
-inline std::atomic<std::uint64_t> static_mem_evict_cursor{0};
+// 历史删除游标：本地表改发布序环形 LRU 后已无读端，先注释保留痕迹。
+// inline std::atomic<std::uint64_t> static_mem_evict_cursor{0};
 inline thread_local std::vector<std::uint64_t> static_mem_evict_orders;  // nth_element 写锁内复用
 
 // 淘汰留痕（ghost）：path -> 复活级数 + 版本戳。
@@ -126,7 +127,20 @@ inline void static_mem_ghost_record(const std::string &path, const static_mem_en
         static_mem_ghost_map.emplace(path, rec);
     }
     else
-        it->second = rec;  // 同生同灭下不可达，防御保留
+    {
+        // 活痕按设计应在 store_raw 复活时被消费；这里防御性保留并刷新环位，
+        // 否则未来若有新路径漏消费，旧环位会按 path 提前删掉这条更新的痕。
+        it->second = rec;
+        auto rit = std::find(static_mem_ghost_ring.begin(), static_mem_ghost_ring.end(), path);
+        if (rit != static_mem_ghost_ring.end())
+            static_mem_ghost_ring.erase(rit);
+        static_mem_ghost_ring.push_back(path);
+        if (static_mem_ghost_ring.size() > ghost_cap)
+        {
+            static_mem_ghost_map.erase(static_mem_ghost_ring.front());
+            static_mem_ghost_ring.pop_front();
+        }
+    }
 }
 
 // 超限淘汰：收集 add_order → nth_element 找第 need 小的名次 → 单遍删 order <= target。
@@ -148,7 +162,8 @@ inline void static_mem_evict_oldest_if_over_limit()
     // nth_element 定点找第 need 小的，O(N)
     std::nth_element(orders.begin(), orders.begin() + (need - 1), orders.end());
     const std::uint64_t target = orders[need - 1];
-    static_mem_evict_cursor.store(target, std::memory_order_release);
+    // 历史删除游标已无读端：本地表用环形 LRU，淘汰只用本轮 target。
+    // static_mem_evict_cursor.store(target, std::memory_order_release);
 
     // 单遍淘汰，被踢条目先留 ghost 痕再从 map 擦除
     for (auto it = static_mem_cache_map.begin(); it != static_mem_cache_map.end(); )
@@ -555,7 +570,8 @@ inline bool static_mem_warmup_compressed_both(
 inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
     std::shared_ptr<const static_mem_entry> &entry,
     const std::string &path, const struct stat &st, bool want_br,
-    const std::string &l2_sibling_path)
+    const std::string &l2_sibling_path,
+    bool *l2_existed_but_too_big = nullptr)
 {
     // 并发收口（同热身版）
     if (entry)
@@ -576,17 +592,23 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
     }
 
     // 来源 1：框架默认 L2 磁盘缓存 temp/statichtml/<hash>.<size>_<mtime>.[br|gzip]
+    // 超过内存上限的 L2 文件不读进 L1（交给 compress 的 fp 流式命中），但要通过
+    // l2_existed_but_too_big 告诉调用方：它不是“不存在”，compress 不能跳过 exists。
     if (!l2_sibling_path.empty())
     {
         struct stat l2_st {};
         if (::stat(l2_sibling_path.c_str(), &l2_st) == 0 && mem_st_isreg(l2_st) &&
-            l2_st.st_size > 0 &&
-            static_cast<std::size_t>(l2_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
+            l2_st.st_size > 0)
         {
-            std::string body;
-            if (static_mem_read_file(l2_sibling_path, l2_st, body))
-                return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
-                               : static_mem_attach_gzip(entry, path, st, std::move(body));
+            if (static_cast<std::size_t>(l2_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
+            {
+                std::string body;
+                if (static_mem_read_file(l2_sibling_path, l2_st, body))
+                    return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
+                                   : static_mem_attach_gzip(entry, path, st, std::move(body));
+            }
+            else if (l2_existed_but_too_big)
+                *l2_existed_but_too_big = true;
         }
     }
 
@@ -605,10 +627,18 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
     return nullptr;
 }
 
+// ==== 运行时双 codec API（当前无调用方，保留）====
+// 框架请求路径目前按 Accept-Encoding 每次只取一个 codec，走单 codec 版
+// static_mem_load_sibling_runtime()。本函数保留为未来批量双栈预热/诊断接口：
+// 顺序与单 codec 版一致（L1 双槽 → L2 → 源旁），超过 STATIC_MEM_MAX_FILE_SIZE
+// 的 L2 文件不读入内存；若调用方随后进入 http2_co_send_compress()，请使用默认的
+// l2_already_missed=false，让大 L2 的 fp 流式命中仍然生效；也可用新增的
+// l2_existed_but_too_big 出参显式传给 compress 的取反值。
 inline bool static_mem_load_sibling_both_runtime(
     std::shared_ptr<const static_mem_entry> &entry,
     const std::string &path, const struct stat &st,
-    const std::string &l2_br_path, const std::string &l2_gz_path)
+    const std::string &l2_br_path, const std::string &l2_gz_path,
+    bool *l2_existed_but_too_big = nullptr)
 {
     if (entry)
     {
@@ -633,16 +663,20 @@ inline bool static_mem_load_sibling_both_runtime(
         const std::string &l2_path = want_br ? l2_br_path : l2_gz_path;
 
         bool found = false;
-        // 来源 1：框架默认 L2 磁盘缓存（优先）
+        // 来源 1：框架默认 L2（超过内存上限的不读入，交给调用方 fp 流式命中）
         if (!l2_path.empty())
         {
             struct stat l2_st {};
             if (::stat(l2_path.c_str(), &l2_st) == 0 && mem_st_isreg(l2_st) &&
-                l2_st.st_size > 0 &&
-                static_cast<std::size_t>(l2_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
+                l2_st.st_size > 0)
             {
-                if (static_mem_read_file(l2_path, l2_st, slot))
-                    found = true;
+                if (static_cast<std::size_t>(l2_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
+                {
+                    if (static_mem_read_file(l2_path, l2_st, slot))
+                        found = true;
+                }
+                else if (l2_existed_but_too_big)
+                    *l2_existed_but_too_big = true;
             }
         }
         // 来源 2：源旁兄弟文件（L2 miss 时兜底）

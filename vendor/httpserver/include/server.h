@@ -154,6 +154,8 @@ class httpserver
 
     asio::awaitable<void> http2_co_send_file(std::shared_ptr<httppeer> peer);
     asio::awaitable<void> http2_co_send_304(std::shared_ptr<httppeer> peer, const std::string &etag, const std::string &content_type);
+    // l2_already_missed：调用方已确认 L2 不存在/不可用；L2 存在但超内存上限时传 false，
+    // 以便本函数走 fp 流式命中。默认 false 是新调用点的保守选择。
     template <typename JobT>
     asio::awaitable<void> http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job,
                                                  bool l2_already_missed = false);
