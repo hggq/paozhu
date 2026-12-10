@@ -155,7 +155,8 @@ class httpserver
     asio::awaitable<void> http2_co_send_file(std::shared_ptr<httppeer> peer);
     asio::awaitable<void> http2_co_send_304(std::shared_ptr<httppeer> peer, const std::string &etag, const std::string &content_type);
     template <typename JobT>
-    asio::awaitable<void> http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job);
+    asio::awaitable<void> http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job,
+                                                 bool l2_already_missed = false);
 
     // HTTP/2 各发送路径共用的正文压缩与请求状态清理函数。
     void http2_compress_output(std::shared_ptr<httppeer> &peer, std::string &out_content, unsigned long long &out_len);

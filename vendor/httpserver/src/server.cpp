@@ -795,7 +795,8 @@ struct http2_compress_job
     unsigned char type = 0;
 };
 template <typename JobT>
-asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job)
+asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job,
+                                                         bool l2_already_missed)
 {
 
     server_loaclvar &static_server_var = get_server_global_var();
@@ -837,7 +838,9 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
     const unsigned long long source_length = job.content_length;
 
     bool cache_ok = false;
-    if (fs::exists(paths, cache_ec))
+    // 调用方（h1/h2 send_file）已按 L1 codec → L2 → 源旁顺序查过且全 miss 时，
+    // 这里不再重复 fs::exists；路径仍要算出来供压缩结果落盘。
+    if (!l2_already_missed && fs::exists(paths, cache_ec))
     {
         // If a compressed cache file already exists, return directly.
         std::unique_ptr<std::FILE, int (*)(FILE *)> fp(std::fopen(job.file_name.c_str(), "rb"), std::fclose);
@@ -1228,7 +1231,8 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             job.src_raw = mem_entry->raw;
         else
             job.fp.reset(fp.release());
-        co_await http2_co_send_compress(peer, job);
+        // runtime 已按 L1 codec → L2 → 源旁查过且全 miss，别再查一次 L2。
+        co_await http2_co_send_compress(peer, job, true);
 
         std::shared_ptr<const std::string> cached_body;
         if (mem_entry)
@@ -2175,7 +2179,8 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                             {
                                 if (mem_entry)
                                     send_file_obj->src_raw = mem_entry->raw;
-                                co_await http2_co_send_compress(peer, *send_file_obj);
+                                // 同 h2：runtime 三查全 miss，跳过重复 L2 exists。
+                                co_await http2_co_send_compress(peer, *send_file_obj, true);
                                 // 同 h2 路径，双压体一次 attach_both 合并发布。
                                 if (mem_entry)
                                 {
