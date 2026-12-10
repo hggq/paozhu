@@ -3131,19 +3131,9 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                 }
             }
 #endif
-            if (peer->state.keepalive)
+            if (peer->state.keepalive && peer_session->h1_send_queue_add(peer))
             {
-                // Backpressure: do not let a fast pipeline producer grow the
-                // peer queue without bound. The writer wakes this continuation
-                // after every dequeue, so this is a wait, not a poll.
-                if (peer_session->h1_send_queue_size() >= HTTP1_SEND_QUEUE_MAX)
-                {
-                    co_await peer_session->h1_wait_send_queue_space();
-                }
-                if (peer_session->h1_send_queue_add(peer))
-                {
-                    co_return;
-                }
+                co_return;
             }
             co_await peer_session->async_send_writer(peer->output);
             DEBUG_LOG("---  http1 output send --------");
