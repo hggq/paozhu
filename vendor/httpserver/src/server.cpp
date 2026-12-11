@@ -3376,6 +3376,10 @@ static void h1_consume_sent_buffers(std::vector<asio::const_buffer> &bufs, std::
 }
 #endif
 
+// TLS 合批上限：一次 SSL_write 的连续缓冲最大 1 MiB。超过这个数的
+// 已完成响应留到下一轮，避免为一次写拷贝过多、长时间占住连接 strand。
+static constexpr std::size_t H1_TLS_WRITE_BATCH_LIMIT = 1024 * 1024;
+
 // HTTP/1 peer 队列的唯一 writer。生产者在 http1loop 里把完整的
 // peer->output 拼好并 h1_send_queue_add()，这里把队首所有已完成的响应
 // 收进同一个缓冲区序列，用一次 async_write（writev）写出，写完后统一
@@ -3386,6 +3390,8 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
 {
     std::vector<std::shared_ptr<httppeer>> batch;
     std::vector<asio::const_buffer> bufs;
+    // TLS 合批的连续缓冲：跨轮复用容量，避免每批重新分配。
+    std::vector<unsigned char> tls_batch;
     try
     {
         while (!isstop)
@@ -3507,6 +3513,13 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 {
                     break;
                 }
+                // TLS 只发一个连续缓冲：加上这条会超过合批上限就停在这里，
+                // 剩余响应下一轮再写；单条响应本身超过上限时仍然整条发送。
+                if (peer_session->isssl && !batch.empty() &&
+                    batch_bytes + queued_peer->output.size() > H1_TLS_WRITE_BATCH_LIMIT)
+                {
+                    break;
+                }
                 bufs.emplace_back(queued_peer->output.data(), queued_peer->output.size());
                 batch_bytes += queued_peer->output.size();
                 batch.emplace_back(queued_peer);
@@ -3545,9 +3558,33 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
 #endif
             if (!fast_done)
             {
-                if (peer_session->isssl)
+                if (peer_session->isssl && batch.size() == 1)
                 {
-                    co_await asio::async_write(*peer_session->sslsocket, bufs, asio::use_awaitable);
+                    // 队列里只有这一条完成、后面还有未完成条目：直接用它自己的
+                    // 正文，不为一条响应再拷贝一次。
+                    co_await asio::async_write(*peer_session->sslsocket,
+                                               asio::const_buffer(batch.front()->output.data(),
+                                                                  batch.front()->output.size()),
+                                               asio::use_awaitable);
+                }
+                else if (peer_session->isssl)
+                {
+                    // ssl::stream::async_write_some 会把 buffer 序列线性化到
+                    // 8 KB 栈缓冲后逐段 SSL_write；这里先拼成一个连续缓冲，
+                    // 一次 SSL_write 后由 TLS 层按 16 KB 记录切分。
+                    tls_batch.clear();
+                    if (tls_batch.capacity() < batch_bytes)
+                    {
+                        tls_batch.reserve(batch_bytes);
+                    }
+                    for (auto &queued_peer : batch)
+                    {
+                        tls_batch.insert(tls_batch.end(), queued_peer->output.begin(),
+                                         queued_peer->output.end());
+                    }
+                    co_await asio::async_write(*peer_session->sslsocket,
+                                               asio::buffer(tls_batch.data(), tls_batch.size()),
+                                               asio::use_awaitable);
                 }
                 else
                 {
