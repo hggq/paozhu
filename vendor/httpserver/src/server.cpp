@@ -3352,11 +3352,40 @@ void client_session::h1_stop_send_writer()
     wake_ring_consumer();
 }
 
+#ifdef BENCHMARK
+// write_some 只写出一部分时，从 const_buffer 序列头部丢掉已发送的字节，
+// 剩余部分继续 async_write。序列就地修改，调用方随后丢弃即可。
+static void h1_consume_sent_buffers(std::vector<asio::const_buffer> &bufs, std::size_t n)
+{
+    std::size_t drop = 0;
+    while (drop < bufs.size() && n >= bufs[drop].size())
+    {
+        n -= bufs[drop].size();
+        ++drop;
+    }
+    if (drop != 0)
+    {
+        bufs.erase(bufs.begin(), bufs.begin() + static_cast<std::vector<asio::const_buffer>::difference_type>(drop));
+    }
+    if (n != 0 && !bufs.empty())
+    {
+        bufs.front() = asio::const_buffer(
+            static_cast<const unsigned char *>(bufs.front().data()) + n,
+            bufs.front().size() - n);
+    }
+}
+#endif
+
 // HTTP/1 peer 队列的唯一 writer。生产者在 http1loop 里把完整的
-// peer->output 拼好并 h1_send_queue_add()，这里一次写一个 peer，写完后
-// clear_peer_data()，shared_ptr 离开局部作用域时由 peer 池的 deleter 回池。
+// peer->output 拼好并 h1_send_queue_add()，这里把队首所有已完成的响应
+// 收进同一个缓冲区序列，用一次 async_write（writev）写出，写完后统一
+// clear_peer_data()；shared_ptr 离开作用域时由 peer 池的 deleter 回池。
+// 队列为空仍等价于 writer 空闲：出队发生在写完之后，keepalive=false /
+// 升级 101 的排空等待不会与在途写交叉。
 asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_session> peer_session)
 {
+    std::vector<std::shared_ptr<httppeer>> batch;
+    std::vector<asio::const_buffer> bufs;
     try
     {
         while (!isstop)
@@ -3405,12 +3434,90 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 continue;
             }
 
+            // 队列里只有这一条响应时保持原来的单条路径，不建批处理结构：
+            // pipeline=1 的 keepalive 基准（HttpArena baseline 口径）与合批前
+            // 同开销，合批只为两条以上的突发服务。
+            if (peer_session->http2_send_queue.size() == 1)
+            {
+                bool fast_done = false;
+#ifdef BENCHMARK
+                if (!peer_session->isssl)
+                {
+                    auto *sock = peer_session->socket.get();
+                    if (sock != nullptr && peer->output.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
+                    {
+                        asio::error_code ec;
+                        if (!sock->non_blocking())
+                        {
+                            sock->non_blocking(true, ec);
+                        }
+                        if (!ec)
+                        {
+                            std::size_t written = sock->write_some(
+                                asio::const_buffer(peer->output.data(), peer->output.size()), ec);
+                            if (written == peer->output.size())
+                            {
+                                fast_done = true;
+                            }
+                            else if (written > 0)
+                            {
+                                co_await asio::async_write(
+                                    *sock,
+                                    asio::const_buffer(peer->output.data() + written,
+                                                       peer->output.size() - written),
+                                    asio::use_awaitable);
+                                fast_done = true;
+                            }
+                        }
+                    }
+                }
+#endif
+                if (!fast_done)
+                {
+                    if (peer_session->isssl)
+                    {
+                        co_await asio::async_write(*peer_session->sslsocket,
+                                                   asio::const_buffer(peer->output.data(), peer->output.size()),
+                                                   asio::use_awaitable);
+                    }
+                    else
+                    {
+                        co_await asio::async_write(*peer_session->socket,
+                                                   asio::const_buffer(peer->output.data(), peer->output.size()),
+                                                   asio::use_awaitable);
+                    }
+                }
+                // 写等待期间 async_stop() 可能已经 cancel 掉整个队列，按身份摘除。
+                peer_session->http2_send_queue.remove(peer);
+                clear_peer_data(peer);
+                peer->h2s().send_queued = false;
+                peer_session->wake_ring_consumer();
+                continue;
+            }
+
+            // 把队首连续的“已完成”响应一次收走：peer->output 在入队时已经
+            // 拼好，bufs 只引用各自的正文，不拷贝。遇到未完成/已取消的条目
+            // 就停在它前面，下一轮先处理它，响应顺序不变。
+            batch.clear();
+            bufs.clear();
+            std::size_t batch_bytes = 0;
+            for (auto &queued_peer : peer_session->http2_send_queue)
+            {
+                if (!queued_peer || queued_peer->h2s().completion_done || queued_peer->output.empty())
+                {
+                    break;
+                }
+                bufs.emplace_back(queued_peer->output.data(), queued_peer->output.size());
+                batch_bytes += queued_peer->output.size();
+                batch.emplace_back(queued_peer);
+            }
+
             bool fast_done = false;
 #ifdef BENCHMARK
             if (!peer_session->isssl)
             {
                 auto *sock = peer_session->socket.get();
-                if (sock != nullptr && peer->output.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
+                if (sock != nullptr && batch_bytes <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
                 {
                     asio::error_code ec;
                     if (!sock->non_blocking())
@@ -3419,19 +3526,17 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                     }
                     if (!ec)
                     {
-                        std::size_t written = sock->write_some(
-                            asio::const_buffer(peer->output.data(), peer->output.size()), ec);
-                        if (written == peer->output.size())
+                        // 合批走 writev：头 + 各响应正文一次交给内核。只写出一部分时
+                        // 把已发送的字节从序列头部丢掉，剩下的继续 async_write。
+                        std::size_t written = sock->write_some(bufs, ec);
+                        if (written == batch_bytes)
                         {
                             fast_done = true;
                         }
                         else if (written > 0)
                         {
-                            co_await asio::async_write(
-                                *sock,
-                                asio::const_buffer(peer->output.data() + written,
-                                                   peer->output.size() - written),
-                                asio::use_awaitable);
+                            h1_consume_sent_buffers(bufs, written);
+                            co_await asio::async_write(*sock, bufs, asio::use_awaitable);
                             fast_done = true;
                         }
                     }
@@ -3442,15 +3547,11 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
             {
                 if (peer_session->isssl)
                 {
-                    co_await asio::async_write(*peer_session->sslsocket,
-                                               asio::const_buffer(peer->output.data(), peer->output.size()),
-                                               asio::use_awaitable);
+                    co_await asio::async_write(*peer_session->sslsocket, bufs, asio::use_awaitable);
                 }
                 else
                 {
-                    co_await asio::async_write(*peer_session->socket,
-                                               asio::const_buffer(peer->output.data(), peer->output.size()),
-                                               asio::use_awaitable);
+                    co_await asio::async_write(*peer_session->socket, bufs, asio::use_awaitable);
                 }
             }
 
@@ -3458,11 +3559,22 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
             // http2_cancel_all_pending_peers 口径清空 http2_send_queue），所以不能
             // 假设 front 还是刚写完的 peer：按身份摘除，找不到说明已被 cancel 收走。
             // During the write await async_stop() may have drained the shared queue;
-            // erase this peer by identity instead of popping the new front.
-            peer_session->http2_send_queue.remove(peer);
-            clear_peer_data(peer);
-            peer->h2s().send_queued = false;
-            // Wake a keepalive=false request waiting for the queue to drain.
+            // erase each peer by identity instead of popping the new front.
+            for (auto &done_peer : batch)
+            {
+                if (!peer_session->http2_send_queue.empty() &&
+                    peer_session->http2_send_queue.front() == done_peer)
+                {
+                    peer_session->http2_send_queue.pop_front();
+                }
+                else
+                {
+                    peer_session->http2_send_queue.remove(done_peer);
+                }
+                clear_peer_data(done_peer);
+                done_peer->h2s().send_queued = false;
+            }
+            // 一批出队后唤醒一次即可：等待者按队列是否为空循环重挂。
             peer_session->wake_ring_consumer();
         }
     }
