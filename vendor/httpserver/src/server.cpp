@@ -3127,11 +3127,11 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                 htmlcontent.append(peer->output);
                 peer->output = std::move(htmlcontent);
             }
-#ifdef BENCHMARK
             // 队列空 = writer 没有在途响应（出队发生在 async_write 完成之后），本协程
             // 此刻独占 socket。小响应先试一次非阻塞 write_some，整笔进内核就不入队，
             // 保留 main 的 baseline 快路；没写完/写不进就回落到队列或同步 async_write。
-            // 参考 websocket/MQTT 共用 send loop 的同一段快路。
+            // 参考 websocket/MQTT 共用 send loop 的同一段快路。普通档也走这里 ——
+            // 否则串行 keepalive 的每条响应都要多一次入队/唤醒，实测会掉约 9%。
             if (!peer_session->isssl && peer_session->http2_send_queue.empty() &&
                 peer->output.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT)
             {
@@ -3167,7 +3167,6 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                     }
                 }
             }
-#endif
             if (peer->state.keepalive && peer_session->h1_send_queue_add(peer))
             {
                 // writer 只在第一次真正入队时启动：baseline / Connection: close
