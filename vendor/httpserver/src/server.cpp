@@ -2817,15 +2817,6 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
         peer->socket_session = peer_session->get_ptr();
     }
 
-    // 只有普通 HTTP/1 请求会走到这里：h2c / WebSocket 在 client_http1_loop 里
-    // 已经返回，不会进入 http1loop。首个这样的请求才启动唯一 writer；连接
-    // 升级后由 h1_stop_send_writer() 让它退出。
-    if (!peer_session->h1_send_writer_started)
-    {
-        peer_session->h1_send_writer_started = true;
-        asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
-    }
-
     // 字节一旦写向客户端就只能断连：这时再补一段 500，客户端会把它当成上一段响应的正文
     bool wrotetoclient = false;
     bool catched       = false;
@@ -3179,6 +3170,13 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
 #endif
             if (peer->state.keepalive && peer_session->h1_send_queue_add(peer))
             {
+                // writer 只在第一次真正入队时启动：baseline / Connection: close
+                // 的响应直接写出、从不入队，也就不再为它们 co_spawn 一个协程。
+                if (!peer_session->h1_send_writer_started)
+                {
+                    peer_session->h1_send_writer_started = true;
+                    asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
+                }
                 co_return;
             }
             co_await peer_session->async_send_writer(peer->output);
