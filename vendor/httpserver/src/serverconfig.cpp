@@ -1718,6 +1718,39 @@ bool serverconfig::loadserverglobalconfig()
         static_file_threadcachenum = static_file_cache_numtotal;
     }
 
+    // 静态文件源文件进 L1(原文) 的上限，单位 KB。缺键 512K 保持旧行为；
+    // 下限 512K；8192K(8M) 是框架硬上限，解析期拦截超配，防止使用者配置过大撑爆内存。
+    // 逐位累加时饱和，超长数字不会回绕。
+    if (map_value["default"]["static_cache_file_size"].size() > 0)
+    {
+        static_cache_file_size = 0;
+        for (size_t i = 0; i < map_value["default"]["static_cache_file_size"].size(); i++)
+        {
+            if (map_value["default"]["static_cache_file_size"][i] >= '0' &&
+                map_value["default"]["static_cache_file_size"][i] <= '9')
+            {
+                static_cache_file_size = static_cache_file_size * 10 +
+                    (map_value["default"]["static_cache_file_size"][i] - '0');
+                if (static_cache_file_size > 8192)
+                {
+                    fprintf(stderr, "[STATIC-CACHE] static_cache_file_size over 8192K hard cap, clamped\n");
+                    static_cache_file_size = 8192;
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        if (static_cache_file_size < 512)
+        {
+            static_cache_file_size = 512;
+        }
+    }
+    else
+    {
+        static_cache_file_size = 512;
+    }
+
     if (map_value["default"]["orm_thread_pool_num"].size() > 0)
     {
         orm_thread_pool_num = 0;
