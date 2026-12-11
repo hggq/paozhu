@@ -2817,6 +2817,15 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
         peer->socket_session = peer_session->get_ptr();
     }
 
+    // 只有普通 HTTP/1 请求会走到这里：h2c / WebSocket 在 client_http1_loop 里
+    // 已经返回，不会进入 http1loop。首个这样的请求才启动唯一 writer；连接
+    // 升级后由 h1_stop_send_writer() 让它退出。
+    if (!peer_session->h1_send_writer_started)
+    {
+        peer_session->h1_send_writer_started = true;
+        asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
+    }
+
     // 字节一旦写向客户端就只能断连：这时再补一段 500，客户端会把它当成上一段响应的正文
     bool wrotetoclient = false;
     bool catched       = false;
@@ -3336,6 +3345,15 @@ bool client_session::h1_send_queue_add(std::shared_ptr<httppeer> peer)
     return http2_send_queue_add(std::move(peer));
 }
 
+void client_session::h1_stop_send_writer()
+{
+    // 升级为 WebSocket / h2c 后 socket 换由另一个 writer 负责。H1 writer
+    // 必须退出，否则它仍挂在共享的 http2_send_queue 上，会抢走 H2 peer
+    // 并按 H1 的写法直接写 peer->output。
+    h1_send_writer_stop.store(true, std::memory_order_release);
+    wake_ring_consumer();
+}
+
 // HTTP/1 peer 队列的唯一 writer。生产者在 http1loop 里把完整的
 // peer->output 拼好并 h1_send_queue_add()，这里一次写一个 peer，写完后
 // clear_peer_data()，shared_ptr 离开局部作用域时由 peer 池的 deleter 回池。
@@ -3345,6 +3363,13 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
     {
         while (!isstop)
         {
+            // 升级后停止：队列里已排的 H1 响应先写完（升级前的 101 也等过
+            // 排空，正常到这里队列已空），之后不再消费 queue 上的 H2 peer。
+            if (peer_session->h1_send_writer_stop.load(std::memory_order_acquire) &&
+                peer_session->http2_send_queue.empty())
+            {
+                break;
+            }
             if (peer_session->http2_send_queue.empty())
             {
                 if (peer_session->http2_closing.load(std::memory_order_acquire) ||
@@ -4152,8 +4177,9 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         [[maybe_unused]] unsigned int single_link_count = 1;
         http1pre->setpeer(peer);
         peer_session->httpv = 1;
-        // client_http1_loop 每条连接只进入一次，消费者直接启动，不再用额外旗标。
-        asio::co_spawn(peer_session->strand_, ring_send_http1_loop(peer_session), asio::detached);
+        // H1 writer 不再在连接入口无条件启动：WebSocket / h2c 升级连接
+        // 不需要它，启动后反而会和升级后的 writer 抢同一个 queue。
+        // 启动点移到 http1loop（只有非升级请求才会走到）。
 
         for (;;)
         {
@@ -4292,6 +4318,9 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                         co_return 3;
                     }
 
+                    // 101 已写出且 H1 队列已排空：H1 writer 到此为止，后面
+                    // stream 1 的响应由 HTTP/2 发送协程负责。
+                    peer_session->h1_stop_send_writer();
                     co_return first_frame_len;
                 }
 
@@ -5189,6 +5218,8 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
         {
             co_await peer_session->h1_wait_send_queue_empty();
         }
+        // 101 之后的 socket 归 WS 环；H1 writer 退出，不能再碰这个 socket。
+        peer_session->h1_stop_send_writer();
         if (!peer_session->post_write(log_item))
         {
             // 环满或连接已关闭，101 发不出去，放弃握手

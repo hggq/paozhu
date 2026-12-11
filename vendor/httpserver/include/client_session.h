@@ -271,6 +271,17 @@ class client_session : public std::enable_shared_from_this<client_session>
     // 同一时刻只有一个发送消费者，不再单独维护 H1 队列和状态。
     bool h1_send_queue_add(std::shared_ptr<httppeer> peer);
 
+    // H1 peer 队列的 writer 只在「第一个非升级请求」进入 http1loop 时启动。
+    // Upgrade（WebSocket / h2c）连接不启动它：升级后 socket 归 WS 环或
+    // HTTP/2 发送协程，H1 writer 若还挂在共享的 http2_send_queue 上，会把
+    // H2 peer 的 output 原样写到 socket（实测 101 后紧跟 "Hello, world!"
+    // 而不是 SETTINGS）。
+    bool h1_send_writer_started{false};
+    // 升级发生时置位：writer 排空已入队的 H1 响应后退出。
+    std::atomic_bool h1_send_writer_stop{false};
+    // 置停止旗并唤醒挂起的 H1 writer（须在连接 strand 上调用）。
+    void h1_stop_send_writer();
+
     // true = peer 已入发送环，所有权就此移交，调用方不得再读写它；
     // false = 未入队（已排队/死流/连接收尾中），peer 仍归调用方处置。
     // 必须在连接 strand 上调用：入队与 send_queued 置旗靠同 strand 串行，无锁。
