@@ -830,7 +830,7 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
 
     server_loaclvar &static_server_var = get_server_global_var();
     // static_file_compress_cache 只管 L2 磁盘落盘（temp/statichtml 读写）：关闭时
-    // 照样压成 br/gzip 发送，只是不落盘——>512KB 或 L1 关闭的请求会每请求重压。
+    // 照样压成 br/gzip 发送，只是不落盘——超过 static_cache_file_size 或 L1 关闭的请求会每请求重压。
     // 压缩发送总开关是 send_compress_enable（server.h 成员），在 h1/h2 loop 入口
     // （prefetch_routing 之前）清掉 state.br/gzip，所有 "需要压缩" 判定自然短路，这里不会被调到。
     // L2 disk cache switch: compression still happens and is sent; only persistence
@@ -1142,6 +1142,8 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     // static_file_enable 控制内存静态缓存（L1 raw/codec）：
     // 关闭时大文件仍可命中 L2 压缩缓存或源旁兄弟文件，但 mem_entry 保持为空、原文走 fopen。
     // 默认关闭（无配置键时为 false），shipped server.conf 已设为 1 开启。
+    // 源文件进 L1 的资格由 static_cache_file_size 注入（[512K, 8M]，默认 512K）；
+    // 落盘压缩上限仍是 send_compress 里的 16M。
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -2112,6 +2114,8 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
     // static_file_enable 控制内存静态缓存（L1 raw/codec）：
     // 关闭时大文件仍可命中 L2 压缩缓存或源旁兄弟文件，但 mem_entry 保持为空、原文走 fopen。
     // 默认关闭（无配置键时为 false），shipped server.conf 已设为 1 开启。
+    // 源文件进 L1 的资格由 static_cache_file_size 注入（[512K, 8M]，默认 512K）；
+    // 落盘压缩上限仍是 send_compress 里的 16M。
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
         static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
@@ -11637,6 +11641,9 @@ void httpserver::run(const std::string &sysconfpath)
         // 必须在任何请求线程/acceptor 启动前装载，之后运行期只读。
         STATIC_MEM_MAX_ENTRIES      = sysconfigpath.static_file_cache_numtotal;
         STATIC_MEM_LOCAL_MAX_ENTRIES = sysconfigpath.static_file_threadcachenum;
+        // 静态文件进内存缓存（L1）的单文件上限：server.conf [default]
+        // static_cache_file_size(KB)，缺键 512K 保持旧行为，解析期已钳在 [512, 8192]。
+        STATIC_MEM_MAX_FILE_SIZE = sysconfigpath.static_cache_file_size * 1024;
         // 内存缓存总开关：server.conf [default] static_file_enable=1 开启
         static_file_enable = sysconfigpath.static_file_enable;
         // 压缩发送总开关：server.conf [default] send_compress_enable，缺键=开启，0/f/F=关闭

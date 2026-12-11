@@ -17,7 +17,10 @@
 namespace http
 {
 
-inline constexpr std::size_t STATIC_MEM_MAX_FILE_SIZE = 512 * 1024;
+// 静态文件进内存缓存（L1）的单文件大小上限：运行期由 serverconfig 的
+// static_cache_file_size(KB) 注入，缺键 512K 保持旧行为，解析期钳在 [512K, 8192K]。
+// 只决定是否进内存缓存；落盘压缩的上限仍是 send_compress 里原有的 16M。
+inline std::size_t STATIC_MEM_MAX_FILE_SIZE = 512 * 1024;
 // 运行期由 serverconfig 注入默认值 1024/512
 inline std::size_t STATIC_MEM_MAX_ENTRIES   = 1024;
 // 本地表硬上限（线程私有环形 LRU）
@@ -405,6 +408,7 @@ inline void static_mem_attach_both(std::shared_ptr<const static_mem_entry> &entr
 // 调用方元数据（etag/Content-Length）随之自洽。
 inline bool static_mem_read_file(const std::string &path, struct stat &st_io, std::string &out)
 {
+    // 进内存缓存前的统一大小门槛：运行期值（static_cache_file_size，默认 512K）。
     if (static_cast<std::size_t>(st_io.st_size) > STATIC_MEM_MAX_FILE_SIZE)
         return false;
 
@@ -435,7 +439,7 @@ inline bool static_mem_read_file(const std::string &path, struct stat &st_io, st
     return true;
 }
 
-// 读入内存的压缩体（≤512K）O(1) 完整性校验。框架写入是 tmp+rename 原子落盘且校验
+// 读入内存的压缩体（≤STATIC_MEM_MAX_FILE_SIZE，默认 512K）O(1) 完整性校验。框架写入是 tmp+rename 原子落盘且校验
 // fwrite 返回值，稳定的截断文件只能来自外部篡改 / 磁盘损坏。
 // gzip 尾部有 8 字节 trailer：CRC32 + ISIZE（原始长度 mod 2^32），比对末 4 字节与
 // 源长即可截断检测，不需解压；

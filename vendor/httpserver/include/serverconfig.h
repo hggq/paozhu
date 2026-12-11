@@ -190,6 +190,9 @@ class serverconfig
     // 2026-12-09 裁定），见 static_mem_cache.hpp。
     std::size_t static_file_cache_numtotal = 1024;
     std::size_t static_file_threadcachenum = 512;
+    // 静态文件进内存缓存（L1）的单文件上限，单位 KB：缺键 512 保持旧行为；随包 conf 写 2048。
+    // 解析期钳在 [512, 8192]（8M 框架硬上限）。只影响是否进内存缓存，不影响落盘压缩。
+    std::size_t static_cache_file_size = 512;
 
     std::vector<unsigned short> http_port;
     std::vector<unsigned short> https_port;

@@ -1718,6 +1718,42 @@ bool serverconfig::loadserverglobalconfig()
         static_file_threadcachenum = static_file_cache_numtotal;
     }
 
+    // 静态文件进内存缓存（L1）的单文件上限，单位 KB。缺键 512K 保持旧行为；
+    // 下限 512K，框架硬上限 8192K(8M)，解析期钳位，防止配置过大撑爆内存。
+    // 只影响是否进内存缓存；落盘压缩的上限仍是原有 16M 逻辑。
+    if (map_value["default"]["static_cache_file_size"].size() > 0)
+    {
+        static_cache_file_size = 0;
+        for (size_t i = 0; i < map_value["default"]["static_cache_file_size"].size(); i++)
+        {
+            if (map_value["default"]["static_cache_file_size"][i] >= '0' &&
+                map_value["default"]["static_cache_file_size"][i] <= '9')
+            {
+                static_cache_file_size = static_cache_file_size * 10 +
+                    (map_value["default"]["static_cache_file_size"][i] - '0');
+                if (static_cache_file_size > 8192)
+                {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        if (static_cache_file_size < 512)
+        {
+            static_cache_file_size = 512;
+        }
+        if (static_cache_file_size > 8192)
+        {
+            fprintf(stderr, "[STATIC-CACHE] static_cache_file_size over 8192K hard cap, clamped\n");
+            static_cache_file_size = 8192;
+        }
+    }
+    else
+    {
+        static_cache_file_size = 512;
+    }
+
     if (map_value["default"]["orm_thread_pool_num"].size() > 0)
     {
         orm_thread_pool_num = 0;
