@@ -3386,15 +3386,22 @@ static constexpr std::size_t H1_TLS_WRITE_BATCH_LIMIT = 1024 * 1024;
 // clear_peer_data()；shared_ptr 离开作用域时由 peer 池的 deleter 回池。
 // 队列为空仍等价于 writer 空闲：出队发生在写完之后，keepalive=false /
 // 升级 101 的排空等待不会与在途写交叉。
-asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_session> peer_session)
+namespace
+{
+// HTTP/1 peer 队列的 writer 主体。TLS 与明文的打包方式不同：
+// - IsTls=true：队首连续完成的响应拼成一个连续缓冲，一次 SSL_write；
+// - IsTls=false：各响应正文收进 const_buffer 序列，一次 writev。
+// 入口按 isssl 实例化成两个独立循环，热路径里不再每轮判断 isssl。
+template <bool IsTls>
+asio::awaitable<void> h1_peer_send_loop(httpserver &srv, std::shared_ptr<client_session> peer_session)
 {
     std::vector<std::shared_ptr<httppeer>> batch;
-    std::vector<asio::const_buffer> bufs;
+    [[maybe_unused]] std::vector<asio::const_buffer> bufs;
     // TLS 合批的连续缓冲：跨轮复用容量，避免每批重新分配。
-    std::vector<unsigned char> tls_batch;
+    [[maybe_unused]] std::vector<unsigned char> tls_batch;
     try
     {
-        while (!isstop)
+        while (!srv.isstop)
         {
             // 升级后停止：队列里已排的 H1 响应先写完（升级前的 101 也等过
             // 排空，正常到这里队列已空），之后不再消费 queue 上的 H2 peer。
@@ -3411,7 +3418,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 {
                     break;
                 }
-                co_await co_client_session_task(peer_session);
+                co_await srv.co_client_session_task(peer_session);
                 continue;
             }
 
@@ -3426,7 +3433,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
             if (peer->h2s().completion_done)
             {
                 peer_session->http2_send_queue.pop_front();
-                clear_peer_data(peer);
+                srv.clear_peer_data(peer);
                 peer->h2s().send_queued = false;
                 peer_session->wake_ring_consumer();
                 continue;
@@ -3434,7 +3441,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
             if (peer->output.empty())
             {
                 peer_session->http2_send_queue.pop_front();
-                clear_peer_data(peer);
+                srv.clear_peer_data(peer);
                 peer->h2s().send_queued = false;
                 peer_session->wake_ring_consumer();
                 continue;
@@ -3447,7 +3454,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
             {
                 bool fast_done = false;
 #ifdef BENCHMARK
-                if (!peer_session->isssl)
+                if constexpr (!IsTls)
                 {
                     auto *sock = peer_session->socket.get();
                     if (sock != nullptr && peer->output.size() <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
@@ -3480,7 +3487,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
 #endif
                 if (!fast_done)
                 {
-                    if (peer_session->isssl)
+                    if constexpr (IsTls)
                     {
                         co_await asio::async_write(*peer_session->sslsocket,
                                                    asio::const_buffer(peer->output.data(), peer->output.size()),
@@ -3495,7 +3502,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 }
                 // 写等待期间 async_stop() 可能已经 cancel 掉整个队列，按身份摘除。
                 peer_session->http2_send_queue.remove(peer);
-                clear_peer_data(peer);
+                srv.clear_peer_data(peer);
                 peer->h2s().send_queued = false;
                 peer_session->wake_ring_consumer();
                 continue;
@@ -3515,19 +3522,25 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 }
                 // TLS 只发一个连续缓冲：加上这条会超过合批上限就停在这里，
                 // 剩余响应下一轮再写；单条响应本身超过上限时仍然整条发送。
-                if (peer_session->isssl && !batch.empty() &&
-                    batch_bytes + queued_peer->output.size() > H1_TLS_WRITE_BATCH_LIMIT)
+                if constexpr (IsTls)
                 {
-                    break;
+                    if (!batch.empty() &&
+                        batch_bytes + queued_peer->output.size() > H1_TLS_WRITE_BATCH_LIMIT)
+                    {
+                        break;
+                    }
                 }
-                bufs.emplace_back(queued_peer->output.data(), queued_peer->output.size());
+                if constexpr (!IsTls)
+                {
+                    bufs.emplace_back(queued_peer->output.data(), queued_peer->output.size());
+                }
                 batch_bytes += queued_peer->output.size();
                 batch.emplace_back(queued_peer);
             }
 
             bool fast_done = false;
 #ifdef BENCHMARK
-            if (!peer_session->isssl)
+            if constexpr (!IsTls)
             {
                 auto *sock = peer_session->socket.get();
                 if (sock != nullptr && batch_bytes <= HTTP1_OPTIMISTIC_WRITE_LIMIT && sock->is_open())
@@ -3558,33 +3571,36 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
 #endif
             if (!fast_done)
             {
-                if (peer_session->isssl && batch.size() == 1)
+                if constexpr (IsTls)
                 {
-                    // 队列里只有这一条完成、后面还有未完成条目：直接用它自己的
-                    // 正文，不为一条响应再拷贝一次。
-                    co_await asio::async_write(*peer_session->sslsocket,
-                                               asio::const_buffer(batch.front()->output.data(),
-                                                                  batch.front()->output.size()),
-                                               asio::use_awaitable);
-                }
-                else if (peer_session->isssl)
-                {
-                    // ssl::stream::async_write_some 会把 buffer 序列线性化到
-                    // 8 KB 栈缓冲后逐段 SSL_write；这里先拼成一个连续缓冲，
-                    // 一次 SSL_write 后由 TLS 层按 16 KB 记录切分。
-                    tls_batch.clear();
-                    if (tls_batch.capacity() < batch_bytes)
+                    if (batch.size() == 1)
                     {
-                        tls_batch.reserve(batch_bytes);
+                        // 队列里只有这一条完成、后面还有未完成条目：直接用它自己的
+                        // 正文，不为一条响应再拷贝一次。
+                        co_await asio::async_write(*peer_session->sslsocket,
+                                                   asio::const_buffer(batch.front()->output.data(),
+                                                                      batch.front()->output.size()),
+                                                   asio::use_awaitable);
                     }
-                    for (auto &queued_peer : batch)
+                    else
                     {
-                        tls_batch.insert(tls_batch.end(), queued_peer->output.begin(),
-                                         queued_peer->output.end());
+                        // ssl::stream::async_write_some 会把 buffer 序列线性化到
+                        // 8 KB 栈缓冲后逐段 SSL_write；这里先拼成一个连续缓冲，
+                        // 一次 SSL_write 后由 TLS 层按 16 KB 记录切分。
+                        tls_batch.clear();
+                        if (tls_batch.capacity() < batch_bytes)
+                        {
+                            tls_batch.reserve(batch_bytes);
+                        }
+                        for (auto &queued_peer : batch)
+                        {
+                            tls_batch.insert(tls_batch.end(), queued_peer->output.begin(),
+                                             queued_peer->output.end());
+                        }
+                        co_await asio::async_write(*peer_session->sslsocket,
+                                                   asio::buffer(tls_batch.data(), tls_batch.size()),
+                                                   asio::use_awaitable);
                     }
-                    co_await asio::async_write(*peer_session->sslsocket,
-                                               asio::buffer(tls_batch.data(), tls_batch.size()),
-                                               asio::use_awaitable);
                 }
                 else
                 {
@@ -3608,7 +3624,7 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
                 {
                     peer_session->http2_send_queue.remove(done_peer);
                 }
-                clear_peer_data(done_peer);
+                srv.clear_peer_data(done_peer);
                 done_peer->h2s().send_queued = false;
             }
             // 一批出队后唤醒一次即可：等待者按队列是否为空循环重挂。
@@ -3639,12 +3655,25 @@ asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_se
         peer_session->http2_send_queue.pop_front();
         if (peer)
         {
-            clear_peer_data(peer);
+            srv.clear_peer_data(peer);
             peer->h2s().send_queued = false;
         }
     }
     DEBUG_LOG("ring_send_http1_loop exit ");
     co_return;
+}
+} // namespace
+
+asio::awaitable<void> httpserver::ring_send_http1_loop(std::shared_ptr<client_session> peer_session)
+{
+    if (peer_session->isssl)
+    {
+        co_await h1_peer_send_loop<true>(*this, std::move(peer_session));
+    }
+    else
+    {
+        co_await h1_peer_send_loop<false>(*this, std::move(peer_session));
+    }
 }
 
 // WebSocket、MQTT client 和 Socket client 共用的发送循环。
