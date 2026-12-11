@@ -5182,6 +5182,13 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
         // 未协商时 RSV≠0 的帧仍由 ws_parser 按 1002 拒绝。
         bool ws_deflate_ext = ws->permessagedeflate && !ws->perframedeflate && !ws->deflateframe;
         log_item            = ws::make_101(ws->key, ws_deflate_ext);
+        // The plain WS send ring starts a second writer. Drain the H1 peer queue
+        // first, otherwise a pipelined HTTP/1 response still in flight would be
+        // interleaved with the 101.
+        if (!peer_session->http2_send_queue.empty())
+        {
+            co_await peer_session->h1_wait_send_queue_empty();
+        }
         if (!peer_session->post_write(log_item))
         {
             // 环满或连接已关闭，101 发不出去，放弃握手

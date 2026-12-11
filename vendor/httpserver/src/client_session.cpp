@@ -460,6 +460,17 @@ asio::awaitable<bool> client_session::co_send_switch101()
     }
     try
     {
+        // h2c upgrade: httpv is already flipped to 2, but this 101 still goes
+        // over the same socket. Drain any queued HTTP/1 responses first so the
+        // 101 cannot be inserted into an earlier response body.
+        if (!http2_send_queue.empty())
+        {
+            co_await h1_wait_send_queue_empty();
+        }
+        if (isclose.load(std::memory_order_acquire))
+        {
+            co_return false;
+        }
         std::string tempswitch = make_h2c_switch101_response();
 
         if (isssl)
@@ -1523,6 +1534,28 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
     co_return static_cast<unsigned int>(accepted);
 }
 
+// HTTP/1 直写路径（静态文件、压缩动态、CORS、FastCGI、chunked 等）与
+// ring_send_http1_loop() 共用同一 socket。HTTP/1 响应必须按请求顺序落盘：
+// 若队列里有先前请求的响应在排，直写必须等它排空，否则会把后一条响应
+// 插到前一条的正文字节中间（实测 8 MiB 文件在 64 KiB 边界被整条动态响应切开）。
+// A direct H1 write must wait for the peer queue to drain: the queue writer owns
+// the socket until the last queued response is fully written.
+static asio::awaitable<void> h1_wait_direct_write_turn(client_session *session)
+{
+    if (session->httpv != 1 || session->http2_send_queue.empty())
+    {
+        co_return;
+    }
+    if (session->isclose.load(std::memory_order_acquire) ||
+        session->iserror.load(std::memory_order_acquire) ||
+        session->http2_closing.load(std::memory_order_acquire))
+    {
+        co_return;
+    }
+    co_await session->h1_wait_send_queue_empty();
+    co_return;
+}
+
 asio::awaitable<unsigned int> client_session::async_send_writer(const unsigned char *buffer, unsigned int buffersize,
                                                                  std::shared_ptr<httppeer> peer)
 {
@@ -1539,6 +1572,11 @@ asio::awaitable<unsigned int> client_session::async_send_writer(const unsigned c
     try
     {
         if (buffersize == 0)
+        {
+            co_return 0;
+        }
+        co_await h1_wait_direct_write_turn(this);
+        if (isclose)
         {
             co_return 0;
         }
@@ -1593,6 +1631,11 @@ asio::awaitable<unsigned int> client_session::async_send_writer(std::string_view
         {
             co_return 0;
         }
+        co_await h1_wait_direct_write_turn(this);
+        if (isclose)
+        {
+            co_return 0;
+        }
         unsigned int n = 0;
         if (isssl)
         {
@@ -1637,6 +1680,11 @@ asio::awaitable<unsigned int> client_session::async_send_writer(std::string_view
     try
     {
         if (head.size() == 0 && body.size() == 0)
+        {
+            co_return 0;
+        }
+        co_await h1_wait_direct_write_turn(this);
+        if (isclose)
         {
             co_return 0;
         }
@@ -1690,6 +1738,11 @@ asio::awaitable<unsigned int> client_session::async_send_writer(const std::strin
     try
     {
         if (msg.size() == 0)
+        {
+            co_return 0;
+        }
+        co_await h1_wait_direct_write_turn(this);
+        if (isclose)
         {
             co_return 0;
         }
