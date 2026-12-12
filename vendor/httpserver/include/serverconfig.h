@@ -160,6 +160,15 @@ class serverconfig
     bool ip6_enable           = false;
     bool resident_client_show = false;
     bool static_file_enable   = false;
+    // 压缩发送总开关（server.conf [default] send_compress_enable，缺键=开启）：
+    // 0/f/F 时 h1/h2 loop 入口清掉 br/gzip，整条请求链路只发原文
+    bool send_compress_enable = true;
+    // 请求日志开关（server.conf [default] log_enable，缺键=关闭）。
+    // 关闭后 access log / error log 等写盘路径全部跳过。
+    bool log_enable = false;
+    // httpwatch 定时任务总开关（server.conf [default] http_watch_open，缺键=开启）。
+    // 关闭后 server.cpp 里的 httpwatch 定时协程不启动。
+    bool http_watch_enable = true;
 
     unsigned char server_timezone = 0;
 
@@ -187,6 +196,9 @@ class serverconfig
     // 2026-12-09 裁定），见 static_mem_cache.hpp。
     std::size_t static_file_cache_numtotal = 1024;
     std::size_t static_file_threadcachenum = 512;
+    // 静态文件进内存缓存（L1）的单文件上限，单位 KB：缺键 512 保持旧行为；随包 conf 写 2048。
+    // 解析期钳在 [512, 8192]（8M 框架硬上限）。只影响是否进内存缓存，不影响落盘压缩。
+    std::size_t static_cache_file_size = 512;
 
     std::vector<unsigned short> http_port;
     std::vector<unsigned short> https_port;

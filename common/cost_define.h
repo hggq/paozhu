@@ -202,8 +202,8 @@
 // connection closes after the current response is flushed. CORS preflight counts too — it occupies
 // a request slot on the connection, it just does not run business code. The request that reaches the
 // limit is answered in full. Compile-time constant, no server.conf key.
-#define CONST_HTTP1_KEEPALIVE_MAX_REQUESTS 1000
-
+#define CONST_HTTP1_KEEPALIVE_MAX_REQUESTS 2048
+#define PEER_POOL_MAX_SIZE 8192
 // ---- HTTP/2 单连接资源上限（http2_parse.cpp）----
 // 对外承诺的单连接并发流上限（SETTINGS_MAX_CONCURRENT_STREAMS）。
 // 超限时对触发上限的那条流回 RST_STREAM(REFUSED_STREAM)，连接保留。
@@ -220,7 +220,7 @@
 // 超过这个长度一律拒绝，避免超长值进入 header_host_process 的逐字符循环。
 // HTTP/2 host/:authority max length (same semantics as HTTP/1 Host). Reject oversize to avoid O(N) scan in header_host_process.
 #define CONST_HTTP2_HOST_MAX_SIZE 72
-
+#define H2_BATCH_MAX_SIZE 32
 // 本端 HPACK 解码动态表的字节上限。本端 SETTINGS 帧没有广告 0x01
 // SETTINGS_HEADER_TABLE_SIZE，按 RFC 9113 §6.5.2 就等于这个默认 4096；对端在头块里发
 // Dynamic Table Size Update 只能在本端上限以内调整（正常只会更小）。

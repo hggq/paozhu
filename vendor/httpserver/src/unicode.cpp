@@ -607,8 +607,12 @@ std::string utf8_to_jsonstring(const std::string &source)
                 obj.push_back(0x2f);
                 break;
             case 0x08://\b
+                obj.push_back(0x5c);
+                obj.push_back('b');
                 break;
             case 0x0c://\f
+                obj.push_back(0x5c);
+                obj.push_back('f');
                 break;
             case 0x0a://\n
                 obj.push_back(0x5c);
@@ -627,7 +631,23 @@ std::string utf8_to_jsonstring(const std::string &source)
                 obj.push_back(0x5c);
                 break;
             default:
-                obj.push_back(c[0]);
+            {
+                if (c[0] < 0x20)
+                {
+                    static const char _hex[17] = "0123456789abcdef";
+                    obj.push_back(0x5c);
+                    obj.push_back('u');
+                    obj.push_back('0');
+                    obj.push_back('0');
+                    obj.push_back(_hex[(c[0] >> 4) & 0x0F]);
+                    obj.push_back(_hex[c[0] & 0x0F]);
+                }
+                else
+                {
+                    obj.push_back(c[0]);
+                }
+                break;
+            }
             }
         }
         else if (c[0] < 0xC0)
@@ -828,89 +848,77 @@ std::string jsonstring_to_utf8(const char *jsonstr, unsigned int str_length, uns
                 j += 1;
                 break;
             case 'u':
-                // str+=json.substr(j,6);
                 {
-                    unsigned char c[10] = {0x00};
-                    unsigned char ch;
-                    unsigned int temp;
-                    // 检查是不是emoji两个转码符一共12个字符 this emoji char
-                    if ((j + 12) < str_length && jsonstr[j + 2] == 'd' && jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u' && jsonstr[j + 8] == 'd')
-                    {
-
-                        // 转换成utf16
-                        for (int si = 2, cj = 0; si < 12; si++)
+                    auto hex4 = [&](unsigned int p, unsigned int &cp) -> bool {
+                        if (p + 4 > str_length)
                         {
-
-                            if (jsonstr[j + si] != 0x5c && jsonstr[j + si] != 'u')
-                            {
-                                ch = jsonstr[j + si];
-                                //chartoint(ch, c[cj]);
-
-                                if (ch >= '0' && ch <= '9')
-                                    c[cj] = (unsigned char)(ch - '0');
-                                if (ch >= 'a' && ch <= 'f')
-                                    c[cj] = (unsigned char)(ch - 'a' + 10);
-                                if (ch >= 'A' && ch <= 'F')
-                                    c[cj] = (unsigned char)(ch - 'A' + 10);
-
-                                cj++;
-                            }
+                            return false;
                         }
-
-                        unsigned short ca = c[0] << 12 | c[1] << 8 | c[2] << 4 | c[3];
-                        unsigned short cb = c[4] << 12 | c[5] << 8 | c[6] << 4 | c[7];
-                        temp              = 0x10000 | ((ca - 0xD800) << 10) | (cb - 0xDC00);
-                        // Unicode码再转换成utf-8
-                        c[3] = (temp & 0x3F) | 0x80;
-                        c[2] = ((temp >> 6) & 0x3F) | 0x80;
-                        c[1] = ((temp >> 12) & 0x3F) | 0x80;
-                        c[0] = ((temp >> 18) & 0x07) | 0xF0;
-                        c[4] = '\0';
-                        // emoji:c
-                        // 再把utf-8组装到字符串上
-                        str += c[0];
-                        str += c[1];
-                        str += c[2];
-                        str += c[3];
-                        j += 11;
-                    }
-                    else
-                    {
-                        if ((j + 6) > str_length)
+                        cp = 0;
+                        for (unsigned int k = 0; k < 4; ++k)
                         {
-                            return str;
+                            unsigned char h = (unsigned char)jsonstr[p + k];
+                            unsigned int v = 0;
+                            if (h >= '0' && h <= '9') { v = h - '0'; }
+                            else if (h >= 'a' && h <= 'f') { v = h - 'a' + 10; }
+                            else if (h >= 'A' && h <= 'F') { v = h - 'A' + 10; }
+                            else { return false; }
+                            cp = (cp << 4) | v;
                         }
-                        // 只是Unicode码情况 4 char
-                        for (int si = 2, cj = 0; si < 6; si++)
+                        return true;
+                    };
+                    auto append_utf8 = [&](unsigned int cp) {
+                        if (cp < 0x80)
                         {
-                            ch = jsonstr[j + si];
-                            //chartoint(ch, c[cj]);
-                            if (ch >= '0' && ch <= '9')
-                                c[cj] = (unsigned char)(ch - '0');
-                            if (ch >= 'a' && ch <= 'f')
-                                c[cj] = (unsigned char)(ch - 'a' + 10);
-                            if (ch >= 'A' && ch <= 'F')
-                                c[cj] = (unsigned char)(ch - 'A' + 10);
-
-                            cj++;
+                            str.push_back((char)(unsigned char)cp);
                         }
-                        temp = c[0] << 4 | c[1];
-                        temp = temp << 8 | c[2] << 4 | c[3];
-                        if (temp < 0x80)
+                        else if (cp < 0x800)
                         {
-                            str += (char)(unsigned char)(temp & 0x7F);
+                            str.push_back((char)(unsigned char)(0xC0 | ((cp >> 6) & 0x1F)));
+                            str.push_back((char)(unsigned char)(0x80 | (cp & 0x3F)));
                         }
-                        else if (temp < 0x800)
+                        else if (cp < 0x10000)
                         {
-                            str += (char)(unsigned char)(((temp >> 6) & 0x1F) | 0xC0);
-                            str += (char)(unsigned char)((temp & 0x3F) | 0x80);
+                            str.push_back((char)(unsigned char)(0xE0 | ((cp >> 12) & 0x0F)));
+                            str.push_back((char)(unsigned char)(0x80 | ((cp >> 6) & 0x3F)));
+                            str.push_back((char)(unsigned char)(0x80 | (cp & 0x3F)));
                         }
                         else
                         {
-                            str += (char)(unsigned char)(((temp >> 12) & 0x0F) | 0xE0);
-                            str += (char)(unsigned char)(((temp >> 6) & 0x3F) | 0x80);
-                            str += (char)(unsigned char)((temp & 0x3F) | 0x80);
+                            str.push_back((char)(unsigned char)(0xF0 | ((cp >> 18) & 0x07)));
+                            str.push_back((char)(unsigned char)(0x80 | ((cp >> 12) & 0x3F)));
+                            str.push_back((char)(unsigned char)(0x80 | ((cp >> 6) & 0x3F)));
+                            str.push_back((char)(unsigned char)(0x80 | (cp & 0x3F)));
                         }
+                    };
+                    unsigned int cp = 0;
+                    if (!hex4(j + 2, cp))
+                    {
+                        return str;
+                    }
+                    if (cp >= 0xD800 && cp <= 0xDBFF)
+                    {
+                        unsigned int low = 0;
+                        if (j + 12 <= str_length && jsonstr[j + 6] == 0x5C && jsonstr[j + 7] == 'u' &&
+                            hex4(j + 8, low) && low >= 0xDC00 && low <= 0xDFFF)
+                        {
+                            append_utf8(0x10000U + ((cp - 0xD800U) << 10) + (low - 0xDC00U));
+                            j += 11;
+                        }
+                        else
+                        {
+                            append_utf8(0xFFFD);
+                            j += 5;
+                        }
+                    }
+                    else if (cp >= 0xDC00 && cp <= 0xDFFF)
+                    {
+                        append_utf8(0xFFFD);
+                        j += 5;
+                    }
+                    else
+                    {
+                        append_utf8(cp);
                         j += 5;
                     }
                 }
@@ -993,89 +1001,77 @@ std::string json_str_to_utf8(std::string_view jsonstr)
                 j += 1;
                 break;
             case 'u':
-                // str+=json.substr(j,6);
                 {
-                    unsigned char c[10] = {0x00};
-                    unsigned char ch;
-                    unsigned int temp;
-                    // 检查是不是emoji两个转码符一共12个字符 this emoji char
-                    if ((j + 12) < str_length && jsonstr[j + 2] == 'd' && jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u' && jsonstr[j + 8] == 'd')
-                    {
-
-                        // 转换成utf16
-                        for (int si = 2, cj = 0; si < 12; si++)
+                    auto hex4 = [&](unsigned int p, unsigned int &cp) -> bool {
+                        if (p + 4 > str_length)
                         {
-
-                            if (jsonstr[j + si] != 0x5c && jsonstr[j + si] != 'u')
-                            {
-                                ch = jsonstr[j + si];
-                                //chartoint(ch, c[cj]);
-
-                                if (ch >= '0' && ch <= '9')
-                                    c[cj] = (unsigned char)(ch - '0');
-                                if (ch >= 'a' && ch <= 'f')
-                                    c[cj] = (unsigned char)(ch - 'a' + 10);
-                                if (ch >= 'A' && ch <= 'F')
-                                    c[cj] = (unsigned char)(ch - 'A' + 10);
-
-                                cj++;
-                            }
+                            return false;
                         }
-
-                        unsigned short ca = c[0] << 12 | c[1] << 8 | c[2] << 4 | c[3];
-                        unsigned short cb = c[4] << 12 | c[5] << 8 | c[6] << 4 | c[7];
-                        temp              = 0x10000 | ((ca - 0xD800) << 10) | (cb - 0xDC00);
-                        // Unicode码再转换成utf-8
-                        c[3] = (temp & 0x3F) | 0x80;
-                        c[2] = ((temp >> 6) & 0x3F) | 0x80;
-                        c[1] = ((temp >> 12) & 0x3F) | 0x80;
-                        c[0] = ((temp >> 18) & 0x07) | 0xF0;
-                        c[4] = '\0';
-                        // emoji:c
-                        // 再把utf-8组装到字符串上
-                        str += c[0];
-                        str += c[1];
-                        str += c[2];
-                        str += c[3];
-                        j += 11;
-                    }
-                    else
-                    {
-                        if ((j + 6) > str_length)
+                        cp = 0;
+                        for (unsigned int k = 0; k < 4; ++k)
                         {
-                            return str;
+                            unsigned char h = (unsigned char)jsonstr[p + k];
+                            unsigned int v = 0;
+                            if (h >= '0' && h <= '9') { v = h - '0'; }
+                            else if (h >= 'a' && h <= 'f') { v = h - 'a' + 10; }
+                            else if (h >= 'A' && h <= 'F') { v = h - 'A' + 10; }
+                            else { return false; }
+                            cp = (cp << 4) | v;
                         }
-                        // 只是Unicode码情况 4 char
-                        for (int si = 2, cj = 0; si < 6; si++)
+                        return true;
+                    };
+                    auto append_utf8 = [&](unsigned int cp) {
+                        if (cp < 0x80)
                         {
-                            ch = jsonstr[j + si];
-                            //chartoint(ch, c[cj]);
-                            if (ch >= '0' && ch <= '9')
-                                c[cj] = (unsigned char)(ch - '0');
-                            if (ch >= 'a' && ch <= 'f')
-                                c[cj] = (unsigned char)(ch - 'a' + 10);
-                            if (ch >= 'A' && ch <= 'F')
-                                c[cj] = (unsigned char)(ch - 'A' + 10);
-
-                            cj++;
+                            str.push_back((char)(unsigned char)cp);
                         }
-                        temp = c[0] << 4 | c[1];
-                        temp = temp << 8 | c[2] << 4 | c[3];
-                        if (temp < 0x80)
+                        else if (cp < 0x800)
                         {
-                            str += (char)(unsigned char)(temp & 0x7F);
+                            str.push_back((char)(unsigned char)(0xC0 | ((cp >> 6) & 0x1F)));
+                            str.push_back((char)(unsigned char)(0x80 | (cp & 0x3F)));
                         }
-                        else if (temp < 0x800)
+                        else if (cp < 0x10000)
                         {
-                            str += (char)(unsigned char)(((temp >> 6) & 0x1F) | 0xC0);
-                            str += (char)(unsigned char)((temp & 0x3F) | 0x80);
+                            str.push_back((char)(unsigned char)(0xE0 | ((cp >> 12) & 0x0F)));
+                            str.push_back((char)(unsigned char)(0x80 | ((cp >> 6) & 0x3F)));
+                            str.push_back((char)(unsigned char)(0x80 | (cp & 0x3F)));
                         }
                         else
                         {
-                            str += (char)(unsigned char)(((temp >> 12) & 0x0F) | 0xE0);
-                            str += (char)(unsigned char)(((temp >> 6) & 0x3F) | 0x80);
-                            str += (char)(unsigned char)((temp & 0x3F) | 0x80);
+                            str.push_back((char)(unsigned char)(0xF0 | ((cp >> 18) & 0x07)));
+                            str.push_back((char)(unsigned char)(0x80 | ((cp >> 12) & 0x3F)));
+                            str.push_back((char)(unsigned char)(0x80 | ((cp >> 6) & 0x3F)));
+                            str.push_back((char)(unsigned char)(0x80 | (cp & 0x3F)));
                         }
+                    };
+                    unsigned int cp = 0;
+                    if (!hex4(j + 2, cp))
+                    {
+                        return str;
+                    }
+                    if (cp >= 0xD800 && cp <= 0xDBFF)
+                    {
+                        unsigned int low = 0;
+                        if (j + 12 <= str_length && jsonstr[j + 6] == 0x5C && jsonstr[j + 7] == 'u' &&
+                            hex4(j + 8, low) && low >= 0xDC00 && low <= 0xDFFF)
+                        {
+                            append_utf8(0x10000U + ((cp - 0xD800U) << 10) + (low - 0xDC00U));
+                            j += 11;
+                        }
+                        else
+                        {
+                            append_utf8(0xFFFD);
+                            j += 5;
+                        }
+                    }
+                    else if (cp >= 0xDC00 && cp <= 0xDFFF)
+                    {
+                        append_utf8(0xFFFD);
+                        j += 5;
+                    }
+                    else
+                    {
+                        append_utf8(cp);
                         j += 5;
                     }
                 }
@@ -1421,7 +1417,7 @@ std::string utf8_to_json_string(const std::string &source)
 {
     // 快路径：纯 ASCII 且不含需转义/需丢弃的字节时整段拼接，避免逐字节 push_back。
     // 需排除的字节与下面逐字节分支的处理一一对应：>=0x80 会转 \uXXXX，
-    // 0x22/0x5c/0x0a/0x0d/0x09 要转义，0x08/0x0c 是被丢弃的，都不能走快路径。
+    // 0x22/0x5c/0x0a/0x0d/0x09/0x08/0x0c 及其它 <0x20 控制符都要转义，不能走快路径。
     bool plain = true;
     for (unsigned char ch : source)
     {
@@ -1471,8 +1467,12 @@ std::string utf8_to_json_string(const std::string &source)
                 obj.push_back(0x2f);
                 break;
             case 0x08://\b
+                obj.push_back(0x5c);
+                obj.push_back('b');
                 break;
             case 0x0c://\f
+                obj.push_back(0x5c);
+                obj.push_back('f');
                 break;
             case 0x0a://\n
                 obj.push_back(0x5c);
@@ -1491,7 +1491,23 @@ std::string utf8_to_json_string(const std::string &source)
                 obj.push_back(0x5c);
                 break;
             default:
-                obj.push_back(c[0]);
+            {
+                if (c[0] < 0x20)
+                {
+                    static const char _hex[17] = "0123456789abcdef";
+                    obj.push_back(0x5c);
+                    obj.push_back('u');
+                    obj.push_back('0');
+                    obj.push_back('0');
+                    obj.push_back(_hex[(c[0] >> 4) & 0x0F]);
+                    obj.push_back(_hex[c[0] & 0x0F]);
+                }
+                else
+                {
+                    obj.push_back(c[0]);
+                }
+                break;
+            }
             }
         }
         else if (c[0] < 0xC0)

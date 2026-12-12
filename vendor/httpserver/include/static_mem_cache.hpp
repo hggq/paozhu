@@ -17,7 +17,10 @@
 namespace http
 {
 
-inline constexpr std::size_t STATIC_MEM_MAX_FILE_SIZE = 512 * 1024;
+// 静态文件进内存缓存（L1）的单文件大小上限：运行期由 serverconfig 的
+// static_cache_file_size(KB) 注入，缺键 512K 保持旧行为，解析期钳在 [512K, 8192K]。
+// 只决定是否进内存缓存；落盘压缩的上限仍是 send_compress 里原有的 16M。
+inline std::size_t STATIC_MEM_MAX_FILE_SIZE = 512 * 1024;
 // 运行期由 serverconfig 注入默认值 1024/512
 inline std::size_t STATIC_MEM_MAX_ENTRIES   = 1024;
 // 本地表硬上限（线程私有环形 LRU）
@@ -405,6 +408,7 @@ inline void static_mem_attach_both(std::shared_ptr<const static_mem_entry> &entr
 // 调用方元数据（etag/Content-Length）随之自洽。
 inline bool static_mem_read_file(const std::string &path, struct stat &st_io, std::string &out)
 {
+    // 进内存缓存前的统一大小门槛：运行期值（static_cache_file_size，默认 512K）。
     if (static_cast<std::size_t>(st_io.st_size) > STATIC_MEM_MAX_FILE_SIZE)
         return false;
 
@@ -433,6 +437,30 @@ inline bool static_mem_read_file(const std::string &path, struct stat &st_io, st
         return false;
     }
     return true;
+}
+
+// 读入内存的压缩体（≤STATIC_MEM_MAX_FILE_SIZE，默认 512K）O(1) 完整性校验。框架写入是 tmp+rename 原子落盘且校验
+// fwrite 返回值，稳定的截断文件只能来自外部篡改 / 磁盘损坏。
+// gzip 尾部有 8 字节 trailer：CRC32 + ISIZE（原始长度 mod 2^32），比对末 4 字节与
+// 源长即可截断检测，不需解压；
+// brotli 流没有总长字段和校验和，截断只能全量解码才发现，命中路径代价不值，
+// br 此处放弃校验——上层按 miss 走压缩回退，rename 覆盖 L2 自愈。
+inline bool static_cache_compressed_body_intact(const std::string &body, bool is_br,
+                                                std::uint64_t source_len)
+{
+    if (is_br)
+        return true;
+    if (body.size() < 18)  // 空正文 gzip = 10B header + 8B trailer
+        return false;
+    const unsigned char *p = reinterpret_cast<const unsigned char *>(body.data());
+    if (p[0] != 0x1f || p[1] != 0x8b)
+        return false;
+    const std::uint32_t isize =
+        static_cast<std::uint32_t>(p[body.size() - 4]) |
+        (static_cast<std::uint32_t>(p[body.size() - 3]) << 8) |
+        (static_cast<std::uint32_t>(p[body.size() - 2]) << 16) |
+        (static_cast<std::uint32_t>(p[body.size() - 1]) << 24);
+    return isize == static_cast<std::uint32_t>(source_len & 0xffffffffull);
 }
 
 // ==== 热身版（arena hotcachestaticfile）：只查源旁 <path>.br/.gz ====
@@ -469,7 +497,9 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling(
         static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
     {
         std::string body;
-        if (static_mem_read_file(sib_path, sib_st, body))
+        if (static_mem_read_file(sib_path, sib_st, body) &&
+            static_cache_compressed_body_intact(body, want_br,
+                                                static_cast<std::uint64_t>(st.st_size)))
             return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
                            : static_mem_attach_gzip(entry, path, st, std::move(body));
     }
@@ -512,6 +542,9 @@ inline bool static_mem_load_sibling_both(
             continue;
         std::string &slot = want_br ? br_in : gz_in;
         if (!static_mem_read_file(sib_path, sib_st, slot))
+            continue;
+        if (!static_cache_compressed_body_intact(slot, want_br,
+                                                 static_cast<std::uint64_t>(st.st_size)))
             continue;
         if (want_br) bp = &br_in;
         else         gp = &gz_in;
@@ -611,7 +644,9 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
             if (static_cast<std::size_t>(l2_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
             {
                 std::string body;
-                if (static_mem_read_file(l2_sibling_path, l2_st, body))
+                if (static_mem_read_file(l2_sibling_path, l2_st, body) &&
+                    static_cache_compressed_body_intact(body, want_br,
+                                                        static_cast<std::uint64_t>(st.st_size)))
                     return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
                                    : static_mem_attach_gzip(entry, path, st, std::move(body));
             }
@@ -620,7 +655,9 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
         }
     }
 
-    // 来源 2：源旁兄弟文件（L2 miss 后再查，运维预压产物兜底）
+    // 来源 2：源旁兄弟文件（L2 miss 后再查，运维预压产物兜底）。
+    // 只吃 ≤STATIC_MEM_MAX_FILE_SIZE 的压缩体属框架设计（用户裁定 2026-12-10）：
+    // 更大的源旁预压产物刻意忽略，回退进程内压缩落 L2 后由流式路命中，一次代价。
     const std::string sib_path = want_br ? path + ".br" : path + ".gz";
     struct stat sib_st {};
     if (::stat(sib_path.c_str(), &sib_st) == 0 && mem_st_isreg(sib_st) &&
@@ -628,7 +665,9 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
         static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
     {
         std::string body;
-        if (static_mem_read_file(sib_path, sib_st, body))
+        if (static_mem_read_file(sib_path, sib_st, body) &&
+            static_cache_compressed_body_intact(body, want_br,
+                                                static_cast<std::uint64_t>(st.st_size)))
             return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
                            : static_mem_attach_gzip(entry, path, st, std::move(body));
     }
@@ -680,7 +719,9 @@ inline bool static_mem_load_sibling_both_runtime(
             {
                 if (static_cast<std::size_t>(l2_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
                 {
-                    if (static_mem_read_file(l2_path, l2_st, slot))
+                    if (static_mem_read_file(l2_path, l2_st, slot) &&
+                        static_cache_compressed_body_intact(slot, want_br,
+                                                            static_cast<std::uint64_t>(st.st_size)))
                         found = true;
                 }
                 else if (l2_existed_but_too_big)
@@ -696,7 +737,9 @@ inline bool static_mem_load_sibling_both_runtime(
                 sib_st.st_size > 0 &&
                 static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
             {
-                if (static_mem_read_file(sib_path, sib_st, slot))
+                if (static_mem_read_file(sib_path, sib_st, slot) &&
+                    static_cache_compressed_body_intact(slot, want_br,
+                                                        static_cast<std::uint64_t>(st.st_size)))
                     found = true;
             }
         }

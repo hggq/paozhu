@@ -156,7 +156,8 @@ ocsp_intv_time = 14400    ; OCSP 更新间隔（秒）
 
 ; 会话配置
 session_type = 1          ; 0=file 1=memory 2=redis
-static_file_compress_cache = 1  ; 静态文件压缩缓存
+static_file_compress_cache = 1  ; 仅控制压缩正文的 L2 磁盘持久化（0 时仍会进程内压 br/gzip 发送，但不写 temp/ 缓存）
+send_compress_enable = 1        ; 静态文件发送压缩响应的总开关（0 时静态文件永远走原文，不压不发 Content-Encoding）
 
 ; 上传配置
 upload_max_size = 16777216  ; 最大上传尺寸（16MB）

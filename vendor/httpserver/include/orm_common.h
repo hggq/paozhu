@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "session_buf.h"
+#include "orm_col_value_variant.h"
 #include "request.h"
 #include "unicode.h"
 
@@ -59,6 +60,61 @@ template <typename T>
 concept ResultHasSetVal = requires(T &obj, const std::string &s, const unsigned char *p, std::size_t n, unsigned char t) {
     obj.set_val(s, p, n, t);
 };
+
+// paozhu_cli json 为每个 //@reflect json 结构体另外生成的自由函数（声明见 common/json_reflect_headers.h）：
+// 反射结构体不继承 orm::Base、也没有成员 set_val，只能靠 ADL 命中。
+template <typename T>
+concept ResultHasFreeSetVal = requires (T &obj, const std::string &s, const unsigned char *p, std::size_t n, unsigned char t) {
+    set_val(obj, s, p, n, t);
+};
+
+// 结果行可填充：成员 set_val（orm::Base / ORM_NAMES 系）或生成的自由函数 set_val（@reflect json 系）。
+template <typename T>
+concept ResultHasRowSetVal = ResultHasSetVal<T> || ResultHasFreeSetVal<T>;
+
+// 列序模式入口：paozhu_cli json 另外生成的 set_val(T&, unsigned int 成员下标, ...) 重载。
+// 只有 @reflect json 结构体有；orm::Base 系按列名填，没有按下标填的入口。
+template <typename T>
+concept ResultHasSetValAt = requires (T &obj, unsigned int i, const unsigned char *p, std::size_t n, unsigned char t) {
+    set_val(obj, i, p, n, t);
+};
+
+// 整行落地入口：paozhu_cli json 另外生成的 row_fill(T&, 行值数组, 起始下标) 自由函数。
+// 生成码按下标 std::get 直接写成员，框架不再把 int / double 往返成文本，也不比对列名。
+template <typename T>
+concept ResultHasRowFill = requires (T &obj, const std::vector<col_value_variant> &values) {
+    row_fill(obj, values, 0);
+};
+
+// 行填充统一入口；两边都只收文本字节，字段含义归结构体自己解释。
+template <typename T>
+inline void row_set_val(T &obj, const std::string &name, const unsigned char *buf, std::size_t length, unsigned char field_type)
+{
+    if constexpr (ResultHasSetVal<T>)
+    {
+        obj.set_val(name, buf, length, field_type);
+    }
+    else
+    {
+        set_val(obj, name, buf, length, field_type);
+    }
+}
+
+// 列序模式：第 col 列落到第 col 个成员，框架只搬字节，下标语义归生成的 set_val。
+template <typename T>
+inline void row_set_val_at(T &obj, unsigned int idx, const unsigned char *buf, std::size_t length, unsigned char field_type)
+{
+    set_val(obj, idx, buf, length, field_type);
+}
+
+// 整行落地：一次调用把 decode_row 出来的行值数组按成员序写进结构体。
+// 第三参数是成员在本行的起始下标，父结构体借此把嵌套 reflect 成员接到自己的段位上。
+// 列类型与成员类型对不上时该成员保持默认值——结构体和 SELECT 必须手写对齐，框架不校验。
+template <typename T>
+inline void row_fill_into(T &obj, const std::vector<col_value_variant> &values)
+{
+    row_fill(obj, values, 0);
+}
 
 template <typename F, typename T>
 concept RecordLineCallback = requires(F &&f, T &obj, const std::string &name, const unsigned char *data, std::size_t len, unsigned char field_type, unsigned char flag) {
@@ -354,12 +410,7 @@ struct Base
 
 // end reflect
 
-using col_value_variant = std::variant<
-    std::monostate,
-    int64_t,
-    uint64_t,
-    double,
-    std::string_view>;
+// col_value_variant 本体见 orm_col_value_variant.h（轻量头，供生成的 row_fill 声明复用）。
 constexpr std::size_t VI_MONO = 0, VI_INT = 1, VI_UINT = 2, VI_DBL = 3, VI_SV = 4;
 template <typename H>
 concept BinaryRowHandler = requires(H h, int cc, char **nm, std::function<col_value_variant(int)> gd) {

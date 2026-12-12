@@ -856,13 +856,65 @@ bool serverconfig::loadserverglobalconfig()
         //     tempinfo.http_header_max_size = 8192;
     }
 
-    if (map_value["default"]["static_file_compress_cache"].size() > 0 && map_value["default"]["static_file_compress_cache"][0] == '1')
+    // static_file_compress_cache：仅控制压缩结果是否落盘（L2 temp/statichtml 读写）。
+    // 关闭时照样进程内压 br/gzip 发送，只是不落盘——>512KB 或 L1 关闭的请求会每请求重压。
+    // 压缩发送总开关是 send_compress_enable。本键缺键按开启处理：老部署没有这行时
+    // 保持原有的落盘行为，只有显式写 0/f/F 才关闭。
+    // Compressed-body L2 disk persistence switch; sending compression is gated by send_compress_enable.
+    if (map_value["default"]["static_file_compress_cache"].size() > 0 &&
+        (map_value["default"]["static_file_compress_cache"][0] == '0' ||
+         map_value["default"]["static_file_compress_cache"][0] == 'f' ||
+         map_value["default"]["static_file_compress_cache"][0] == 'F'))
     {
-        static_server_var.static_file_compress_cache = true;
+        static_server_var.static_file_compress_cache = false;
     }
     else
     {
-        static_server_var.static_file_compress_cache = false;
+        static_server_var.static_file_compress_cache = true;
+    }
+
+    // send_compress_enable：是否发送压缩响应（br/gzip）的总开关。
+    // server.cpp run() 启动时读入 httpserver 成员，h1/h2 loop 入口据此清掉 state.br/gzip。
+    // 缺键按开启处理（老部署行为不变）；显式 0/f/F 关闭。
+    // Master switch for sending compressed responses; missing key = enabled.
+    if (map_value["default"]["send_compress_enable"].size() > 0 &&
+        (map_value["default"]["send_compress_enable"][0] == '0' ||
+         map_value["default"]["send_compress_enable"][0] == 'f' ||
+         map_value["default"]["send_compress_enable"][0] == 'F'))
+    {
+        send_compress_enable = false;
+    }
+    else
+    {
+        send_compress_enable = true;
+    }
+
+    // log_enable：请求日志开关，缺键按关闭处理（老部署默认不写盘）。
+    // Explicit 1/T/t 开启，其余（含 0/f/F 或缺键）关闭。
+    if (map_value["default"]["log_enable"].size() > 0 &&
+        (map_value["default"]["log_enable"][0] == '1' ||
+         map_value["default"]["log_enable"][0] == 'T' ||
+         map_value["default"]["log_enable"][0] == 't'))
+    {
+        log_enable = true;
+    }
+    else
+    {
+        log_enable = false;
+    }
+
+    // http_watch_open：httpwatch 定时任务总开关，缺键按开启处理（老部署默认启动）。
+    // Explicit 0/f/F 关闭，其余（含 1/T/t 或缺键）开启。
+    if (map_value["default"]["http_watch_open"].size() > 0 &&
+        (map_value["default"]["http_watch_open"][0] == '0' ||
+         map_value["default"]["http_watch_open"][0] == 'f' ||
+         map_value["default"]["http_watch_open"][0] == 'F'))
+    {
+        http_watch_enable = false;
+    }
+    else
+    {
+        http_watch_enable = true;
     }
 
     if (map_value["default"]["rate_limit_status"].size() > 0 && (map_value["default"]["rate_limit_status"][0] == '1' || map_value["default"]["rate_limit_status"][0] == 'T' || map_value["default"]["rate_limit_status"][0] == 't'))
@@ -1692,6 +1744,42 @@ bool serverconfig::loadserverglobalconfig()
         fprintf(stderr, "[STATIC-CACHE] threadcachenum(%zu) > numtotal(%zu), clamped to numtotal\n",
                 static_file_threadcachenum, static_file_cache_numtotal);
         static_file_threadcachenum = static_file_cache_numtotal;
+    }
+
+    // 静态文件进内存缓存（L1）的单文件上限，单位 KB。缺键 512K 保持旧行为；
+    // 下限 512K，框架硬上限 8192K(8M)，解析期钳位，防止配置过大撑爆内存。
+    // 只影响是否进内存缓存；落盘压缩的上限仍是原有 16M 逻辑。
+    if (map_value["default"]["static_cache_file_size"].size() > 0)
+    {
+        static_cache_file_size = 0;
+        for (size_t i = 0; i < map_value["default"]["static_cache_file_size"].size(); i++)
+        {
+            if (map_value["default"]["static_cache_file_size"][i] >= '0' &&
+                map_value["default"]["static_cache_file_size"][i] <= '9')
+            {
+                static_cache_file_size = static_cache_file_size * 10 +
+                    (map_value["default"]["static_cache_file_size"][i] - '0');
+                if (static_cache_file_size > 8192)
+                {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        if (static_cache_file_size < 512)
+        {
+            static_cache_file_size = 512;
+        }
+        if (static_cache_file_size > 8192)
+        {
+            fprintf(stderr, "[STATIC-CACHE] static_cache_file_size over 8192K hard cap, clamped\n");
+            static_cache_file_size = 8192;
+        }
+    }
+    else
+    {
+        static_cache_file_size = 512;
     }
 
     if (map_value["default"]["orm_thread_pool_num"].size() > 0)

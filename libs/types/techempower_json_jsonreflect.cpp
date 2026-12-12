@@ -321,6 +321,7 @@ std::string json_encode(const std::vector<techempower_outjson_t> &json_reflectob
   
 unsigned int json_decode(std::vector<techempower_outjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset)
       {          
+             json_reflectobj.clear();
              bool _isarray=false;
         for(;_offset<_json_data.size();_offset++)
         {
@@ -369,4 +370,46 @@ unsigned int json_decode(std::vector<techempower_outjson_t> &json_reflectobj,con
         return _offset; 
     }
          
+
+// 数据库列名 -> 字段填充：orm::pramas_query_to_results 的行结构体入口。
+// 列名忽略大小写全等匹配；带点列名（"rating.score"）落到同名嵌套 reflect 字段。
+void set_val(techempower_outjson_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype)
+{
+    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值
+    const char *_rcs = reinterpret_cast<const char *>(_cbuf);
+    const std::string_view _match_name = _cname;
+    if (http::str_colname_casecmp(_match_name, "message"))
+    {
+        json_setobj.message.assign(_rcs, _clen);
+        return;
+    }
+}
+
+
+// 数据库列序 -> 成员下标填充：列序模式不比列名，要求 SELECT 列序与成员序一致。
+// 嵌套 reflect 成员按它自己的成员数占下标（rating 占 2 格），整段转发给它自己的 set_val。
+void set_val(techempower_outjson_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype)
+{
+    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值
+    const char *_rcs = reinterpret_cast<const char *>(_cbuf);
+    switch (_cidx)
+    {
+        case 0: { json_setobj.message.assign(_rcs, _clen); return; }
+        default: break;  // 多出来的列 / 无填充分支的成员
+    }
+}
+
+
+// 数据库行值 -> 整行落地：orm::pramas_query_to_results_at 的行结构体入口（经 ADL 命中）。
+// 下标即 SELECT 列序，直接 std::get 写成员：不比列名、不把数值往返成文本、不校验类型。
+// 分支：整型/bool <- int64（无符号整型额外接 uint64），浮点 <- double，字符串/rawjson/字符串数组 <- string_view。
+// 列数少于成员数时越界的成员留默认值（_jrn = 本结构体起始下标之后的可用列数）；多出来的列忽略。
+// 接不到的分支该成员留默认值；嵌套 reflect 成员按自身成员数占段，带基址转发给它自己的 row_fill。
+void row_fill(techempower_outjson_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase)
+{
+    const std::size_t _jrn = json_values.size() > static_cast<std::size_t>(_jrobase)
+                             ? json_values.size() - static_cast<std::size_t>(_jrobase) : 0ULL;
+    if (0ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 0ULL])) { json_setobj.message.assign(_rfv->data(), _rfv->size()); } }
+}
+
 }

@@ -234,25 +234,6 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
                 error = 40006;
                 return;
             }
-            // 先扫一遍 http_data_weak 里已死亡的条目：peer 析构后 weak_ptr 仍留在 map 里，
-            // 累积到一定程度会让 live_streams 计数不准。每次新 HEADERS 到达时顺手清。
-            // 只扫 weak_ptr：http_data 在 extract 后已被移走，cleanup_stream 对 http_data.erase 是空操作，
-            // 但对 http2_header_recvs / stream_list 等内部表的清理在异常路径下有意义。
-            {
-                for (auto wit = http_data_weak.begin(); wit != http_data_weak.end();)
-                {
-                    if (wit->second.lock() == nullptr)
-                    {
-                        const auto dead_sid = wit->first;
-                        wit = http_data_weak.erase(wit);
-                        cleanup_stream(dead_sid);
-                    }
-                    else
-                    {
-                        ++wit;
-                    }
-                }
-            }
             // 卡闸用 http_data_weak 里 lock() 非空数（真正存活流数），
             // 避免 process() 连续 parse 多 HEADERS 帧时 http_data 累积到 CONST_HTTP2_MAX_STREAMS
             unsigned int live_streams = 0;

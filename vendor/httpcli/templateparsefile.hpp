@@ -43,7 +43,7 @@ class viewtemplatefile
             fs::path paths      = iter->first;
             std::string extfile = paths.extension().string();
 
-            if (stringcasecmp(extfile, ".html"))
+            if (stringcasecmp(extfile, ".html") || stringcasecmp(extfile, ".htm"))
             {
                 std::string tempfile;
                 tempfile.append(tagetpath);
@@ -114,47 +114,91 @@ class viewtemplatefile
             std::string extfile  = paths.extension().string();
             std::string filename_a = iter->first;
 
-            if (stringcasecmp(extfile, ".html"))
+            bool is_htm = stringcasecmp(extfile, ".htm");
+            bool is_html = stringcasecmp(extfile, ".html");
+
+            if (!is_html && !is_htm)
             {
-                filename_methold.clear();
-                filename_namespace.clear();
-                regtemp.clear();
-                pathlists.clear();
+                continue;
+            }
 
-                for (unsigned int ii = 0; ii < filename_a.size(); ii++)
+            filename_methold.clear();
+            filename_namespace.clear();
+            regtemp.clear();
+            pathlists.clear();
+
+            // Parse filename to namespace + method
+            for (unsigned int ii = 0; ii < filename_a.size(); ii++)
+            {
+                if (filename_a[ii] == '.')
                 {
-                    if (filename_a[ii] == '.')
+                    break;
+                }
+                if (filename_a[ii] == '/')
+                {
+                    if (filename_methold.size() > 0)
                     {
-                        break;
-                    }
-                    if (filename_a[ii] == '/')
-                    {
-                        if (filename_methold.size() > 0)
+                        if (ii > 5)
                         {
-                            if (ii > 5)
-                            {
-                                pathlists.push_back(filename_methold);
-                            }
+                            pathlists.push_back(filename_methold);
                         }
-                        filename_methold.clear();
-                        continue;
                     }
-                    filename_methold.push_back(filename_a[ii]);
+                    filename_methold.clear();
+                    continue;
                 }
-                filename_namespace.append(" ");
-                for (unsigned int i = 0; i < pathlists.size(); i++)
+                filename_methold.push_back(filename_a[ii]);
+            }
+            filename_namespace.append(" ");
+            for (unsigned int i = 0; i < pathlists.size(); i++)
+            {
+                regtemp.append(pathlists[i]);
+                regtemp.append("/");
+
+                if (i > 0)
                 {
-                    regtemp.append(pathlists[i]);
-                    regtemp.append("/");
-
-                    if (i > 0)
-                    {
-                        filename_namespace.append("::");
-                    }
-
-                    filename_namespace.append(pathlists[i]);
+                    filename_namespace.append("::");
                 }
 
+                filename_namespace.append(pathlists[i]);
+            }
+
+            // .htm: read first line param decl
+            std::string htm_params;
+            if (is_htm)
+            {
+                FILE *fp = fopen(filename_a.c_str(), "rb");
+                if (fp)
+                {
+                    fseek(fp, 0, SEEK_END);
+                    int sz = ftell(fp);
+                    fseek(fp, 0, SEEK_SET);
+                    std::string buf(sz, '\0');
+                    fread(&buf[0], 1, sz, fp);
+                    fclose(fp);
+                    auto nl = buf.find('\n');
+                    if (nl != std::string::npos)
+                    {
+                        auto line_end = nl;
+                        if (line_end > 0 && buf[line_end - 1] == '\r') line_end--;
+                        htm_params = buf.substr(0, line_end);
+                    }
+                }
+            }
+
+            if (is_htm)
+            {
+                // new-style .htm: void fn(first_line_params); declaration only in viewsrc.h
+                filename_a = "\n\tvoid ";
+                filename_a.append(filename_methold);
+                filename_a.append("(");
+                filename_a.append(htm_params);
+                filename_a.append(");");
+                includelist[filename_namespace].push_back(filename_a);
+                // NO VIEW_REG for .htm
+            }
+            else
+            {
+                // old-style .html: std::string fn(view_param&, obj_val&) + VIEW_REG
                 regtemp.append(filename_methold);
 
                 filename_a = "\n\tstd::string ";
@@ -231,6 +275,49 @@ namespace http
 #include "viewso_param.h"
 
 )";
+
+        // Collect <%c #include "xxx" %> from all .htm templates, dedup, append to viewsrc.h
+        {
+            std::vector<std::string> htm_incs;
+            for (auto iter = fileslist.begin(); iter != fileslist.end(); iter++)
+            {
+                fs::path p = iter->first;
+                if (!stringcasecmp(p.extension().string(), ".htm")) continue;
+                FILE *fp = fopen(iter->first.c_str(), "rb");
+                if (!fp) continue;
+                fseek(fp, 0, SEEK_END); int sz = ftell(fp); fseek(fp, 0, SEEK_SET);
+                std::string buf(sz, '\0'); fread(&buf[0], 1, sz, fp); fclose(fp);
+                std::size_t pos = 0;
+                while ((pos = buf.find("<%c", pos)) != std::string::npos)
+                {
+                    auto start = pos + 3;
+                    auto end = buf.find("%>", start);
+                    if (end == std::string::npos) break;
+                    auto code = buf.substr(start, end - start);
+                    auto ip = code.find("#include");
+                    if (ip != std::string::npos)
+                    {
+                        auto q1 = code.find('"', ip);
+                        auto q2 = code.find('"', q1 + 1);
+                        if (q1 != std::string::npos && q2 != std::string::npos)
+                        {
+                            std::string inc = code.substr(q1 + 1, q2 - q1 - 1);
+                            if (std::find(htm_incs.begin(), htm_incs.end(), inc) == htm_incs.end())
+                                htm_incs.push_back(inc);
+                        }
+                    }
+                    pos = end + 2;
+                }
+            }
+            for (auto &h : htm_incs)
+            {
+                content += "#include \"";
+                content += h;
+                content += "\"\n";
+            }
+            if (!htm_incs.empty()) content += "\n";
+        }
+
         content.append("namespace http { \n");
         content.append("namespace view { \n");
 
@@ -275,6 +362,41 @@ namespace http
         std::string temp(timestr);
         return temp;
     }
+    // 从父模板路径向上找到 view 根目录，用于判断 include_sub 指向的子模板类型。
+    static fs::path find_view_root(const fs::path &file)
+    {
+        fs::path dir = file.parent_path();
+        while (!dir.empty() && dir.has_filename())
+        {
+            if (stringcasecmp(dir.filename().string(), "view"))
+            {
+                return dir;
+            }
+            dir = dir.parent_path();
+        }
+        return fs::path();
+    }
+    // 子模板跟随自身扩展名；找不到文件时回退到父模板类型，保持旧行为。
+    bool include_sub_is_htm(const std::string &modelname, bool fallback) const
+    {
+        const fs::path root = find_view_root(fs::path(filename));
+        if (root.empty() || modelname.empty())
+        {
+            return fallback;
+        }
+        const fs::path base = root / modelname;
+        for (const char *ext : {".htm", ".html"})
+        {
+            fs::path candidate = base;
+            candidate += ext;
+            std::error_code ec;
+            if (fs::exists(candidate, ec) && !ec)
+            {
+                return stringcasecmp(ext, ".htm");
+            }
+        }
+        return fallback;
+    }
     void reset()
     {
         filename.clear();
@@ -283,6 +405,8 @@ namespace http
         value.clear();
         parsefile.clear();
         custrominclude.clear();
+        first_line_params.clear();
+        is_htm_path = false;
         codein = true;
 
         fileslist.clear();
@@ -297,6 +421,12 @@ namespace http
         {
             return false;
         }
+        // detect .htm vs .html（与 contrasttime / savecpptoh_file 里的 stringcasecmp 保持同一判据，
+        // 否则 .Htm 这类文件名会得到"头里新签名、cpp 里旧签名"的错配）
+        fs::path p(filename);
+        std::string ext = p.extension().string();
+        is_htm_path = (ext.size() > 0 && stringcasecmp(ext, ".htm"));
+
         doparse_hcppfile();
         savefilename = dest;
         templatefiletoframe_hcpp();
@@ -345,6 +475,24 @@ namespace http
             return;
         }
 
+        // .htm: strip first line (param decl like "std::string &out, const Type &param")
+        std::size_t scan_start = 0;
+        if (is_htm_path)
+        {
+            auto nl = viewcontent.find('\n');
+            if (nl != std::string::npos)
+            {
+                // strip \r if present before \n
+                auto line_end = nl;
+                if (line_end > 0 && viewcontent[line_end - 1] == '\r')
+                {
+                    line_end--;
+                }
+                first_line_params = viewcontent.substr(0, line_end);
+                scan_start = nl + 1;
+            }
+        }
+
         std::string filename_methold;
         std::string filename_namespace;
 
@@ -381,7 +529,7 @@ namespace http
         std::reverse(filename_namespace.begin(), filename_namespace.end());
         filename_namespace.append("::");
         filename_namespace.append(filename_methold);
-        for (unsigned int i = 0; i < viewcontent.size(); i++)
+        for (unsigned int i = scan_start; i < viewcontent.size(); i++)
         {
 
             if (codein && viewcontent[i] == '<' && viewcontent[i + 1] == '%' &&
@@ -396,12 +544,10 @@ namespace http
                 {
                     i++;
                 }
-                parsefile.append("\r\n \t\t\t echo<<\"");
-                parsefile.append(value);
-                parsefile.append("\";\r\n");
+                // flush accumulated plain text as echo<< or out +=
+                if (!value.empty()) flush_plain_text();
                 codein = false;
                 i -= 1;
-                value.clear();
 
                 continue;
             }
@@ -414,12 +560,9 @@ namespace http
                     i += 2;
                 }
 
-                parsefile.append("\r\n \t\t\t echo<<\"");
-                parsefile.append(value);
-                parsefile.append("\";\r\n");
+                if (!value.empty()) flush_plain_text();
                 codein = false;
                 i -= 1;
-                value.clear();
 
                 continue;
             }
@@ -432,12 +575,9 @@ namespace http
                     i += 2;
                 }
 
-                parsefile.append("\r\n \t\t\t echo<<\"");
-                parsefile.append(value);
-                parsefile.append("\";\r\n");
+                if (!value.empty()) flush_plain_text();
                 codein = false;
                 i -= 1;
-                value.clear();
 
                 continue;
             }
@@ -450,12 +590,9 @@ namespace http
                     i += 2;
                 }
 
-                parsefile.append("\r\n \t\t\t echo<<\"");
-                parsefile.append(value);
-                parsefile.append("\";\r\n");
+                if (!value.empty()) flush_plain_text();
                 codein = false;
                 i -= 1;
-                value.clear();
 
                 continue;
             }
@@ -538,7 +675,29 @@ namespace http
                                 {
                                     jj++;
                                 }
-                                value.append(" \t\t\ttry{ echo<<http::view::");
+                                // .html 子模板：std::string fn(const view_param&, obj_val&)，结果流进 echo。
+                                // .htm    子模板：void fn(std::string &out, ...)，首参传 out，直接往同一个缓冲尾追。
+                                auto peek_sub_name = [&]() {
+                                    std::string n;
+                                    for (unsigned int k = jj; k < viewcontent.size(); ++k)
+                                    {
+                                        if (viewcontent[k] == 0x22)
+                                        {
+                                            break;
+                                        }
+                                        n.push_back(viewcontent[k]);
+                                    }
+                                    return n;
+                                };
+                                const bool sub_is_htm = include_sub_is_htm(peek_sub_name(), is_htm_path);
+                                if (sub_is_htm)
+                                {
+                                    value.append(" \t\t\ttry{ http::view::");
+                                }
+                                else
+                                {
+                                    value.append(" \t\t\ttry{ echo<<http::view::");
+                                }
                                 // value.append(filename_namespace);
                                 // value.append("(vinfo.viewsopath+\"");
 
@@ -559,9 +718,18 @@ namespace http
                                     nn++;
                                     if (nn > 72)
                                     {
-                                        value.append("(vinfo,obj);  }catch (std::exception& e)   { "
-                                                     "         echo<< "
-                                                     "\"--- include_sub ");
+                                        if (sub_is_htm)
+                                        {
+                                            value.append("(out);  }catch (std::exception& e)   { "
+                                                         "         out += "
+                                                         "\"--- include_sub ");
+                                        }
+                                        else
+                                        {
+                                            value.append("(vinfo,obj);  }catch (std::exception& e)   { "
+                                                         "         echo<< "
+                                                         "\"--- include_sub ");
+                                        }
                                         value.append(tempmodelname);
                                         value.append(" error ---\";  }");
                                         nn = 0;
@@ -572,8 +740,14 @@ namespace http
                                 }
                                 if (nn > 0)
                                 {
-                                    // value.append("\")(obj); ");
-                                    value.append("(vinfo,");
+                                    if (sub_is_htm)
+                                    {
+                                        value.append("(out,");
+                                    }
+                                    else
+                                    {
+                                        value.append("(vinfo,");
+                                    }
                                     if (viewcontent[jj] == ',')
                                     {
                                         jj++;
@@ -592,8 +766,16 @@ namespace http
                                         value.push_back(viewcontent[jj]);
                                     }
                                     i = jj;
-                                    value.append(" }catch (std::exception& e)   {          "
-                                                 "echo<< \"--- include_sub ");
+                                    if (sub_is_htm)
+                                    {
+                                        value.append(" }catch (std::exception& e)   {          "
+                                                     "out += \"--- include_sub ");
+                                    }
+                                    else
+                                    {
+                                        value.append(" }catch (std::exception& e)   {          "
+                                                     "echo<< \"--- include_sub ");
+                                    }
                                     value.append(tempmodelname);
                                     value.append(" error ---\";  }");
                                     continue;
@@ -636,12 +818,28 @@ namespace http
                 value.push_back(viewcontent[i]);
             }
         }
-        if (value.size() > 0)
+        if (!value.empty())
+        {
+            flush_plain_text();
+        }
+    }
+
+    // Append accumulated plain text as echo<< (old .html) or out += (new .htm)
+    void flush_plain_text()
+    {
+        if (is_htm_path)
+        {
+            parsefile.append("\n\t\tout += \"");
+            parsefile.append(value);
+            parsefile.append("\";\n");
+        }
+        else
         {
             parsefile.append("\r\n \t\t\t echo<<\"");
             parsefile.append(value);
             parsefile.append("\";\r\n");
         }
+        value.clear();
     }
 
     void templatefiletoframe_hcpp(std::string savefile = "")
@@ -784,9 +982,16 @@ namespace http
 #include "http_so_common_api.h"
 #include "viewsrc.h"
 )";
+        // For .htm: put custrominclude BEFORE hard-coded includes, so
+        // param type headers (e.g. fortune_row.h) are visible to viewsrc.h declarations.
+        if (is_htm_path && custrominclude.size() > 0)
+        {
+            filecontent.append(custrominclude);
+            filecontent.append("\n");
+        }
         filecontent.append(headtxt);
 
-        if (custrominclude.size() > 0)
+        if (!is_htm_path && custrominclude.size() > 0)
         {
             filecontent.append(custrominclude);
         }
@@ -797,20 +1002,39 @@ namespace http
         headtxt.append("\nnamespace view {\n");
         headtxt.append("\tnamespace ");
         headtxt.append(filename_namespace);
-        headtxt.append("{\n \t\t std::string ");
-        headtxt.append(filename_methold);
-        headtxt.append("([[maybe_unused]] const struct view_param "
-                       "&vinfo,[[maybe_unused]] http::obj_val &obj)\n\t\t\t{\n ");
+        headtxt.append("{\n");
 
-        filecontent.append(headtxt);
+        std::string middle_wrap;
+        std::string endtxt;
 
-        headtxt            = R"(
+        if (is_htm_path)
+        {
+            // new-style: void fn(first_line_params)
+            headtxt.append("\t\tvoid ");
+            headtxt.append(filename_methold);
+            headtxt.append("(");
+            headtxt.append(first_line_params);
+            headtxt.append(")\n\t\t{\n ");
+
+            // no ostringstream, no try/catch, parsefile already contains out += "..."
+            middle_wrap = "";
+            endtxt = "\n\t\t}\n\n\t\t}\n\t}\n}\n";
+        }
+        else
+        {
+            // old-style: std::string fn(view_param&, obj_val&)
+            headtxt.append(" \t\t std::string ");
+            headtxt.append(filename_methold);
+            headtxt.append("([[maybe_unused]] const struct view_param "
+                           "&vinfo,[[maybe_unused]] http::obj_val &obj)\n\t\t\t{\n ");
+
+            middle_wrap = R"(
                      std::ostringstream echo;
                      try
                      {
                     
         )";
-        std::string endtxt = R"(
+            endtxt = R"(
                     }
                     catch(const char *e)
                     {
@@ -824,7 +1048,10 @@ namespace http
         }
        }
     )";
+        }
+
         filecontent.append(headtxt);
+        filecontent.append(middle_wrap);
         filecontent.append(parsefile);
         filecontent.append(endtxt);
 
@@ -842,6 +1069,9 @@ namespace http
     std::map<std::string, time_t> cachefileslist;
     std::string compiler;
     std::string sofilename;
+    // .htm uses new-style template (void fn(std::string&, const Type&));
+    // .html keeps old style (std::string fn(view_param&, obj_val&))
+    bool is_htm_path = false;
 
   private:
     std::string filename;
@@ -850,6 +1080,7 @@ namespace http
     std::string value;
     std::string parsefile;
     std::string custrominclude;
+    std::string first_line_params;   // first line of .htm: param decl
     bool codein = true;
 };
 }// namespace http
