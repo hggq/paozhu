@@ -583,7 +583,7 @@ std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_re
                 //直接下一个，不用处理键值
                 /////////////////////////////
                 
-                                    json_reflectobj.items.push_back(_json_value_name);  
+                                    json_reflectobj.items.push_back(_json_value_name); _json_value_name.clear();  
                 /////////////////////////////
                 continue;   
             }
@@ -670,6 +670,7 @@ std::string json_encode(const std::vector<json_ref_obj_recent_orders_t> &json_re
   
 unsigned int json_decode(std::vector<json_ref_obj_recent_orders_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset)
       {          
+             json_reflectobj.clear();
              bool _isarray=false;
         for(;_offset<_json_data.size();_offset++)
         {
@@ -718,6 +719,69 @@ unsigned int json_decode(std::vector<json_ref_obj_recent_orders_t> &json_reflect
         return _offset; 
     }
          
+
+// 数据库列名 -> 字段填充：orm::pramas_query_to_results 的行结构体入口。
+// 列名忽略大小写全等匹配；带点列名（"rating.score"）落到同名嵌套 reflect 字段。
+void set_val(json_ref_obj_recent_orders_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype)
+{
+    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值
+    const char *_rcs = reinterpret_cast<const char *>(_cbuf);
+    const std::string_view _match_name = _cname;
+    if (http::str_colname_casecmp(_match_name, "id"))
+    {
+        json_setobj.id.assign(_rcs, _clen);
+        return;
+    }
+    else if (http::str_colname_casecmp(_match_name, "amount"))
+    {
+        double _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); json_setobj.amount = static_cast<double>(_rv);
+        return;
+    }
+    else if (http::str_colname_casecmp(_match_name, "items"))
+    {
+        json_setobj.items.clear(); http::json_string_array(std::string_view(_rcs, _clen), json_setobj.items);
+        return;
+    }
+    else if (http::str_colname_casecmp(_match_name, "remark"))
+    {
+        json_setobj.remark.assign(_rcs, _clen);
+        return;
+    }
+}
+
+
+// 数据库列序 -> 成员下标填充：列序模式不比列名，要求 SELECT 列序与成员序一致。
+// 嵌套 reflect 成员按它自己的成员数占下标（rating 占 2 格），整段转发给它自己的 set_val。
+void set_val(json_ref_obj_recent_orders_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype)
+{
+    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值
+    const char *_rcs = reinterpret_cast<const char *>(_cbuf);
+    switch (_cidx)
+    {
+        case 0: { json_setobj.id.assign(_rcs, _clen); return; }
+        case 1: { double _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); json_setobj.amount = static_cast<double>(_rv); return; }
+        case 2: { json_setobj.items.clear(); http::json_string_array(std::string_view(_rcs, _clen), json_setobj.items); return; }
+        case 3: { json_setobj.remark.assign(_rcs, _clen); return; }
+        default: break;  // 多出来的列 / 无填充分支的成员
+    }
+}
+
+
+// 数据库行值 -> 整行落地：orm::pramas_query_to_results_at 的行结构体入口（经 ADL 命中）。
+// 下标即 SELECT 列序，直接 std::get 写成员：不比列名、不把数值往返成文本、不校验类型。
+// 分支：整型/bool <- int64（无符号整型额外接 uint64），浮点 <- double，字符串/rawjson/字符串数组 <- string_view。
+// 列数少于成员数时越界的成员留默认值（_jrn = 本结构体起始下标之后的可用列数）；多出来的列忽略。
+// 接不到的分支该成员留默认值；嵌套 reflect 成员按自身成员数占段，带基址转发给它自己的 row_fill。
+void row_fill(json_ref_obj_recent_orders_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase)
+{
+    const std::size_t _jrn = json_values.size() > static_cast<std::size_t>(_jrobase)
+                             ? json_values.size() - static_cast<std::size_t>(_jrobase) : 0ULL;
+    if (0ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 0ULL])) { json_setobj.id.assign(_rfv->data(), _rfv->size()); } }
+    if (1ULL < _jrn) { if (const auto *_rfv = std::get_if<double>(&json_values[_jrobase + 1ULL])) { json_setobj.amount = static_cast<double>(*_rfv); } }
+    if (2ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 2ULL])) { json_setobj.items.clear(); http::json_string_array(*_rfv, json_setobj.items); } }
+    if (3ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 3ULL])) { json_setobj.remark.assign(_rfv->data(), _rfv->size()); } }
+}
+
 
 void json_encode(std::string &_out, const json_ref_obj &json_reflectobj, [[maybe_unused]] bool escape_json)
 	{
@@ -2886,7 +2950,7 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj, bool e
                 //直接下一个，不用处理键值
                 /////////////////////////////
                 
-                                    json_reflectobj.user.tags.push_back(_json_value_name);  
+                                    json_reflectobj.user.tags.push_back(_json_value_name); _json_value_name.clear();  
                 /////////////////////////////
                 continue;   
             }
@@ -3400,6 +3464,7 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj, bool e
   
 unsigned int json_decode(std::vector<json_ref_obj> &json_reflectobj,const std::string &_json_data,unsigned int _offset)
       {          
+             json_reflectobj.clear();
              bool _isarray=false;
         for(;_offset<_json_data.size();_offset++)
         {
@@ -3448,4 +3513,70 @@ unsigned int json_decode(std::vector<json_ref_obj> &json_reflectobj,const std::s
         return _offset; 
     }
          
+
+// 数据库列名 -> 字段填充：orm::pramas_query_to_results 的行结构体入口。
+// 列名忽略大小写全等匹配；带点列名（"rating.score"）落到同名嵌套 reflect 字段。
+// 无填充分支的字段（对应列被跳过）：json_ref_obj_config_t : struct, json_ref_obj_user_t : struct, recent_orders : std::vector<json_ref_obj_recent_orders_t>, json_ref_obj_escape_sequence_test_t : struct, json_ref_obj_metadata_t : struct
+void set_val(json_ref_obj &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype)
+{
+    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值
+    const char *_rcs = reinterpret_cast<const char *>(_cbuf);
+    const std::string_view _match_name = _cname;
+    if (http::str_colname_casecmp(_match_name, "status"))
+    {
+        json_setobj.status.assign(_rcs, _clen);
+        return;
+    }
+    else if (http::str_colname_casecmp(_match_name, "code"))
+    {
+        long long _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); json_setobj.code = static_cast<long long>(_rv);
+        return;
+    }
+    else if (http::str_colname_casecmp(_match_name, "api_version"))
+    {
+        json_setobj.api_version.assign(_rcs, _clen);
+        return;
+    }
+    else if (http::str_colname_casecmp(_match_name, "nested_arrays_test"))
+    {
+        json_setobj.nested_arrays_test.assign(_rcs, _clen);
+        return;
+    }
+}
+
+
+// 数据库列序 -> 成员下标填充：列序模式不比列名，要求 SELECT 列序与成员序一致。
+// 嵌套 reflect 成员按它自己的成员数占下标（rating 占 2 格），整段转发给它自己的 set_val。
+// 这些成员占下标但没有填充分支（该列被跳过）：json_ref_obj_config_t[3] : struct, json_ref_obj_user_t[4] : struct, recent_orders[5] : std::vector<json_ref_obj_recent_orders_t>, json_ref_obj_escape_sequence_test_t[6] : struct, json_ref_obj_metadata_t[8] : struct
+void set_val(json_ref_obj &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype)
+{
+    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值
+    const char *_rcs = reinterpret_cast<const char *>(_cbuf);
+    switch (_cidx)
+    {
+        case 0: { json_setobj.status.assign(_rcs, _clen); return; }
+        case 1: { long long _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); json_setobj.code = static_cast<long long>(_rv); return; }
+        case 2: { json_setobj.api_version.assign(_rcs, _clen); return; }
+        case 7: { json_setobj.nested_arrays_test.assign(_rcs, _clen); return; }
+        default: break;  // 多出来的列 / 无填充分支的成员
+    }
+}
+
+
+// 数据库行值 -> 整行落地：orm::pramas_query_to_results_at 的行结构体入口（经 ADL 命中）。
+// 下标即 SELECT 列序，直接 std::get 写成员：不比列名、不把数值往返成文本、不校验类型。
+// 分支：整型/bool <- int64（无符号整型额外接 uint64），浮点 <- double，字符串/rawjson/字符串数组 <- string_view。
+// 列数少于成员数时越界的成员留默认值（_jrn = 本结构体起始下标之后的可用列数）；多出来的列忽略。
+// 接不到的分支该成员留默认值；嵌套 reflect 成员按自身成员数占段，带基址转发给它自己的 row_fill。
+// 这些成员占下标但没有落地分支（对应列被跳过）：json_ref_obj_config_t[3] : struct, json_ref_obj_user_t[4] : struct, recent_orders[5] : std::vector<json_ref_obj_recent_orders_t>, json_ref_obj_escape_sequence_test_t[6] : struct, json_ref_obj_metadata_t[8] : struct
+void row_fill(json_ref_obj &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase)
+{
+    const std::size_t _jrn = json_values.size() > static_cast<std::size_t>(_jrobase)
+                             ? json_values.size() - static_cast<std::size_t>(_jrobase) : 0ULL;
+    if (0ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 0ULL])) { json_setobj.status.assign(_rfv->data(), _rfv->size()); } }
+    if (1ULL < _jrn) { if (const auto *_rfv = std::get_if<std::int64_t>(&json_values[_jrobase + 1ULL])) { json_setobj.code = static_cast<long long>(*_rfv); } }
+    if (2ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 2ULL])) { json_setobj.api_version.assign(_rfv->data(), _rfv->size()); } }
+    if (7ULL < _jrn) { if (const auto *_rfv = std::get_if<std::string_view>(&json_values[_jrobase + 7ULL])) { json_setobj.nested_arrays_test.assign(_rfv->data(), _rfv->size()); } }
+}
+
 }

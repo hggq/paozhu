@@ -65,7 +65,7 @@ int viewfilecli(bool auto_all = false, bool force_all = false)
         {
             fs::path p = it->first;
             std::string extfile = p.extension().string();
-            if (!stringcasecmp(extfile, ".html"))
+            if (!stringcasecmp(extfile, ".html") && !stringcasecmp(extfile, ".htm"))
             {
                 continue;
             }

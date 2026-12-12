@@ -11,6 +11,7 @@
 #include "img/editorupload_type.h"
 #include "types/json_ref_obj.h"
 #include "unicode.h"
+#include "orm_col_value_variant.h"
 
 namespace http
 {
@@ -60,6 +61,12 @@ std::string json_encode(const std::vector<topics_tree_outjson_t> &json_reflectob
 unsigned int json_decode(topics_tree_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<topics_tree_outjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(topics_tree_outjson_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(topics_tree_outjson_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(topics_tree_outjson_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
 }
 
 namespace http
@@ -81,6 +88,12 @@ unsigned int json_decode(arena_rating_t &json_reflectobj,const std::string &_jso
 
 unsigned int json_decode(std::vector<arena_rating_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
+void set_val(arena_rating_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_rating_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_rating_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
 void json_encode(std::string &_out, const arena_item_t &json_reflectobj, bool escape_json = true);
 
 
@@ -96,10 +109,16 @@ unsigned int json_decode(arena_item_t &json_reflectobj,const std::string &_json_
 
 unsigned int json_decode(std::vector<arena_item_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
+void set_val(arena_item_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_item_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_item_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
 struct arena_item_t_view_t
 {
     const arena_item_t *src = nullptr;
-    int total{};
+    long long total{};
 };
 
 
@@ -141,6 +160,75 @@ std::string json_encode(const std::vector<arena_response_t> &json_reflectobj, bo
 unsigned int json_decode(arena_response_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<arena_response_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(arena_response_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_response_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_response_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
+void json_encode(std::string &_out, const arena_db_item_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const arena_db_item_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_db_item_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_db_item_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_db_item_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_db_item_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(arena_db_item_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_db_item_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_db_item_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
+void json_encode(std::string &_out, const arena_db_response_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const arena_db_response_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_db_response_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_db_response_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_db_response_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_db_response_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(arena_db_response_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_db_response_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_db_response_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
+void json_encode(std::string &_out, const fortune_row &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const fortune_row &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<fortune_row> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<fortune_row> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(fortune_row &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<fortune_row> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(fortune_row &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(fortune_row &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(fortune_row &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
 }
 
 namespace http
@@ -161,6 +249,12 @@ std::string json_encode(const std::vector<techempower_outjson_t> &json_reflectob
 unsigned int json_decode(techempower_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<techempower_outjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(techempower_outjson_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(techempower_outjson_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(techempower_outjson_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
 }
 
 namespace psy
@@ -182,6 +276,12 @@ unsigned int json_decode(department_outjson_t &json_reflectobj,const std::string
 
 unsigned int json_decode(std::vector<department_outjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
+void set_val(department_outjson_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(department_outjson_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(department_outjson_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
 void json_encode(std::string &_out, const department_listoutjson_t &json_reflectobj, bool escape_json = true);
 
 
@@ -196,6 +296,12 @@ std::string json_encode(const std::vector<department_listoutjson_t> &json_reflec
 unsigned int json_decode(department_listoutjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<department_listoutjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(department_listoutjson_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(department_listoutjson_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(department_listoutjson_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
 }
 
 namespace http
@@ -217,6 +323,12 @@ unsigned int json_decode(img_upload_list_t &json_reflectobj,const std::string &_
 
 unsigned int json_decode(std::vector<img_upload_list_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
+void set_val(img_upload_list_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(img_upload_list_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(img_upload_list_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
 void json_encode(std::string &_out, const img_upload_outjson_t &json_reflectobj, bool escape_json = true);
 
 
@@ -231,6 +343,12 @@ std::string json_encode(const std::vector<img_upload_outjson_t> &json_reflectobj
 unsigned int json_decode(img_upload_outjson_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<img_upload_outjson_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(img_upload_outjson_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(img_upload_outjson_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(img_upload_outjson_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
 }
 
 namespace json
@@ -252,6 +370,12 @@ unsigned int json_decode(json_ref_obj_recent_orders_t &json_reflectobj,const std
 
 unsigned int json_decode(std::vector<json_ref_obj_recent_orders_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
+void set_val(json_ref_obj_recent_orders_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(json_ref_obj_recent_orders_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(json_ref_obj_recent_orders_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
 void json_encode(std::string &_out, const json_ref_obj &json_reflectobj, bool escape_json = true);
 
 
@@ -266,4 +390,10 @@ std::string json_encode(const std::vector<json_ref_obj> &json_reflectobj, bool e
 unsigned int json_decode(json_ref_obj &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
 
 unsigned int json_decode(std::vector<json_ref_obj> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(json_ref_obj &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(json_ref_obj &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(json_ref_obj &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
 }

@@ -22,8 +22,274 @@
 #include "pg_wire_result.h"
 #include "pg_wire_collect.h"
 
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <string_view>
+#include <variant>
+
 namespace orm
 {
+
+// 预置查询 → JSON 直写，适合前端 serverless 场景。
+// 不落任何中间结构体：wire 行解码后直接把值写进输出串，json/jsonb/numeric 列原样
+// append，不解析、不重编码。形状完全由 SQL 决定 —— 列名即 JSON key，列名里的 '.'
+// 展开成嵌套对象（rating_score AS "rating.score" → "rating":{"score":...}）。
+namespace pg_json
+{
+    constexpr std::uint32_t oid_bool    = 16;
+    constexpr std::uint32_t oid_json    = 114;
+    constexpr std::uint32_t oid_jsonb   = 3802;
+    constexpr std::uint32_t oid_numeric = 1700;
+
+    inline void append_escaped_body(std::string &out, std::string_view value)
+    {
+        static constexpr std::array<unsigned char, 256> need_escape = [] {
+            std::array<unsigned char, 256> table{};
+            for (unsigned int ch = 0; ch < 0x20; ++ch)
+                table[ch] = 1;
+            table[static_cast<unsigned char>('"')]  = 1;
+            table[static_cast<unsigned char>('\\')] = 1;
+            return table;
+        }();
+
+        const char *const begin = value.data();
+        const char *const end   = begin + value.size();
+        const char *run         = begin;
+        for (const char *p = begin; p != end; ++p)
+        {
+            const unsigned char ch = static_cast<unsigned char>(*p);
+            if (need_escape[ch] == 0)
+                continue;
+            out.append(run, static_cast<std::size_t>(p - run));
+            switch (ch)
+            {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                static constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out.push_back(hex[(ch >> 4) & 0x0F]);
+                out.push_back(hex[ch & 0x0F]);
+                break;
+            }
+            run = p + 1;
+        }
+        out.append(run, static_cast<std::size_t>(end - run));
+    }
+
+    inline void append_string(std::string &out, std::string_view value)
+    {
+        out.push_back('"');
+        append_escaped_body(out, value);
+        out.push_back('"');
+    }
+
+    inline void append_key(std::string &out, std::string_view key)
+    {
+        append_string(out, key);
+        out.push_back(':');
+    }
+
+    inline void append_int(std::string &out, std::int64_t value)
+    {
+        char buffer[24];
+        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+        out.append(buffer, static_cast<std::size_t>(result.ptr - buffer));
+    }
+
+    inline void append_uint(std::string &out, std::uint64_t value)
+    {
+        char buffer[24];
+        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+        out.append(buffer, static_cast<std::size_t>(result.ptr - buffer));
+    }
+
+    inline void append_double(std::string &out, double value)
+    {
+        if (!std::isfinite(value))
+        {
+            out += "null";
+            return;
+        }
+        char buffer[40];
+        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+        out.append(buffer, static_cast<std::size_t>(result.ptr - buffer));
+    }
+
+    inline bool append_value(std::string &out, const col_value_variant &value, std::uint32_t oid)
+    {
+        if (std::get_if<std::monostate>(&value) != nullptr)
+        {
+            out += "null";
+            return true;
+        }
+        if (oid == oid_bool)
+        {
+            const auto *number = std::get_if<std::int64_t>(&value);
+            if (number == nullptr)
+                return false;
+            out += (*number != 0) ? "true" : "false";
+            return true;
+        }
+        if (oid == oid_json || oid == oid_jsonb || oid == oid_numeric)
+        {
+            const auto *text = std::get_if<std::string_view>(&value);
+            if (text == nullptr)
+                return false;
+            if (text->empty())
+            {
+                out += "null";
+                return true;
+            }
+            out.append(text->data(), text->size());
+            return true;
+        }
+        if (const auto *number = std::get_if<std::int64_t>(&value))
+        {
+            append_int(out, *number);
+            return true;
+        }
+        if (const auto *number = std::get_if<std::uint64_t>(&value))
+        {
+            append_uint(out, *number);
+            return true;
+        }
+        if (const auto *number = std::get_if<double>(&value))
+        {
+            append_double(out, *number);
+            return true;
+        }
+        if (const auto *text = std::get_if<std::string_view>(&value))
+        {
+            append_string(out, *text);
+            return true;
+        }
+        return false;
+    }
+
+    // 每列的固定文本：close 闭合离开的上级对象，prefix 是逗号/上级 key/{/本列 key/冒号。
+    // 结构只由列序决定，一次查询算一次，逐行只做拼接。
+    struct column_plan
+    {
+        std::string close;
+        std::string prefix;
+    };
+
+    inline bool build_plan(const pg_wire_result &rs, std::vector<column_plan> &plan, std::string &tail)
+    {
+        const std::size_t columns = rs.col_names.size();
+        if (columns == 0 || rs.col_oids.size() != columns || rs.col_formats.size() != columns)
+            return false;
+
+        plan.clear();
+        plan.reserve(columns);
+
+        std::vector<std::string_view> open_path;
+        std::vector<bool> has_item(1, false);
+        std::vector<std::string_view> segments;
+
+        for (std::size_t i = 0; i < columns; ++i)
+        {
+            const std::string_view name = rs.col_names[i];
+            const std::size_t dot       = name.rfind('.');
+            const std::string_view leaf = (dot == std::string_view::npos) ? name : name.substr(dot + 1);
+
+            segments.clear();
+            if (dot != std::string_view::npos)
+            {
+                std::string_view rest = name.substr(0, dot);
+                while (!rest.empty())
+                {
+                    const std::size_t sep = rest.find('.');
+                    if (sep == std::string_view::npos)
+                    {
+                        segments.push_back(rest);
+                        break;
+                    }
+                    segments.push_back(rest.substr(0, sep));
+                    rest.remove_prefix(sep + 1);
+                }
+            }
+
+            column_plan column;
+            std::size_t common = 0;
+            while (common < open_path.size() && common < segments.size() &&
+                   open_path[common] == segments[common])
+            {
+                ++common;
+            }
+            for (std::size_t depth = open_path.size(); depth > common; --depth)
+            {
+                column.close.push_back('}');
+                open_path.pop_back();
+                has_item.pop_back();
+            }
+            for (std::size_t s = common; s < segments.size(); ++s)
+            {
+                if (has_item.back())
+                    column.prefix.push_back(',');
+                append_key(column.prefix, segments[s]);
+                column.prefix.push_back('{');
+                has_item.back() = true;
+                has_item.push_back(false);
+                open_path.push_back(segments[s]);
+            }
+            if (has_item.back())
+                column.prefix.push_back(',');
+            append_key(column.prefix, leaf);
+            has_item.back() = true;
+            plan.push_back(std::move(column));
+        }
+
+        tail.assign(open_path.size() + 1, '}');
+        return true;
+    }
+
+    // 输出纯数组 [...]，不带外层壳。
+    inline bool append_rows(std::string &out, const pg_wire_result &rs)
+    {
+        std::vector<column_plan> plan;
+        std::string tail;
+        if (!build_plan(rs, plan, tail))
+            return false;
+
+        std::vector<col_value_variant> values;
+        std::vector<std::string> date_backing;
+        const std::size_t rows = rs.row_count();
+
+        out.push_back('[');
+        const std::size_t first_row_begin = out.size();
+        for (std::size_t row = 0; row < rows; ++row)
+        {
+            if (!rs.decode_row(row, values, date_backing) || values.size() != plan.size())
+                return false;
+            if (row > 0)
+                out.push_back(',');
+            out.push_back('{');
+            for (std::size_t col = 0; col < plan.size(); ++col)
+            {
+                out += plan[col].close;
+                out += plan[col].prefix;
+                if (!append_value(out, values[col], rs.col_oids[col]))
+                    return false;
+            }
+            out += tail;
+            if (row == 0 && rows > 1)
+            {
+                const std::size_t row_bytes = out.size() - first_row_begin;
+                out.reserve(out.size() + row_bytes * (rows - 1));
+            }
+        }
+        out.push_back(']');
+        return true;
+    }
+}  // namespace pg_json
 
 class db_conn : std::enable_shared_from_this<db_conn>
 {
@@ -3234,6 +3500,245 @@ class db_conn : std::enable_shared_from_this<db_conn>
             out.clear();
         }
         co_return 0;
+    }
+
+    // 预置查询 → 纯数组 JSON：[{"col":val,...},...]，返回行数。
+    // 与 async_query_prepared_wire_all 的差别：整取之后直接把值写进 out，不落中间结构体，
+    // json/jsonb/numeric 列原样输出。失败时 out 清空、iserror 置位、返回 0。
+    asio::awaitable<unsigned int> pramas_query_to_json(
+        std::string &out,
+        const std::string &rawsql,
+        const std::vector<http::obj_val> &params,
+        const pg_prepared_weak_ptr &preferred = {})
+    {
+        out.clear();
+        pg_wire_result rs;
+        pg_prepared_weak_ptr used;
+        co_await async_query_prepared_wire_all(rawsql, params, preferred, rs, used);
+        if (iserror || !error_msg.empty() || !rs.ready || !pg_json::append_rows(out, rs))
+        {
+            if (error_msg.empty())
+                error_msg = "pramas_query_to_json: malformed row payload";
+            iserror    = true;
+            effect_num = 0;
+            out.clear();
+            co_return 0;
+        }
+        effect_num = static_cast<unsigned int>(rs.row_count());
+        co_return effect_num;
+    }
+
+    // 预置查询 → {"items":[...],"count":N}，返回行数。
+    asio::awaitable<unsigned int> pramas_query_to_json_navbar(
+        std::string &out,
+        const std::string &rawsql,
+        const std::vector<http::obj_val> &params,
+        const pg_prepared_weak_ptr &preferred = {})
+    {
+        out.clear();
+        pg_wire_result rs;
+        pg_prepared_weak_ptr used;
+        co_await async_query_prepared_wire_all(rawsql, params, preferred, rs, used);
+        if (iserror || !error_msg.empty() || !rs.ready)
+        {
+            if (error_msg.empty())
+                error_msg = "pramas_query_to_json_navbar: query failed";
+            iserror    = true;
+            effect_num = 0;
+            co_return 0;
+        }
+
+        out += "{\"items\":";
+        if (!pg_json::append_rows(out, rs))
+        {
+            error_msg  = "pramas_query_to_json_navbar: malformed row payload";
+            iserror    = true;
+            effect_num = 0;
+            out.clear();
+            co_return 0;
+        }
+        out += ",\"count\":";
+        pg_json::append_uint(out, static_cast<std::uint64_t>(rs.row_count()));
+        out.push_back('}');
+        effect_num = static_cast<unsigned int>(rs.row_count());
+        co_return effect_num;
+    }
+
+    // 预置查询 → 结果结构体：整取之后逐行按列名填进 result_record，返回行数。
+    // 值一律以文本字节交给 set_val（框架不解释列类型）；NULL 列和空文本列跳过，字段留默认值。
+    // T 两种形状都行：继承 orm::Base 并写 ORM_NAMES 的结构体（成员 set_val，按字段名匹配列），
+    // 或 paozhu_cli json 为 //@reflect json 结构体生成的自由函数 set_val（按列名匹配字段，
+    // 嵌套字段用 "rating.score" 形式的列名，jsonb 列填进 std::vector<std::string>）。
+    // 失败时 result_record 清空、iserror 置位、返回 0。
+    template <ResultHasRowSetVal T>
+    asio::awaitable<unsigned int> pramas_query_to_results(
+        const std::string &rawsql,
+        const std::vector<http::obj_val> &params,
+        std::vector<T> &result_record,
+        const pg_prepared_weak_ptr &preferred = {})
+    {
+        result_record.clear();
+        pg_wire_result rs;
+        pg_prepared_weak_ptr used;
+        co_await async_query_prepared_wire_all(rawsql, params, preferred, rs, used);
+        if (iserror || !error_msg.empty() || !rs.ready)
+        {
+            if (error_msg.empty())
+                error_msg = "pramas_query_to_results: query failed";
+            iserror    = true;
+            effect_num = 0;
+            co_return 0;
+        }
+
+        std::vector<col_value_variant> values;
+        std::vector<std::string> date_backing;
+        char number_buffer[48];
+        result_record.reserve(rs.row_count());
+        for (std::size_t row = 0; row < rs.row_count(); ++row)
+        {
+            if (!rs.decode_row(row, values, date_backing))
+            {
+                error_msg  = "pramas_query_to_results: malformed row payload";
+                iserror    = true;
+                effect_num = 0;
+                result_record.clear();
+                co_return 0;
+            }
+
+            T obj;
+            for (std::size_t col = 0; col < values.size() && col < rs.col_names.size(); ++col)
+            {
+                const unsigned char *ptr = nullptr;
+                std::size_t len          = 0;
+                if (const std::string_view *text = std::get_if<std::string_view>(&values[col]))
+                {
+                    if (text->empty())
+                        continue;
+                    ptr = reinterpret_cast<const unsigned char *>(text->data());
+                    len = text->size();
+                }
+                else if (const std::int64_t *number = std::get_if<std::int64_t>(&values[col]))
+                {
+                    const auto res = std::to_chars(number_buffer, number_buffer + sizeof(number_buffer), *number);
+                    ptr            = reinterpret_cast<const unsigned char *>(number_buffer);
+                    len            = static_cast<std::size_t>(res.ptr - number_buffer);
+                }
+                else if (const std::uint64_t *number = std::get_if<std::uint64_t>(&values[col]))
+                {
+                    const auto res = std::to_chars(number_buffer, number_buffer + sizeof(number_buffer), *number);
+                    ptr            = reinterpret_cast<const unsigned char *>(number_buffer);
+                    len            = static_cast<std::size_t>(res.ptr - number_buffer);
+                }
+                else if (const double *number = std::get_if<double>(&values[col]))
+                {
+                    const auto res = std::to_chars(number_buffer, number_buffer + sizeof(number_buffer), *number);
+                    ptr            = reinterpret_cast<const unsigned char *>(number_buffer);
+                    len            = static_cast<std::size_t>(res.ptr - number_buffer);
+                }
+                else
+                {
+                    continue;  // NULL：字段留默认值
+                }
+                orm::row_set_val(obj, rs.col_names[col], ptr, len, 0);
+            }
+            result_record.emplace_back(std::move(obj));
+        }
+
+        effect_num = static_cast<unsigned int>(result_record.size());
+        co_return effect_num;
+    }
+
+    // 预置查询 → 结果结构体（列序模式）：第 col 列交给第 col 个成员，一次列名比较都不跑。
+    // 要求 SELECT 的列序与结构体的成员序一致；嵌套 reflect 成员按它自己的成员摊开占多列
+    // （rating 占 2 列 = rating_score, rating_count），列数多于成员数时多出来的列被忽略，
+    // 少于成员数时后面的成员留默认值。
+    // 优先生成器产的整行落地 row_fill：行值数组按下标直接写成员，NULL 留默认值，
+    // 不做列名比较、不把 int / double 往返成文本、不校验列类型是否配得上成员类型。
+    // 没有 row_fill 的结构体退回逐列 set_val(T&, unsigned int, ...)，那条路只搬文本字节。
+    // 两条路都只有 paozhu_cli json 生成的 @reflect json 结构体能用。
+    template <ResultHasSetValAt T>
+    asio::awaitable<unsigned int> pramas_query_to_results_at(
+        const std::string &rawsql,
+        const std::vector<http::obj_val> &params,
+        std::vector<T> &result_record,
+        const pg_prepared_weak_ptr &preferred = {})
+    {
+        result_record.clear();
+        pg_wire_result rs;
+        pg_prepared_weak_ptr used;
+        co_await async_query_prepared_wire_all(rawsql, params, preferred, rs, used);
+        if (iserror || !error_msg.empty() || !rs.ready)
+        {
+            if (error_msg.empty())
+                error_msg = "pramas_query_to_results_at: query failed";
+            iserror    = true;
+            effect_num = 0;
+            co_return 0;
+        }
+
+        std::vector<col_value_variant> values;
+        std::vector<std::string> date_backing;
+        result_record.reserve(rs.row_count());
+        for (std::size_t row = 0; row < rs.row_count(); ++row)
+        {
+            if (!rs.decode_row(row, values, date_backing))
+            {
+                error_msg  = "pramas_query_to_results_at: malformed row payload";
+                iserror    = true;
+                effect_num = 0;
+                result_record.clear();
+                co_return 0;
+            }
+
+            T obj;
+            if constexpr (ResultHasRowFill<T>)
+            {
+                orm::row_fill_into(obj, values);
+            }
+            else
+            {
+                char number_buffer[48];
+                for (std::size_t col = 0; col < values.size(); ++col)
+                {
+                    const unsigned char *ptr = nullptr;
+                    std::size_t len          = 0;
+                    if (const std::string_view *text = std::get_if<std::string_view>(&values[col]))
+                    {
+                        if (text->empty())
+                            continue;
+                        ptr = reinterpret_cast<const unsigned char *>(text->data());
+                        len = text->size();
+                    }
+                    else if (const std::int64_t *number = std::get_if<std::int64_t>(&values[col]))
+                    {
+                        const auto res = std::to_chars(number_buffer, number_buffer + sizeof(number_buffer), *number);
+                        ptr            = reinterpret_cast<const unsigned char *>(number_buffer);
+                        len            = static_cast<std::size_t>(res.ptr - number_buffer);
+                    }
+                    else if (const std::uint64_t *number = std::get_if<std::uint64_t>(&values[col]))
+                    {
+                        const auto res = std::to_chars(number_buffer, number_buffer + sizeof(number_buffer), *number);
+                        ptr            = reinterpret_cast<const unsigned char *>(number_buffer);
+                        len            = static_cast<std::size_t>(res.ptr - number_buffer);
+                    }
+                    else if (const double *number = std::get_if<double>(&values[col]))
+                    {
+                        const auto res = std::to_chars(number_buffer, number_buffer + sizeof(number_buffer), *number);
+                        ptr            = reinterpret_cast<const unsigned char *>(number_buffer);
+                        len            = static_cast<std::size_t>(res.ptr - number_buffer);
+                    }
+                    else
+                    {
+                        continue;  // NULL：字段留默认值
+                    }
+                    orm::row_set_val_at(obj, static_cast<unsigned int>(col), ptr, len, 0);
+                }
+            }
+            result_record.emplace_back(std::move(obj));
+        }
+
+        effect_num = static_cast<unsigned int>(result_record.size());
+        co_return effect_num;
     }
 
     // PG 二进制结果整取：所有行先读进 out，连接在 co_await 返回前已归还，之后再用

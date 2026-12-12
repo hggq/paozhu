@@ -177,12 +177,8 @@ static unsigned long long http2_frame_reserved_credit(std::string_view frame)
            static_cast<unsigned char>(frame[2]);
 }
 
-#ifdef BENCHMARK
-constexpr std::size_t H2_BATCH_MAX = 32;
-#else
-constexpr std::size_t H2_BATCH_MAX = 12;
-#endif
-
+constexpr std::size_t H2_BATCH_MAX = H2_BATCH_MAX_SIZE;
+ 
 // 本轮被拉进控制帧批次的 peer：pending 递减、写出冲账、异常补清都走这同一组栈上状态。
 struct h2_control_batch
 {
@@ -281,6 +277,8 @@ static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_sess
         auto peer = it->second.lock();
         if (!peer)
         {
+            // 池复用架构下正常流完成已由 release_peer_to_pool 主动 erase weak 条目；
+            // 这里仅兜底异常丢弃场景，极少触发。
             it = parser->http_data_weak.erase(it);
             cleaned = true;
             continue;
@@ -3107,7 +3105,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                             std::string htmlcontent = peer->make_http1_header();
                             htmlcontent.append("\r\n");
                             wrotetoclient = true;
-#ifdef BENCHMARK
+
                             if (!peer_session->isssl)
                             {
                                 auto *sock = peer_session->socket.get();
@@ -3156,7 +3154,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                     }
                                 }
                             }
-#endif
+
                             co_await peer_session->async_send_writer(htmlcontent, tempcompress);
                             DEBUG_LOG("---  http1 compress send --------");
                             clear_peer_data(peer);
@@ -3174,7 +3172,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
             if (peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD))
             {
                 // HEAD：头已带 Content-Length，不写 body（RFC 9110 §9.3.2）
-#ifdef BENCHMARK
+
                 if (!peer_session->isssl)
                 {
                     auto *sock = peer_session->socket.get();
@@ -3203,10 +3201,10 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                         }
                     }
                 }
-#endif
+
                 co_await peer_session->async_send_writer(htmlcontent);
             }
-#ifdef BENCHMARK
+
             else if (!peer_session->isssl)
             {
                 auto *sock = peer_session->socket.get();
@@ -3250,7 +3248,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                 }
                 co_await peer_session->async_send_writer(htmlcontent, peer->output);
             }
-#endif
+
             else
             {
                 co_await peer_session->async_send_writer(htmlcontent, peer->output);
@@ -3516,7 +3514,7 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                     auto *sock = peer_session->socket.get();
                     std::size_t need = sendbuf.size();
                     std::size_t off = 0;
-#ifdef BENCHMARK
+
                     // 与 http1 输出快路同形：小批先试一次非阻塞 write_some，内核缓冲接得下
                     // 就省掉一次协程挂起 + 反应器往返。本协程是 plain 会话唯一的写者，
                     // 此刻不存在在途 async_write，所以同步写不会与异步写交错。
@@ -3538,7 +3536,7 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                             }
                         }
                     }
-#endif
+
                     if (off < need)
                     {
                         co_await asio::async_write(*sock,
@@ -4065,15 +4063,16 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         // 提前绑定当前连接：CORS 预检在 http1loop 之前就会用它回包，无条件覆盖池化 peer 可能残留的旧连接。
         // Bind the current session early: the CORS preflight writes before http1loop, and this overwrites any stale one.
         peer->socket_session = peer_session;
-#ifndef BENCHMARK
-        peer_session->time_limit.store(timeid());
+if(log_enable)
+{
+        //peer_session->time_limit.store(timeid());
         peer->client_ip      = peer_session->getremoteip();
         // 四个端点字段在连接入口绑一次。getlocalip()/getlocalport() 要查 socket，
         // 不能放进每请求的分支；池化复用后也不能靠「server_port 还是 0」来判断该不该绑。
         peer->server_ip   = peer_session->getlocalip();
         peer->client_port = peer_session->getremoteport();
         peer->server_port = peer_session->getlocalport();
-#endif
+}
         std::unique_ptr<httpparse> http1pre = std::make_unique<httpparse>();
 
         std::string log_item;
@@ -4136,7 +4135,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                 }
                 if (is_error)
                 {
-#ifndef BENCHMARK
+if(log_enable){
                     log_item.push_back(0x20);
                     log_item.append(peer_session->client_ip);
                     log_item.push_back(0x20);
@@ -4146,7 +4145,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                     std::unique_lock<std::mutex> lock(log_mutex);
                     error_loglist.emplace_back(log_item);
                     lock.unlock();
-#endif
+}
                     peer_session->stop();
                     co_return 3;
                 }
@@ -4259,7 +4258,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                     co_return 3;
                 }
 
-#ifndef BENCHMARK
+                if(log_enable)
                 {
                     log_item.clear();
                     log_item.append(peer->client_ip);
@@ -4282,7 +4281,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                     access_loglist.emplace_back(log_item);
                     lock.unlock();
                 }
-#endif
+
 
                 // 普通请求的 CORS 响应头已在解析阶段设好（解析到 Origin 头时按白名单判定）；
                 // OPTIONS 预检不进业务：由 send_cors_domain() 重新按白名单输出预检头
@@ -4299,7 +4298,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                 {
                     co_return 3;
                 }
-#ifndef BENCHMARK
+
                 // 一条连接累计应答到这么多请求就关连接；压测档不启用，
                 // 否则单连接打满会周期性断连、压测数据不可比。
                 // single_link_count 初值是 1、在本轮应答完之后才自增，所以这里到 N 就是第 N 条。
@@ -4307,7 +4306,7 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
                 {
                     co_return 3;
                 }
-#endif
+
                 // clear() 会把 readoffset 归零，先记下本次解析真正吃掉的字节数
                 unsigned int consumed = http1pre->readoffset;
                 http1pre->clear();
@@ -4356,9 +4355,11 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
         DEBUG_LOG("client_http2_loop");
         std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
         peer_session->time_limit.store(timeid());
-#ifndef BENCHMARK
+if(log_enable)
+{
         peer->client_ip = peer_session->getremoteip();
-#endif
+}
+        
         // 这个 peer 只用于连接级错误时的提示响应。必须绑定 socket_session：
         // 发送侧第一步就查 socket_session 是否为空，未绑定会直接把作业回收，
         // 403 正文永远发不出去（只剩 GOAWAY）。
@@ -4424,17 +4425,18 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                 }
                 if (is_error)
                 {
-#ifndef BENCHMARK
-                    log_item.push_back(0x20);
-                    log_item.append(peer_session->client_ip);
-                    log_item.push_back(0x20);
-                    log_item.append(std::to_string(peer_session->client_port));
+                    if(log_enable)
+                    {
+                        log_item.push_back(0x20);
+                        log_item.append(peer_session->client_ip);
+                        log_item.push_back(0x20);
+                        log_item.append(std::to_string(peer_session->client_port));
 
-                    log_item.push_back('\n');
-                    std::unique_lock<std::mutex> lock(log_mutex);
-                    error_loglist.emplace_back(log_item);
-                    lock.unlock();
-#endif
+                        log_item.push_back('\n');
+                        std::unique_lock<std::mutex> lock(log_mutex);
+                        error_loglist.emplace_back(log_item);
+                        lock.unlock();
+                    }
                     break;
                 }
                 offsetnum = 0;
@@ -4449,7 +4451,8 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
             if (http2pre->winupdate_dropped > logged_winupdate_dropped)
             {
                 logged_winupdate_dropped     = http2pre->winupdate_dropped;
-#ifndef BENCHMARK
+if(log_enable)
+{
                 log_item.clear();
                 log_item.append("http2 window_update dropped ");
                 log_item.append(std::to_string(http2pre->winupdate_dropped));
@@ -4462,7 +4465,7 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                     std::lock_guard<std::mutex> lock(log_mutex);
                     error_loglist.emplace_back(log_item);
                 }
-#endif
+}
             }
             if (peer_session->isgoway)
             {
@@ -4498,7 +4501,8 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                     error_state = 1;
                     break;
                 }
-#ifndef BENCHMARK
+if(log_enable)
+{
                 if (stream_ptr->server_port == 0)
                 {
                     stream_ptr->server_ip   = peer_session->getlocalip();
@@ -4506,7 +4510,7 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                     stream_ptr->client_port = peer_session->getremoteport();
                     stream_ptr->server_port = peer_session->getlocalport();
                 }
-#endif
+}
                 // 同 h1：OPTIONS 预检不进业务，由 send_cors_domain() 输出预检头；
                 // 只捕 sp 即可，响应头挂在 peer 自己的容器里，协程持有 sp 就不会悬垂
                 if (stream_ptr->iscors)
@@ -4651,7 +4655,8 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                 single_link_count++;
                 http2pre->steam_count += 1;
 
-#ifndef BENCHMARK
+if(log_enable)
+{
                 log_item.clear();
                 log_item.append(stream_ptr->client_ip);
                 log_item.push_back(0x20);
@@ -4673,21 +4678,8 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                     std::unique_lock<std::mutex> lock(log_mutex);
                     access_loglist.emplace_back(log_item);
                 }
-#endif
-                // 弱索引只负责查找，不保存流发送状态；过期 sid 直接摘除。
-                {
-                    for (auto wit = http2pre->http_data_weak.begin(); wit != http2pre->http_data_weak.end();)
-                    {
-                        if (wit->second.lock() == nullptr)
-                        {
-                            wit = http2pre->http_data_weak.erase(wit);
-                            http2pre->weak_sweep_removed++;
-                        }
-                        else ++wit;
-                    }
-                }
-                // 登记这条流的 peer 弱引用：http2parse 里已在 HEADERS emplace 时同步 insert 过，
-                // 这里是 extract 后对同一个 sid 同一个对象的幂等覆盖，无害且保留原设计。
+}
+                // 登记这条流的 peer 弱引用（与 http2parse HEADERS emplace 处同步，幂等覆盖）。
                 http2pre->http_data_weak.insert_or_assign(block_steamid, stream_ptr);
             }
 
@@ -4711,15 +4703,15 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
                 break;
             }
 
-#ifndef BENCHMARK
-            if (http2pre->steam_count > 512)
+
+            if (http2pre->steam_count > CONST_HTTP2_MAX_STREAMS)
             {
                 DEBUG_LOG("client http2 > 2024 stream close ");
                 // 同上：本连接已经受理过流，GOAWAY 要带真实水位。
                 co_await peer_session->async_send_goway(http2pre->max_client_stream_id, 0);
                 break;
             }
-#endif
+
             // 只有整块读完才允许下一轮 read_some 覆盖 _cache_data（它从下标 0 写，
             // 未解析的尾部一旦被覆盖就永久丢帧）；留着尾巴就接着从 offsetnum 解。
             if (offsetnum >= readnum)
@@ -4748,7 +4740,6 @@ asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetn
 // 原先在 clientpeerfun 里重复了两遍，收敛到这里。
 void httpserver::log_client_first_error(std::shared_ptr<client_session> peer_session, unsigned int readnum)
 {
-#ifndef BENCHMARK
     std::string log_item;
     log_item.push_back(0x20);
     log_item.append(peer_session->client_ip);
@@ -4768,10 +4759,6 @@ void httpserver::log_client_first_error(std::shared_ptr<client_session> peer_ses
     std::unique_lock<std::mutex> lock(log_mutex);
     error_loglist.emplace_back(log_item);
     lock.unlock();
-#else
-    (void)peer_session;
-    (void)readnum;
-#endif
 }
 
 // HTTP/2 统一入口。
@@ -5167,7 +5154,8 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             {
                 return;
             }
-#ifndef BENCHMARK
+if(log_enable)
+{
             log_item.clear();
             log_item.append(peer_session->client_ip);
             log_item.push_back(0x20);
@@ -5180,7 +5168,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             std::unique_lock<std::mutex> lock(log_mutex);
             error_loglist.emplace_back(log_item);
             lock.unlock();
-#endif
+}
         };
 
         for (;;)
@@ -5190,7 +5178,8 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             bool is_error = co_await peer_session->read_some(readnum, log_item);
             if (is_error)
             {
-#ifndef BENCHMARK
+if(log_enable)
+{
                 log_item.push_back(0x20);
                 log_item.append(peer_session->client_ip);
                 log_item.push_back(0x20);
@@ -5200,7 +5189,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                 std::unique_lock<std::mutex> lock(log_mutex);
                 error_loglist.emplace_back(log_item);
                 lock.unlock();
-#endif
+}
                 //save error log
                 peer_session->stop();
                 if (websockets->is_coroutine())
@@ -5240,7 +5229,8 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             {
                 // data too large (>4G)
                 DEBUG_LOG("websockets big data");
-#ifndef BENCHMARK
+if(log_enable)
+{
                 log_item.clear();
                 log_item.append(peer_session->client_ip);
                 log_item.push_back(0x20);
@@ -5250,7 +5240,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                 std::unique_lock<std::mutex> lock(log_mutex);
                 error_loglist.emplace_back(log_item);
                 lock.unlock();
-#endif
+}
                 // 数据量超限：回 Close(1009) 后等环排空再关
                 co_await ws_send_close_bounded(peer_session, 1009);
                 if (websockets->is_coroutine())
@@ -5404,7 +5394,8 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             {
                 if (ws_ingress_dropped > 0)
                 {
-#ifndef BENCHMARK
+if(log_enable)
+{
                     log_item.clear();
                     log_item.append(peer_session->client_ip);
                     log_item.push_back(0x20);
@@ -5416,7 +5407,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
                     std::unique_lock<std::mutex> lock(log_mutex);
                     error_loglist.emplace_back(log_item);
                     lock.unlock();
-#endif
+}
                 }
                 ws_cleanup_spilled_files(websockets);
                 // 等 Close 帧出环后再关，避免握手丢失
@@ -5458,7 +5449,8 @@ asio::awaitable<unsigned int> httpserver::client_rpc_loop(unsigned int readnum, 
                 bool is_error = co_await peer_session->read_some(readnum, log_item);
                 if (is_error)
                 {
-#ifndef BENCHMARK
+if(log_enable)
+{
                     log_item.push_back(0x20);
                     log_item.append(peer_session->client_ip);
                     log_item.push_back(0x20);
@@ -5468,7 +5460,7 @@ asio::awaitable<unsigned int> httpserver::client_rpc_loop(unsigned int readnum, 
                     std::unique_lock<std::mutex> lock(log_mutex);
                     error_loglist.emplace_back(log_item);
                     lock.unlock();
-#endif
+}
                     peer_session->stop();
                     co_return 3;
                 }
@@ -6631,7 +6623,8 @@ asio::awaitable<unsigned int> httpserver::client_mqtt_loop(unsigned int readnum,
                     mqtt_will_delay_dropped.fetch_add(1, std::memory_order_acq_rel) + 1;
                 if (dropped == 1 || dropped % 256 == 0)
                 {
-#ifndef BENCHMARK
+if(log_enable)
+{
                     std::string log_item;
                     log_item.append(peer_session->client_ip);
                     log_item.push_back(0x20);
@@ -6643,7 +6636,7 @@ asio::awaitable<unsigned int> httpserver::client_mqtt_loop(unsigned int readnum,
                     std::unique_lock<std::mutex> lock(log_mutex);
                     error_loglist.emplace_back(log_item);
                     lock.unlock();
-#endif
+}
                 }
             }
         }
@@ -6966,9 +6959,9 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
             peer_session->stop();
             co_return;
         }
-#ifndef BENCHMARK
+
         atomic_count live_count_guard(live_link_count);
-#endif
+
         unsigned int readnum = 0, client_type_num = 0;
 
         bool is_error = co_await peer_session->read_first(readnum);
@@ -7183,7 +7176,8 @@ void httpserver::websocket_loop(int fps)
                             std::memory_order_relaxed);
                         if (last_rx != 0 && timeid() - last_rx > kPongTimeoutSec)
                         {
-#ifndef BENCHMARK
+if(log_enable)
+{
                             log_item.clear();
                             log_item.append(peer->session_sock->client_ip);
                             log_item.push_back(0x20);
@@ -7195,7 +7189,7 @@ void httpserver::websocket_loop(int fps)
                             std::unique_lock<std::mutex> lock(log_mutex);
                             error_loglist.emplace_back(log_item);
                             lock.unlock();
-#endif
+}
                             if (!ws::post_send_close(*peer->session_sock, 1011))
                             {
                                 DEBUG_LOG("websocket keepalive close frame dropped");
@@ -7831,7 +7825,8 @@ httpserver::sslhandshake(std::shared_ptr<client_session> peer_session)
         std::tie(ec_error) = co_await peer_session->sslsocket->async_handshake(asio::ssl::stream_base::server, tuple_awaitable);
         if (ec_error)
         {
-#ifndef BENCHMARK
+if(log_enable)
+{
             next_proto_len = peer_session->client_ip.size();
             peer_session->client_ip.append(" ");
             peer_session->client_ip.append(ec_error.message());
@@ -7842,7 +7837,7 @@ httpserver::sslhandshake(std::shared_ptr<client_session> peer_session)
             peer_session->client_ip.resize(next_proto_len);
             next_proto_len = 0;
             DEBUG_LOG(" handshake ec_error ! %s\n", ec_error.message().c_str());
-#endif
+}
             co_return;
         }
 
@@ -7866,12 +7861,13 @@ httpserver::sslhandshake(std::shared_ptr<client_session> peer_session)
     }
     catch (std::exception &e)
     {
-#ifndef BENCHMARK
+if(log_enable)
+{
         std::unique_lock<std::mutex> lock(log_mutex);
         error_loglist.emplace_back(std::string(e.what()) + " " + peer_session->getremoteip() + "\n");
         lock.unlock();
         DEBUG_LOG(" handshake ec_error ! %s\n", e.what());
-#endif
+}
         co_return;
     }
     catch (...)
@@ -8925,7 +8921,8 @@ asio::awaitable<void> httpserver::acceptDispatch(
         else
             peer_session->socket->set_option(asio::ip::tcp::no_delay(true));
 
-#ifndef BENCHMARK
+if(log_enable)
+{
         // 压测档没有任何读取点：访问日志、限流、错误归属都在 #ifndef BENCHMARK 内，
         // 这里每连接付一次 getpeername + inet_ntop + string 分配却没人消费。
         peer_session->getremoteip();
@@ -8934,15 +8931,15 @@ asio::awaitable<void> httpserver::acceptDispatch(
         peer_session->getremoteport();
         if (peer_session->isclose)
             co_return;
-#endif
+}
 
         peer_session->time_begin = timeid();
         accept_count_guard count_guard(isssl ? total_http2_count : total_http1_count);
 
-#ifndef BENCHMARK
+if(rate_limit_status)
+{
         unsigned int has_save_link_count = update_minute_count(peer_session->time_begin);
-        if (rate_limit_status &&
-            has_save_link_count > rate_limit_new_wait_num.load() &&
+        if (has_save_link_count > rate_limit_new_wait_num.load() &&
             live_link_count.load() > rate_limit_new_wait_num.load())
         {
             compute_rate_from_load(has_save_link_count);
@@ -8955,7 +8952,7 @@ asio::awaitable<void> httpserver::acceptDispatch(
             std::lock_guard<std::mutex> lock(socket_session_lists_mutex);
             socket_session_lists.push_back(peer_session);
         }
-#endif
+}
 
         count_guard.release();
         if (isssl)
@@ -9223,7 +9220,7 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
 
     try
     {
-#ifdef BENCHMARK
+ 
         // 压测首批连接前移走对象构造与复位成本；正式模式仍按需创建。
         // 按槽分别预热：每槽各预热 prewarm_count / slot_count 个，让它们自然析构进槽。
         {
@@ -9244,7 +9241,7 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
                 }
             }
         }
-#endif
+ 
 
         struct accept_listener_t
         {
@@ -10695,7 +10692,9 @@ void httpserver::httpwatch()
     DEBUG_LOG("httpwatch run");
 
     // 跑分模式 benchmark mode
-#ifdef BENCHMARK
+if(http_watch_enable)
+{
+    //压力测试时候关闭异常检测，以免把压力测试流量当异常然后自杀进程。
     for (;;)
     {
         std::this_thread::sleep_for(std::chrono::seconds(5));
@@ -10705,7 +10704,7 @@ void httpserver::httpwatch()
         }
         DEBUG_LOG("httpwatch run");
     }
-#endif
+}
 
     // 5. Main event loop
     for (;;)
@@ -11648,6 +11647,10 @@ void httpserver::run(const std::string &sysconfpath)
         static_file_enable = sysconfigpath.static_file_enable;
         // 压缩发送总开关：server.conf [default] send_compress_enable，缺键=开启，0/f/F=关闭
         send_compress_enable = sysconfigpath.send_compress_enable;
+        // 请求日志开关：server.conf [default] log_enable，缺键=关闭
+        log_enable = sysconfigpath.log_enable;
+        // httpwatch 定时任务开关：server.conf [default] http_watch_open，缺键=开启
+        http_watch_enable = sysconfigpath.http_watch_enable;
 
         // — v6 router 初始化 —
         router_init_sites();
@@ -11855,8 +11858,11 @@ void httpserver::run(const std::string &sysconfpath)
         // 优先级设置提前到 sleep 之前：httpwatch 从启动起就跑在高优先级，
         // 而不是等这 100ms 过去才提优先级（那段窗口内它按默认优先级运行）。
         // macOS 由各线程入口函数里的 QoS 负责，set_thread_priority 在该平台是空操作。
-#if !defined(_WIN32) && !defined(BENCHMARK)
-        set_thread_priority(httpwatch, 50);
+#if !defined(_WIN32)
+        if(http_watch_enable)
+        {
+            set_thread_priority(httpwatch, 50);
+        }
 #endif
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));

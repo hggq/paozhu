@@ -889,6 +889,34 @@ bool serverconfig::loadserverglobalconfig()
         send_compress_enable = true;
     }
 
+    // log_enable：请求日志开关，缺键按关闭处理（老部署默认不写盘）。
+    // Explicit 1/T/t 开启，其余（含 0/f/F 或缺键）关闭。
+    if (map_value["default"]["log_enable"].size() > 0 &&
+        (map_value["default"]["log_enable"][0] == '1' ||
+         map_value["default"]["log_enable"][0] == 'T' ||
+         map_value["default"]["log_enable"][0] == 't'))
+    {
+        log_enable = true;
+    }
+    else
+    {
+        log_enable = false;
+    }
+
+    // http_watch_open：httpwatch 定时任务总开关，缺键按开启处理（老部署默认启动）。
+    // Explicit 0/f/F 关闭，其余（含 1/T/t 或缺键）开启。
+    if (map_value["default"]["http_watch_open"].size() > 0 &&
+        (map_value["default"]["http_watch_open"][0] == '0' ||
+         map_value["default"]["http_watch_open"][0] == 'f' ||
+         map_value["default"]["http_watch_open"][0] == 'F'))
+    {
+        http_watch_enable = false;
+    }
+    else
+    {
+        http_watch_enable = true;
+    }
+
     if (map_value["default"]["rate_limit_status"].size() > 0 && (map_value["default"]["rate_limit_status"][0] == '1' || map_value["default"]["rate_limit_status"][0] == 'T' || map_value["default"]["rate_limit_status"][0] == 't'))
     {
         static_server_var.rate_limit_status = true;

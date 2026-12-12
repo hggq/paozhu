@@ -163,6 +163,12 @@ class serverconfig
     // 压缩发送总开关（server.conf [default] send_compress_enable，缺键=开启）：
     // 0/f/F 时 h1/h2 loop 入口清掉 br/gzip，整条请求链路只发原文
     bool send_compress_enable = true;
+    // 请求日志开关（server.conf [default] log_enable，缺键=关闭）。
+    // 关闭后 access log / error log 等写盘路径全部跳过。
+    bool log_enable = false;
+    // httpwatch 定时任务总开关（server.conf [default] http_watch_open，缺键=开启）。
+    // 关闭后 server.cpp 里的 httpwatch 定时协程不启动。
+    bool http_watch_enable = true;
 
     unsigned char server_timezone = 0;
 

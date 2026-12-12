@@ -353,6 +353,80 @@ class typejsonfiles
                         }
                     }
 
+                    // rawjson(字段名,...)：声明成 std::string 的字段按 JSON 原文透传。
+                    // encode 直接 append（空串出 null），decode 与 DB 填充分支都只做字节拷贝、不解析。
+                    // 词首/词尾守卫与 view(...) 同理，防止 rawjsonx / myrawjson 误触发。
+                    std::size_t rp = std::string::npos;
+                    for (std::size_t k = annote.find("rawjson"); k != std::string::npos;
+                         k              = annote.find("rawjson", k + 1))
+                    {
+                        bool head_ok = (k == 0 || annote[k - 1] == ' ' || annote[k - 1] == '\t');
+                        char nx      = (k + 7 < annote.size()) ? annote[k + 7] : ' ';
+                        bool tail_ok = (nx == ' ' || nx == '\t' || nx == '(');
+                        if (head_ok && tail_ok)
+                        {
+                            rp = k;
+                            break;
+                        }
+                    }
+                    if (rp != std::string::npos)
+                    {
+                        std::size_t rop = annote.find('(', rp);
+                        if (rop != std::string::npos)
+                        {
+                            std::size_t rcp = annote.find(')', rop);
+                            if (rcp != std::string::npos)
+                            {
+                                std::size_t rpos = rop + 1;
+                                while (rpos < rcp)
+                                {
+                                    std::size_t sep = annote.find(',', rpos);
+                                    if (sep == std::string::npos || sep > rcp)
+                                    {
+                                        sep = rcp;
+                                    }
+                                    std::string fname = annote.substr(rpos, sep - rpos);
+                                    while (!fname.empty() && (fname.front() == ' ' || fname.front() == '\t'))
+                                    {
+                                        fname.erase(fname.begin());
+                                    }
+                                    while (!fname.empty() && (fname.back() == ' ' || fname.back() == '\t'))
+                                    {
+                                        fname.pop_back();
+                                    }
+                                    if (!fname.empty())
+                                    {
+                                        // 只认本结构体的顶层字段：内联 struct 子字段的名字在 varname 上
+                                        bool rfound = false;
+                                        for (auto &ch : a.children)
+                                        {
+                                            if (ch.name != fname)
+                                            {
+                                                continue;
+                                            }
+                                            rfound = true;
+                                            if (ch.type != "std::string")
+                                            {
+                                                jr_add_error(a.name + " rawjson field '" + fname + "' type '" +
+                                                             ch.type + "': rawjson needs std::string");
+                                            }
+                                            else
+                                            {
+                                                ch.type = "rawjson";
+                                            }
+                                            break;
+                                        }
+                                        if (!rfound)
+                                        {
+                                            jr_add_error(a.name + " rawjson field not found: " + fname);
+                                        }
+                                    }
+                                    rpos = sep + 1;
+                                }
+                            }
+                        }
+                    }
+
                     temp.push_back(a);
                     continue;
                 }
@@ -894,8 +968,20 @@ class typejsonfiles
         else
         {
             fulltypename.append(vartypename);
-            if (vartypename == "unsigned")
-            {
+            // 修饰符续接：unsigned → long / short / int；long → long；拼成 unsigned long long / long long / unsigned short 等
+            auto _peek_next = [&]() -> std::string {
+                std::string t;
+                for (unsigned int o = offset; o < linecontent.size(); o++)
+                {
+                    if (linecontent[o] == ' ' || linecontent[o] == '\t')
+                    {
+                        break;
+                    }
+                    t.push_back(linecontent[o]);
+                }
+                return t;
+            };
+            auto _consume_next = [&]() {
                 vartypename.clear();
                 for (; offset < linecontent.size(); offset++)
                 {
@@ -913,30 +999,17 @@ class typejsonfiles
                     }
                     break;
                 }
+            };
+            // C++ 类型修饰符链：unsigned/signed → long/short/int → long 可再接 long（long long）→ 可再接 int
+            auto _is_cvmod = [](const std::string &t) {
+                return t == "unsigned" || t == "signed" || t == "long" || t == "short" || t == "int";
+            };
+            while (_is_cvmod(_peek_next()))
+            {
+                _consume_next();
                 fulltypename.append(" ");
                 fulltypename.append(vartypename);
-                if (vartypename == "long")
-                {
-                    vartypename.clear();
-                    for (; offset < linecontent.size(); offset++)
-                    {
-                        if (linecontent[offset] == ' ' || linecontent[offset] == '\t')
-                        {
-                            break;
-                        }
-                        vartypename.push_back(linecontent[offset]);
-                    }
-                    for (; offset < linecontent.size(); offset++)
-                    {
-                        if (linecontent[offset] == ' ' || linecontent[offset] == '\t')
-                        {
-                            continue;
-                        }
-                        break;
-                    }
-                    fulltypename.append(" ");
-                    fulltypename.append(vartypename);
-                }
+                // 继续尝试拼接下一个修饰符：long 后面还可以再接 long 或 int
             }
         }
         {
@@ -1338,7 +1411,7 @@ static constexpr struct jr_esc_tab_t
         for (unsigned int i = 0; i < methodpathfile.size(); i++)
         {
             header_content.clear();
-            header_content = createjsonobj(methodpathfile[i]);
+            header_content = createjsonobj(methodpathfile[i], &methodpathfile);
             fwrite(&header_content[0], 1, header_content.size(), fp.get());
         }
 
@@ -1478,7 +1551,383 @@ static constexpr struct jr_esc_tab_t
         }
     }
 
-    std::string createjsonobj(const struct obj_reflect_type &json_reflect_data)
+    // ================= 数据库列名 → 字段填充（生成的 set_val 自由函数） =================
+    // orm::pramas_query_to_results 交给结构体的是数据库返回的文本字节，框架不解释列类型：
+    // 这里按字段的 C++ 类型把文本落到成员，和 json_decode 的分支表同源但输入不是 JSON
+    // （std::string / rawjson 原样取字节、不做反转义；std::vector<std::string> 仍按 jsonb
+    // 文本走 http::json_string_array，PG text[] 的 {a,b} 字面量不解析）。
+    static bool jr_setval_integral(const std::string &type, bool &is_unsigned)
+    {
+        is_unsigned = false;
+        static const char *signed_tbl[]   = {"char", "signed char", "short", "int", "long", "long long"};
+        static const char *unsigned_tbl[] = {"unsigned char", "unsigned short", "unsigned",
+                                            "unsigned int", "unsigned long", "unsigned long long", "size_t"};
+        for (const char *k : signed_tbl)
+        {
+            if (type == k)
+            {
+                return true;
+            }
+        }
+        for (const char *k : unsigned_tbl)
+        {
+            if (type == k)
+            {
+                is_unsigned = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // 单字段落地语句；返回空串表示该类型没有填充分支（列会被跳过，字段留默认值）。
+    std::string jr_setval_field_stmt(const std::string &acc, const std::string &type) const
+    {
+        bool is_unsigned = false;
+        if (jr_setval_integral(type, is_unsigned))
+        {
+            if (is_unsigned)
+            {
+                return "unsigned long long _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); " + acc +
+                       " = static_cast<" + type + ">(_rv);";
+            }
+            return "long long _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); " + acc +
+                   " = static_cast<" + type + ">(_rv);";
+        }
+        if (type == "float" || type == "double")
+        {
+            return "double _rv = 0; std::from_chars(_rcs, _rcs + _clen, _rv); " + acc + " = static_cast<" + type +
+                   ">(_rv);";
+        }
+        if (type == "bool")
+        {
+            return acc + " = (_rcs[0] == 't' || _rcs[0] == 'T' || _rcs[0] == '1');";
+        }
+        if (type == "std::string" || type == "rawjson")
+        {
+            return acc + ".assign(_rcs, _clen);";
+        }
+        if (type == "std::vector<std::string>")
+        {
+            return acc + ".clear(); http::json_string_array(std::string_view(_rcs, _clen), " + acc + ");";
+        }
+        return std::string();
+    }
+
+    std::string jsonobjfuncset_val(const struct obj_reflect_type &json_reflect_data,
+                                   const std::string &jsonobjtypename)
+    {
+        std::string temp = "\n\n// 数据库列名 -> 字段填充：orm::pramas_query_to_results 的行结构体入口。\n";
+        temp += "// 列名忽略大小写全等匹配；带点列名（\"rating.score\"）落到同名嵌套 reflect 字段。\n";
+
+        std::string body;
+        std::vector<std::string> no_branch;
+        bool first      = true;
+        bool has_nested = false;
+        bool has_leaf   = false;
+        for (const obj_reflect_type &c : json_reflect_data.children)
+        {
+            if (c.name.empty() || c.name[0] == '_')
+            {
+                continue;
+            }
+            const std::string acc  = "json_setobj." + c.name;
+            const std::string stmt = jr_setval_field_stmt(acc, c.type);
+            std::string kw         = first ? "    if" : "    else if";
+            if (!stmt.empty())
+            {
+                first    = false;
+                has_leaf = true;
+                body += kw + " (http::str_colname_casecmp(_match_name, \"" + c.name + "\"))\n    {\n        ";
+                body += stmt + "\n        return;\n    }\n";
+                continue;
+            }
+            if (is_user_reflect_type(c.type))
+            {
+                has_nested = true;
+                first      = false;
+                body += kw + " (http::str_colname_casecmp(_match_name, \"" + c.name +
+                        "\") && !_tail.empty())\n    {\n        set_val(json_setobj." + c.name +
+                        ", _tail, _cbuf, _clen, _ctype);\n        return;\n    }\n";
+                continue;
+            }
+            no_branch.push_back(c.name + " : " + c.type);
+        }
+
+        if (!no_branch.empty())
+        {
+            temp += "// 无填充分支的字段（对应列被跳过）：";
+            for (unsigned int i = 0; i < no_branch.size(); i++)
+            {
+                if (i > 0)
+                {
+                    temp += ", ";
+                }
+                temp += no_branch[i];
+            }
+            temp += "\n";
+        }
+
+        temp += "void set_val(" + jsonobjtypename +
+                " &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, "
+                "[[maybe_unused]] unsigned char _ctype)\n{\n";
+        if (first)
+        {
+            // 一个分支都没有：保留入口，让 ORM 侧约束命中后按列名自然不匹配
+            temp += "    (void)json_setobj; (void)_cname; (void)_cbuf; (void)_clen; (void)_ctype;\n}\n";
+            return temp;
+        }
+        temp += "    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值\n";
+        if (has_leaf)
+        {
+            temp += "    const char *_rcs = reinterpret_cast<const char *>(_cbuf);\n";
+        }
+        if (has_nested)
+        {
+            temp += "    const std::size_t _dot = _cname.find('.');\n";
+            temp += "    std::string_view _tail;\n";
+            temp += "    std::string_view _match_name = _cname;\n";
+            temp += "    if (_dot != std::string_view::npos)\n    {\n        _match_name = _cname.substr(0, _dot); "
+                    " _tail = _cname.substr(_dot + 1);\n    }\n";
+        }
+        else
+        {
+            temp += "    const std::string_view _match_name = _cname;\n";
+        }
+        temp += body;
+        temp += "}\n";
+        return temp;
+    }
+
+    // 列序模式里一个成员占多少个下标：
+    // 嵌套 reflect 结构体按它自己的成员摊开（数据库把 rating 拆成 rating_score / rating_count
+    // 两列，成员序也要是两格才能对上），其余类型一律占 1 格。
+    // 嵌套结构体不在本批 reflect 列表里（别处声明、拿不到成员数）时退回占 1 格且不生成分支。
+    unsigned int jr_setval_at_span(const obj_reflect_type &c,
+                                   const std::vector<struct obj_reflect_type> *siblings,
+                                   unsigned int depth) const
+    {
+        if (depth == 0 || siblings == nullptr || !is_user_reflect_type(c.type))
+        {
+            return 1;
+        }
+        const obj_reflect_type *sub = nullptr;
+        for (const obj_reflect_type &s : *siblings)
+        {
+            if (s.name == c.type)
+            {
+                sub = &s;
+                break;
+            }
+        }
+        if (sub == nullptr)
+        {
+            return 1;
+        }
+        unsigned int n = 0;
+        for (const obj_reflect_type &sc : sub->children)
+        {
+            n += jr_setval_at_span(sc, siblings, depth - 1);
+        }
+        return n == 0 ? 1 : n;
+    }
+
+    // 列序模式：成员下标 == SELECT 列序，热路径上一次列名比较都不跑。
+    // 每个非静态数据成员至少占一个下标，包括没有填充分支的成员（否则后面的成员整体错位）。
+    // 嵌套 reflect 成员整段转发给它自己的 set_val，下标在子结构体内重新从 0 计。
+    std::string jsonobjfuncset_val_at(const struct obj_reflect_type &json_reflect_data,
+                                      const std::string &jsonobjtypename,
+                                      const std::vector<struct obj_reflect_type> *siblings)
+    {
+        std::string temp = "\n\n// 数据库列序 -> 成员下标填充：列序模式不比列名，要求 SELECT 列序与成员序一致。\n";
+        temp += "// 嵌套 reflect 成员按它自己的成员数占下标（rating 占 2 格），整段转发给它自己的 set_val。\n";
+        std::string body;
+        std::vector<std::string> no_branch;
+        unsigned int idx    = 0;
+        bool any            = false;
+        bool has_leaf       = false;
+        for (const obj_reflect_type &c : json_reflect_data.children)
+        {
+            const unsigned int slot = idx;
+            const unsigned int span = jr_setval_at_span(c, siblings, 16);
+            idx += span;
+            if (c.name.empty() || c.name[0] == '_')
+            {
+                continue;
+            }
+            const std::string stmt = jr_setval_field_stmt("json_setobj." + c.name, c.type);
+            if (!stmt.empty())
+            {
+                any      = true;
+                has_leaf = true;
+                body += "        case " + std::to_string(slot) + ": { " + stmt + " return; }\n";
+                continue;
+            }
+            if (span > 1)
+            {
+                any = true;
+                for (unsigned int k = 0; k < span; ++k)
+                {
+                    body += "        case " + std::to_string(slot + k) + ": { set_val(json_setobj." + c.name +
+                            ", " + std::to_string(k) + ", _cbuf, _clen, _ctype); return; }\n";
+                }
+                continue;
+            }
+            no_branch.push_back(c.name + "[" + std::to_string(slot) + "] : " + c.type);
+        }
+        if (!no_branch.empty())
+        {
+            temp += "// 这些成员占下标但没有填充分支（该列被跳过）：";
+            for (unsigned int i = 0; i < no_branch.size(); i++)
+            {
+                if (i > 0)
+                {
+                    temp += ", ";
+                }
+                temp += no_branch[i];
+            }
+            temp += "\n";
+        }
+        temp += "void set_val(" + jsonobjtypename +
+                " &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, "
+                "[[maybe_unused]] unsigned char _ctype)\n{\n";
+        if (!any)
+        {
+            temp += "    (void)json_setobj; (void)_cidx; (void)_cbuf; (void)_clen; (void)_ctype;\n}\n";
+            return temp;
+        }
+        temp += "    if (_cbuf == nullptr || _clen == 0) { return; }  // NULL / 空列：字段留默认值\n";
+        if (has_leaf)
+        {
+            temp += "    const char *_rcs = reinterpret_cast<const char *>(_cbuf);\n";
+        }
+        temp += "    switch (_cidx)\n    {\n";
+        temp += body;
+        temp += "        default: break;  // 多出来的列 / 无填充分支的成员\n    }\n}\n";
+        return temp;
+    }
+
+    // 整行落地语句：直接吃 decode_row 出来的 col_value_variant，按下标 std::get 写成员。
+    // 分支按 wire 层归一化后的可选类型来（见 pg_wire_result.cpp / mysql_conn.cpp 的 decode）：
+    // 整型 ← int64（无符号整型额外观测 uint64，覆盖 oid / 无符号列），浮点 ← double，
+    // std::string / rawjson / std::vector<std::string> ← string_view 原文。
+    // 返回空串表示该类型没有落地分支（成员占下标但留默认值）。
+    std::string jr_rowfill_field_stmt(const std::string &acc, const std::string &type,
+                                      const std::string &cell) const
+    {
+        bool is_unsigned = false;
+        if (jr_setval_integral(type, is_unsigned))
+        {
+            std::string out = "if (const auto *_rfv = std::get_if<std::int64_t>(&" + cell + ")) { " + acc +
+                              " = static_cast<" + type + ">(*_rfv); }";
+            if (is_unsigned)
+            {
+                out += " else if (const auto *_rfuv = std::get_if<std::uint64_t>(&" + cell + ")) { " + acc +
+                       " = static_cast<" + type + ">(*_rfuv); }";
+            }
+            return out;
+        }
+        if (type == "float" || type == "double")
+        {
+            return "if (const auto *_rfv = std::get_if<double>(&" + cell + ")) { " + acc + " = static_cast<" + type +
+                   ">(*_rfv); }";
+        }
+        if (type == "bool")
+        {
+            return "if (const auto *_rfv = std::get_if<std::int64_t>(&" + cell + ")) { " + acc + " = (*_rfv != 0); }";
+        }
+        if (type == "std::string" || type == "rawjson")
+        {
+            return "if (const auto *_rfv = std::get_if<std::string_view>(&" + cell + ")) { " + acc +
+                   ".assign(_rfv->data(), _rfv->size()); }";
+        }
+        if (type == "std::vector<std::string>")
+        {
+            return "if (const auto *_rfv = std::get_if<std::string_view>(&" + cell + ")) { " + acc +
+                   ".clear(); http::json_string_array(*_rfv, " + acc + "); }";
+        }
+        return std::string();
+    }
+
+    // 整行落地（对应压测端手写的 std::get<...>(values[N]) 模式，一行一次调用）：
+    // 下标就是 SELECT 列序，成员序必须和列序对得上。框架侧不做任何校验——列名不比对、
+    // 数值不再往返成文本、类型配不上也只是该成员留默认值，写错自己负责。
+    // 下标摊开规则与 jsonobjfuncset_val_at 同源（jr_setval_at_span）：每个非静态数据成员
+    // 至少占 1 格（含 _ 前缀与无法落地的成员），嵌套 reflect 成员占它自己的成员数。
+    std::string jsonobjfuncrow_fill(const struct obj_reflect_type &json_reflect_data,
+                                    const std::string &jsonobjtypename,
+                                    const std::vector<struct obj_reflect_type> *siblings)
+    {
+        std::string temp =
+            "\n\n// 数据库行值 -> 整行落地：orm::pramas_query_to_results_at 的行结构体入口（经 ADL 命中）。\n";
+        temp += "// 下标即 SELECT 列序，直接 std::get 写成员：不比列名、不把数值往返成文本、不校验类型。\n";
+        temp += "// 分支：整型/bool <- int64（无符号整型额外接 uint64），浮点 <- double，字符串/rawjson/字符串数组 <- "
+                "string_view。\n";
+        temp += "// 列数少于成员数时越界的成员留默认值（_jrn = 本结构体起始下标之后的可用列数）；多出来的列忽略。\n";
+        temp += "// 接不到的分支该成员留默认值；嵌套 reflect 成员按自身成员数占段，带基址转发给它自己的 row_fill。\n";
+
+        std::string body;
+        std::vector<std::string> no_branch;
+        unsigned int idx = 0;
+        bool any     = false;
+        for (const obj_reflect_type &c : json_reflect_data.children)
+        {
+            const unsigned int slot = idx;
+            const unsigned int span = jr_setval_at_span(c, siblings, 16);
+            idx += span;
+            if (c.name.empty() || c.name[0] == '_')
+            {
+                continue;
+            }
+            const std::string acc   = "json_setobj." + c.name;
+            const std::string off   = std::to_string(slot) + "ULL";
+            const std::string cell  = "json_values[_jrobase + " + off + "]";
+            const std::string guard = off + " < _jrn";
+            const std::string stmt  = jr_rowfill_field_stmt(acc, c.type, cell);
+            if (!stmt.empty())
+            {
+                any   = true;
+                body += "    if (" + guard + ") { " + stmt + " }\n";
+                continue;
+            }
+            if (is_user_reflect_type(c.type))
+            {
+                any = true;
+                body += "    if (" + guard + ") { row_fill(" + acc + ", json_values, _jrobase + " +
+                        std::to_string(slot) + "U); }\n";
+                continue;
+            }
+            no_branch.push_back(c.name + "[" + std::to_string(slot) + "] : " + c.type);
+        }
+        if (!no_branch.empty())
+        {
+            temp += "// 这些成员占下标但没有落地分支（对应列被跳过）：";
+            for (unsigned int i = 0; i < no_branch.size(); i++)
+            {
+                if (i > 0)
+                {
+                    temp += ", ";
+                }
+                temp += no_branch[i];
+            }
+            temp += "\n";
+        }
+        temp += "void row_fill(" + jsonobjtypename +
+                " &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase)\n{\n";
+        if (!any)
+        {
+            temp += "    (void)json_setobj; (void)json_values; (void)_jrobase;\n}\n";
+            return temp;
+        }
+        temp += "    const std::size_t _jrn = json_values.size() > static_cast<std::size_t>(_jrobase)\n"
+                "                             ? json_values.size() - static_cast<std::size_t>(_jrobase) : 0ULL;\n";
+        temp += body;
+        temp += "}\n";
+        return temp;
+    }
+
+    std::string createjsonobj(const struct obj_reflect_type &json_reflect_data,
+                              const std::vector<struct obj_reflect_type> *siblings = nullptr)
     {
         std::string temp;
         std::string objtypename = json_reflect_data.name;
@@ -1486,6 +1935,12 @@ static constexpr struct jr_esc_tab_t
         // to_json
         temp.append(jsonobjfuncto_json(json_reflect_data, objtypename));
         temp.append(jsonobjfuncfrom_json(json_reflect_data, objtypename));
+        // 数据库列名 → 字段填充
+        temp.append(jsonobjfuncset_val(json_reflect_data, objtypename));
+        // 数据库列序 → 成员下标填充
+        temp.append(jsonobjfuncset_val_at(json_reflect_data, objtypename, siblings));
+        // 数据库行值 → 整行直接落地
+        temp.append(jsonobjfuncrow_fill(json_reflect_data, objtypename, siblings));
         return temp;
     }
     std::string jsonobjfuncto_json(const struct obj_reflect_type &json_reflect_data, const std::string &jsonobjtypename)
@@ -3797,7 +4252,7 @@ static constexpr struct jr_esc_tab_t
             tempcontent += R"(
                                     )";
             tempcontent += jsonobjtypename;
-            tempcontent += R"(.push_back(_json_value_name);)";
+            tempcontent += R"(.push_back(_json_value_name); _json_value_name.clear();)";
         }
 
         tempcontent += R"(  
@@ -3816,6 +4271,7 @@ unsigned int json_decode(std::vector<)";
         tempcontent += jsonobjtypename;
         tempcontent += R"(> &json_reflectobj,const std::string &_json_data,unsigned int _offset)
       {          
+             json_reflectobj.clear();
              bool _isarray=false;
         for(;_offset<_json_data.size();_offset++)
         {
@@ -4288,6 +4744,17 @@ unsigned int json_decode(std::vector<)";
                     " &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);";
             temp += "\n\nunsigned int json_decode(std::vector<" + methodpathfile[i].name +
                     "> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);";
+            // 数据库列名 → 字段填充（orm::pramas_query_to_results 行结构体入口，经 ADL 命中）
+            temp += "\n\nvoid set_val(" + methodpathfile[i].name +
+                    " &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, "
+                    "[[maybe_unused]] unsigned char _ctype);";
+            // 数据库列序 → 成员下标填充（orm::pramas_query_to_results_at 行结构体入口，经 ADL 命中）
+            temp += "\n\nvoid set_val(" + methodpathfile[i].name +
+                    " &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, "
+                    "[[maybe_unused]] unsigned char _ctype);";
+            // 数据库行值 → 整行直接落地（同上，优先于逐列 set_val；第三参数是本结构体在本行的起始下标）
+            temp += "\n\nvoid row_fill(" + methodpathfile[i].name +
+                    " &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);";
             if (methodpathfile[i].has_view)
             {
                 const std::string viewname = methodpathfile[i].name + "_view_t";
@@ -4346,6 +4813,7 @@ unsigned int json_decode(std::vector<)";
 
         header_content += R"(
 #include "unicode.h"
+#include "orm_col_value_variant.h"
 )";
         header_content += R"(
 namespace http

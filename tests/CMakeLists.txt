@@ -17,6 +17,7 @@
 set(TEST_INCLUDE_DIRS
   "${CMAKE_SOURCE_DIR}"
   "${CMAKE_SOURCE_DIR}/vendor/httpserver/include"
+  "${CMAKE_SOURCE_DIR}/viewsrc/include"
   "${CMAKE_SOURCE_DIR}/include"
   "${CMAKE_SOURCE_DIR}/orm"
   "${CMAKE_SOURCE_DIR}/models"
@@ -222,6 +223,20 @@ foreach(test_src IN LISTS test_cpp_files)
   # jwt tests compile the http::jwt implementation in; without it the three jwt symbols stay undefined.
   if(test_name MATCHES "jwt")
     target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/jwt.cpp")
+  endif()
+
+  if(test_name STREQUAL "test_db_decode")
+    if(APPLE OR CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${test_name} PRIVATE -ffunction-sections -fdata-sections)
+    endif()
+    if(APPLE)
+      target_link_options(${test_name} PRIVATE -Wl,-dead_strip)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_link_options(${test_name} PRIVATE -Wl,--gc-sections)
+    elseif(MSVC)
+      target_compile_options(${test_name} PRIVATE /Gy /Gw)
+      target_link_options(${test_name} PRIVATE /OPT:REF)
+    endif()
   endif()
 
   if(test_name MATCHES "^(test_request_views|test_router_views|test_http2_form_views)$")

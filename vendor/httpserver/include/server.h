@@ -169,11 +169,9 @@ class httpserver
     // HTTP/2 每条流经本连接池 acquire_peer_from_pool 兜底调用这里。
     // ioc_index 决定从 peer_pool_slots[ioc_index] 取，回收时 deleter 闭包放回同槽。
     static std::shared_ptr<httppeer> acquire_peer(unsigned int ioc_index);
-#ifdef BENCHMARK
-    static constexpr std::size_t PEER_POOL_MAX = 8192;
-#else
-    static constexpr std::size_t PEER_POOL_MAX = 1024;
-#endif
+
+    static constexpr std::size_t PEER_POOL_MAX = PEER_POOL_MAX_SIZE;
+ 
     // 每 io_context 一个槽：acquire_peer 按 ioc_index 取槽内池，
     // per_ioc_thread_num=1 时槽内天然串行无竞争，>1 时每槽一把锁竞争面缩小 N 倍。
     struct PeerPoolSlot {
@@ -479,6 +477,8 @@ class httpserver
     std::atomic_bool rate_limit_status  = false;
     bool server_ip6_listen              = false;
     bool static_file_enable             = false;
+    bool log_enable                     = false;
+    bool http_watch_enable              = false;
     // 压缩发送总开关（server.conf [default] send_compress_enable，缺键=开启）：
     // 0/f/F 时在 http1loop / http2loop 入口（路由预查之前）清掉 peer->state.br/gzip，
     // 整条请求链路（含静态 L1 codec 槽/源旁兄弟/L2/进程内压缩）只发原文。
