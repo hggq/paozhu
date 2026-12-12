@@ -196,6 +196,8 @@ class httpserver
                                                      std::shared_ptr<http2parse> parser);
     // 共用：WS / MQTT client / Socket client —— 单环顺序写
     asio::awaitable<void> ring_client_send_loop(std::shared_ptr<client_session> peer_session);
+    // HTTP/1 peer 队列的唯一 writer：一次写一个 peer 的完整 output。
+    asio::awaitable<void> ring_send_http1_loop(std::shared_ptr<client_session> peer_session);
 
     // MQTT 全局分发协程：扫 mqtt_sessions 清单，把有挂起帧的会话按 FIFO 回灌发送环。
     // 全部排空即退出并置 mqtt_sender_need_spawn，由 websocket_loop 每秒拍重新 spawn。
