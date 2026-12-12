@@ -10704,13 +10704,13 @@ void httpserver::httpwatch()
 
     DEBUG_LOG("httpwatch run");
 
-    // 跑分模式 benchmark mode
+
 if(!http_watch_enable)
 {
     //压力测试时候关闭异常检测，以免把压力测试流量当异常然后自杀进程。
     for (;;)
     {
-        std::this_thread::sleep_for(std::chrono::seconds(5));
+        std::this_thread::sleep_for(std::chrono::seconds(10));
         if (isstop)
         {
             return;

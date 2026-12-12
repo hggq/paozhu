@@ -479,6 +479,7 @@ class httpserver
     bool static_file_enable             = false;
     bool log_enable                     = false;
     bool http_watch_enable              = false;
+    bool block_ip_enable                = false;
     // 压缩发送总开关（server.conf [default] send_compress_enable，缺键=开启）：
     // 0/f/F 时在 http1loop / http2loop 入口（路由预查之前）清掉 peer->state.br/gzip，
     // 整条请求链路（含静态 L1 codec 槽/源旁兄弟/L2/进程内压缩）只发原文。
