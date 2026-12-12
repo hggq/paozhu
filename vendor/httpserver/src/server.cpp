@@ -4222,12 +4222,12 @@ if(log_enable){
 
                     co_return first_frame_len;
                 }
-
+#ifdef BLOCK_HOST_ENABLE
                 if (hook_host_http1(peer))
                 {
                     co_return 3;
                 }
-
+#endif
                 if (peer->state.websocket)
                 {
                     if (peer->pathinfos.size() == 0)
@@ -4499,11 +4499,14 @@ if(log_enable)
                 if (stream_ptr->socket_session == nullptr)
                     stream_ptr->socket_session = peer_session;
 
+#ifdef BLOCK_HOST_ENABLE
                 if (hook_host_http2(stream_ptr))
                 {
                     error_state = 1;
                     break;
                 }
+#endif
+
 if(log_enable)
 {
                 if (stream_ptr->server_port == 0)
@@ -6960,11 +6963,14 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
 
         // 握手阶段就失败的连接不计入流量：很多异常连接止步于 TLS 握手，不算真实业务负载
         total_count++;
+
+#ifdef BLOCK_IP_ENABLE        
         if (check_blockip(peer_session))
         {
             peer_session->stop();
             co_return;
         }
+#endif
 
         if (peer_session->_cache_data == nullptr)
         {

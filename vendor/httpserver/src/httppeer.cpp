@@ -985,9 +985,9 @@ int httppeer::prefetch_routing()
 
     // 第一道：带点的 URL 先看盘。文件还在有效期内就一次表都不查，直接让位 get_fileinfo() 发文件；
     // 已过期或盘上没有（含目录）才继续查表，命中的注册名走动态链重生成。
-    // sitepath 为空（连 [default] 都没写静态根）时无盘可查；跑分构建（-DENABLE_BENCHMARK=ON）整段不进，
+    // sitepath 为空（连 [default] 都没写静态根）时无盘可查;
     // 不背这次 stat：注册路由直接赢。
-#ifndef BENCHMARK
+#ifdef DISK_FILE_FIRST
     serverconfig &sysconfigpath = getserversysconfig();
     site_host_info_t *siteinfo =
         host_index < sysconfigpath.sitehostinfos.size() ? &sysconfigpath.sitehostinfos[host_index] : nullptr;

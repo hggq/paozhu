@@ -892,23 +892,23 @@ bool serverconfig::loadserverglobalconfig()
     // log_enable：请求日志开关，缺键按关闭处理（老部署默认不写盘）。
     // Explicit 1/T/t 开启，其余（含 0/f/F 或缺键）关闭。
     if (map_value["default"]["log_enable"].size() > 0 &&
-        (map_value["default"]["log_enable"][0] == '1' ||
-         map_value["default"]["log_enable"][0] == 'T' ||
-         map_value["default"]["log_enable"][0] == 't'))
+        (map_value["default"]["log_enable"][0] == '0' ||
+         map_value["default"]["log_enable"][0] == 'F' ||
+         map_value["default"]["log_enable"][0] == 'f'))
     {
-        log_enable = true;
+        log_enable = false;
     }
     else
     {
-        log_enable = false;
+        log_enable = true;
     }
 
     // http_watch_open：httpwatch 定时任务总开关，缺键按开启处理（老部署默认启动）。
     // Explicit 0/f/F 关闭，其余（含 1/T/t 或缺键）开启。
     if (map_value["default"]["http_watch_open"].size() > 0 &&
         (map_value["default"]["http_watch_open"][0] == '0' ||
-         map_value["default"]["http_watch_open"][0] == 'f' ||
-         map_value["default"]["http_watch_open"][0] == 'F'))
+         map_value["default"]["http_watch_open"][0] == 'F' ||
+         map_value["default"]["http_watch_open"][0] == 'f'))
     {
         http_watch_enable = false;
     }
