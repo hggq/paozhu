@@ -604,10 +604,10 @@ inline bool static_mem_warmup_compressed_both(
     return static_mem_load_sibling_business_both(entry, path, st);
 }
 
-// ==== 运行时版（server HTTP1/HTTP2）：框架默认 L2 优先，源旁兜底 ====
-// 调用方已先查源文件（raw L1）。这里按 L1 codec 槽 → L2 temp/statichtml →
-// 源旁 .br/.gz 的顺序找压缩体，最后才回退进程内压缩。两个来源都挂 L1 codec 槽。
-// Runtime version: L2 disk cache (temp/statichtml) first, then source-side.
+// ==== 运行时版（server HTTP1/HTTP2）：源旁兄弟文件优先，L2 兜底 ====
+// 调用方已先查源文件（raw L1）。这里按 L1 codec 槽 → 源旁 .br/.gz →
+// L2 temp/statichtml 的顺序找压缩体，最后才回退进程内压缩。两个来源都挂 L1 codec 槽。
+// Runtime version: source-side sibling first, then L2 disk cache (temp/statichtml).
 inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
     std::shared_ptr<const static_mem_entry> &entry,
     const std::string &path, const struct stat &st, bool want_br,
@@ -632,9 +632,26 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
         }
     }
 
-    // 来源 1：框架默认 L2 磁盘缓存 temp/statichtml/<hash>.<size>_<mtime>.[br|gzip]
+    // 来源 1：源旁兄弟文件（运维预压产物优先，直接 stat 源目录旁）。
+    // 只吃 ≤STATIC_MEM_MAX_FILE_SIZE 的压缩体属框架设计（用户裁定 2026-12-10）：
+    // 更大的源旁预压产物刻意忽略，回退进程内压缩落 L2 后由流式路命中，一次代价。
+    const std::string sib_path = want_br ? path + ".br" : path + ".gz";
+    struct stat sib_st {};
+    if (::stat(sib_path.c_str(), &sib_st) == 0 && mem_st_isreg(sib_st) &&
+        sib_st.st_size > 0 &&
+        static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
+    {
+        std::string body;
+        if (static_mem_read_file(sib_path, sib_st, body) &&
+            static_cache_compressed_body_intact(body, want_br,
+                                                static_cast<std::uint64_t>(st.st_size)))
+            return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
+                           : static_mem_attach_gzip(entry, path, st, std::move(body));
+    }
+
+    // 来源 2：框架 L2 磁盘缓存 temp/statichtml/<hash>.<size>_<mtime>.[br|gzip]（源旁 miss 兜底）
     // 超过内存上限的 L2 文件不读进 L1（交给 compress 的 fp 流式命中），但要通过
-    // l2_existed_but_too_big 告诉调用方：它不是“不存在”，compress 不能跳过 exists。
+    // l2_existed_but_too_big 告诉调用方：它不是“不存在”，compress 不能跳过 exists（源旁 miss 后兜底）。
     if (!l2_sibling_path.empty())
     {
         struct stat l2_st {};
@@ -654,30 +671,13 @@ inline std::shared_ptr<const std::string> static_mem_load_sibling_runtime(
                 *l2_existed_but_too_big = true;
         }
     }
-
-    // 来源 2：源旁兄弟文件（L2 miss 后再查，运维预压产物兜底）。
-    // 只吃 ≤STATIC_MEM_MAX_FILE_SIZE 的压缩体属框架设计（用户裁定 2026-12-10）：
-    // 更大的源旁预压产物刻意忽略，回退进程内压缩落 L2 后由流式路命中，一次代价。
-    const std::string sib_path = want_br ? path + ".br" : path + ".gz";
-    struct stat sib_st {};
-    if (::stat(sib_path.c_str(), &sib_st) == 0 && mem_st_isreg(sib_st) &&
-        sib_st.st_size > 0 &&
-        static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
-    {
-        std::string body;
-        if (static_mem_read_file(sib_path, sib_st, body) &&
-            static_cache_compressed_body_intact(body, want_br,
-                                                static_cast<std::uint64_t>(st.st_size)))
-            return want_br ? static_mem_attach_br(entry, path, st, std::move(body))
-                           : static_mem_attach_gzip(entry, path, st, std::move(body));
-    }
     return nullptr;
 }
 
 // ==== 运行时双 codec API（当前无调用方，保留）====
 // 框架请求路径目前按 Accept-Encoding 每次只取一个 codec，走单 codec 版
 // static_mem_load_sibling_runtime()。本函数保留为未来批量双栈预热/诊断接口：
-// 顺序与单 codec 版一致（L1 双槽 → L2 → 源旁），超过 STATIC_MEM_MAX_FILE_SIZE
+// 顺序与单 codec 版一致（L1 双槽 → 源旁 → L2），超过 STATIC_MEM_MAX_FILE_SIZE
 // 的 L2 文件不读入内存；若调用方随后进入 http2_co_send_compress()，请使用默认的
 // l2_already_missed=false，让大 L2 的 fp 流式命中仍然生效；也可用新增的
 // l2_existed_but_too_big 出参显式传给 compress 的取反值。
@@ -710,7 +710,22 @@ inline bool static_mem_load_sibling_both_runtime(
         const std::string &l2_path = want_br ? l2_br_path : l2_gz_path;
 
         bool found = false;
-        // 来源 1：框架默认 L2（超过内存上限的不读入，交给调用方 fp 流式命中）
+        // 来源 1：源旁兄弟文件（优先直接 stat 源目录旁）
+        if (!found)
+        {
+            const std::string sib_path = want_br ? path + ".br" : path + ".gz";
+            struct stat sib_st {};
+            if (::stat(sib_path.c_str(), &sib_st) == 0 && mem_st_isreg(sib_st) &&
+                sib_st.st_size > 0 &&
+                static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
+            {
+                if (static_mem_read_file(sib_path, sib_st, slot) &&
+                    static_cache_compressed_body_intact(slot, want_br,
+                                                        static_cast<std::uint64_t>(st.st_size)))
+                    found = true;
+            }
+        }
+        // 来源 2：框架 L2（源旁 miss 兜底；超过内存上限的不读入，交给调用方 fp 流式命中）
         if (!l2_path.empty())
         {
             struct stat l2_st {};
@@ -726,21 +741,6 @@ inline bool static_mem_load_sibling_both_runtime(
                 }
                 else if (l2_existed_but_too_big)
                     *l2_existed_but_too_big = true;
-            }
-        }
-        // 来源 2：源旁兄弟文件（L2 miss 时兜底）
-        if (!found)
-        {
-            const std::string sib_path = want_br ? path + ".br" : path + ".gz";
-            struct stat sib_st {};
-            if (::stat(sib_path.c_str(), &sib_st) == 0 && mem_st_isreg(sib_st) &&
-                sib_st.st_size > 0 &&
-                static_cast<std::size_t>(sib_st.st_size) <= STATIC_MEM_MAX_FILE_SIZE)
-            {
-                if (static_mem_read_file(sib_path, sib_st, slot) &&
-                    static_cache_compressed_body_intact(slot, want_br,
-                                                        static_cast<std::uint64_t>(st.st_size)))
-                    found = true;
             }
         }
         if (found)
