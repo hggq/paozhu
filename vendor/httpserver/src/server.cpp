@@ -10705,7 +10705,7 @@ void httpserver::httpwatch()
     DEBUG_LOG("httpwatch run");
 
     // 跑分模式 benchmark mode
-if(http_watch_enable)
+if(!http_watch_enable)
 {
     //压力测试时候关闭异常检测，以免把压力测试流量当异常然后自杀进程。
     for (;;)
