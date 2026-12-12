@@ -1489,6 +1489,59 @@ asio::awaitable<unsigned int> client_session::async_http2_send_data_payload(
     co_return static_cast<unsigned int>(accepted);
 }
 
+// H1 responses are queued on the same per-connection ring used by the
+// WebSocket/MQTT/raw-socket paths.  The ring has a single consumer, so
+// response ordering is preserved while the request coroutine can continue
+// parsing the next pipelined request instead of waiting for the socket.
+// When the ring is full, park on the same continuation slot that the plain
+// ring consumer uses; the consumer wakes it after advancing head_/bytes.
+// No timer is involved, so the idle path pays nothing.
+static asio::awaitable<size_t> h1_wait_send_space(std::shared_ptr<client_session> self,
+                                                    asio::use_awaitable_t<> h = {})
+{
+    auto initiate = [](asio::detail::awaitable_handler<asio::any_io_executor, size_t> &&handler,
+                       std::shared_ptr<client_session> in_session) mutable
+    {
+        {
+            std::unique_lock lk(in_session->wake_ring_consumer_mutex);
+            in_session->user_code_handler_call.push_back(std::move(handler));
+        }
+        bool ready = false;
+        {
+            std::unique_lock lk(in_session->send_ring_queue->send_mutex);
+            auto *q = in_session->send_ring_queue.get();
+            ready = in_session->isclose.load(std::memory_order_acquire) ||
+                    in_session->iserror.load(std::memory_order_acquire) ||
+                    (q->has_size() < q->capacity_ - 1 &&
+                     q->bytes.load(std::memory_order_relaxed) < SEND_RING_BYTE_LIMIT);
+        }
+        if (ready)
+        {
+            in_session->wake_ring_consumer();
+        }
+    };
+    return asio::async_initiate<asio::use_awaitable_t<>, void(size_t)>(initiate, h, self);
+}
+
+static asio::awaitable<unsigned int> h1_queue_write(std::shared_ptr<client_session> self,
+                                                     std::string_view msg)
+{
+    if (msg.empty())
+    {
+        co_return 0;
+    }
+    while (!self->post_write(msg))
+    {
+        if (self->isclose.load(std::memory_order_acquire) ||
+            self->iserror.load(std::memory_order_acquire))
+        {
+            co_return 0;
+        }
+        co_await h1_wait_send_space(self);
+    }
+    co_return static_cast<unsigned int>(msg.size());
+}
+
 asio::awaitable<unsigned int> client_session::async_send_writer(const unsigned char *buffer, unsigned int buffersize,
                                                                  std::shared_ptr<httppeer> peer)
 {
@@ -1496,6 +1549,11 @@ asio::awaitable<unsigned int> client_session::async_send_writer(const unsigned c
     if (isclose)
     {
         co_return 0;
+    }
+    if (httpv == 1 && send_ring_queue && buffersize <= SEND_RING_BYTE_LIMIT)
+    {
+        co_return co_await h1_queue_write(
+            self, std::string_view(reinterpret_cast<const char *>(buffer), buffersize));
     }
     if (httpv == 2)
     {
@@ -1549,6 +1607,10 @@ asio::awaitable<unsigned int> client_session::async_send_writer(std::string_view
     {
         co_return 0;
     }
+    if (httpv == 1 && send_ring_queue && msg.size() <= SEND_RING_BYTE_LIMIT)
+    {
+        co_return co_await h1_queue_write(self, msg);
+    }
     if (httpv == 2)
     {
         co_return co_await async_http2_send_content_frame(msg, peer);
@@ -1600,6 +1662,21 @@ asio::awaitable<unsigned int> client_session::async_send_writer(std::string_view
     {
         co_return 0;
     }
+    if (httpv == 1 && send_ring_queue &&
+        head.size() + body.size() <= SEND_RING_BYTE_LIMIT)
+    {
+        const auto head_sent = co_await h1_queue_write(self, head);
+        if (head.size() != 0 && head_sent == 0)
+        {
+            co_return 0;
+        }
+        const auto body_sent = co_await h1_queue_write(self, body);
+        if (body.size() != 0 && body_sent == 0)
+        {
+            co_return 0;
+        }
+        co_return static_cast<unsigned int>(head_sent + body_sent);
+    }
     try
     {
         if (head.size() == 0 && body.size() == 0)
@@ -1648,6 +1725,10 @@ asio::awaitable<unsigned int> client_session::async_send_writer(const std::strin
     if (isclose)
     {
         co_return 0;
+    }
+    if (httpv == 1 && send_ring_queue && msg.size() <= SEND_RING_BYTE_LIMIT)
+    {
+        co_return co_await h1_queue_write(self, msg);
     }
     if (httpv == 2)
     {
