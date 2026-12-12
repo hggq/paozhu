@@ -4299,6 +4299,8 @@ if(log_enable){
                     co_return 3;
                 }
 
+if(http_watch_enable)
+{                
                 // 一条连接累计应答到这么多请求就关连接；压测档不启用，
                 // 否则单连接打满会周期性断连、压测数据不可比。
                 // single_link_count 初值是 1、在本轮应答完之后才自增，所以这里到 N 就是第 N 条。
@@ -4306,13 +4308,14 @@ if(log_enable){
                 {
                     co_return 3;
                 }
-
+                single_link_count++;
+}
                 // clear() 会把 readoffset 归零，先记下本次解析真正吃掉的字节数
                 unsigned int consumed = http1pre->readoffset;
                 http1pre->clear();
                 peer->clear();
                 peer_session->time_limit.store(timeid());
-                single_link_count++;
+                
                 // 同一个包里没被吃掉的字节，是本条连接的下一条请求：read_some 固定从下标 0
                 // 写，不搬到头部就被覆盖，那条请求既不响应也不报错、连接一直挂着。
                 // 搬过去后下一轮的 if (readnum == 0) 不成立，先解析这段残留，解析完再决定读不读。
@@ -4703,7 +4706,8 @@ if(log_enable)
                 break;
             }
 
-
+if(http_watch_enable)
+{
             if (http2pre->steam_count > CONST_HTTP2_MAX_STREAMS)
             {
                 DEBUG_LOG("client http2 > 2024 stream close ");
@@ -4711,7 +4715,7 @@ if(log_enable)
                 co_await peer_session->async_send_goway(http2pre->max_client_stream_id, 0);
                 break;
             }
-
+}
             // 只有整块读完才允许下一轮 read_some 覆盖 _cache_data（它从下标 0 写，
             // 未解析的尾部一旦被覆盖就永久丢帧）；留着尾巴就接着从 offsetnum 解。
             if (offsetnum >= readnum)
@@ -4740,25 +4744,33 @@ if(log_enable)
 // 原先在 clientpeerfun 里重复了两遍，收敛到这里。
 void httpserver::log_client_first_error(std::shared_ptr<client_session> peer_session, unsigned int readnum)
 {
-    std::string log_item;
-    log_item.push_back(0x20);
-    log_item.append(peer_session->client_ip);
-    log_item.push_back(0x20);
-    log_item.append(std::to_string(peer_session->client_port));
-    log_item.push_back(0x20);
+    if(log_enable)
+    {    
+        std::string log_item;
+        log_item.push_back(0x20);
+        log_item.append(peer_session->client_ip);
+        log_item.push_back(0x20);
+        log_item.append(std::to_string(peer_session->client_port));
+        log_item.push_back(0x20);
 
-    if (readnum < 128)
-    {
-        for (size_t i = 0; i < readnum; i++)
+        if (readnum < 128)
         {
-            log_item.push_back(peer_session->_cache_data[i]);
+            for (size_t i = 0; i < readnum; i++)
+            {
+                log_item.push_back(peer_session->_cache_data[i]);
+            }
         }
-    }
 
-    log_item.push_back('\n');
-    std::unique_lock<std::mutex> lock(log_mutex);
-    error_loglist.emplace_back(log_item);
-    lock.unlock();
+        log_item.push_back('\n');
+        std::unique_lock<std::mutex> lock(log_mutex);
+        error_loglist.emplace_back(log_item);
+        lock.unlock();
+    }
+    else
+    {
+        (void)peer_session;
+        (void)readnum;    
+    }
 }
 
 // HTTP/2 统一入口。
@@ -6959,9 +6971,10 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
             peer_session->stop();
             co_return;
         }
-
+if(rate_limit_status)
+{
         atomic_count live_count_guard(live_link_count);
-
+}
         unsigned int readnum = 0, client_type_num = 0;
 
         bool is_error = co_await peer_session->read_first(readnum);
