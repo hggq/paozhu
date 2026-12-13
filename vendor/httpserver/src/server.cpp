@@ -4223,7 +4223,7 @@ if(log_enable){
                     co_return first_frame_len;
                 }
 #ifdef BLOCK_HOST_ENABLE
-                if (hook_host_http1(peer))
+                if (check_host_enable && hook_host_http1(peer))
                 {
                     co_return 3;
                 }
@@ -4500,7 +4500,7 @@ if(log_enable)
                     stream_ptr->socket_session = peer_session;
 
 #ifdef BLOCK_HOST_ENABLE
-                if (hook_host_http2(stream_ptr))
+                if (check_host_enable && hook_host_http2(stream_ptr))
                 {
                     error_state = 1;
                     break;
@@ -6965,7 +6965,7 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
         total_count++;
 
 #ifdef BLOCK_IP_ENABLE        
-        if (check_blockip(peer_session))
+        if (block_ip_enable && check_blockip(peer_session))
         {
             peer_session->stop();
             co_return;

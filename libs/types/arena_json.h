@@ -14,6 +14,8 @@ struct arena_rating_t
     int count = 0;
 };
 
+// total 是 per-request 计算字段（price * qty * m），dataset.json 里不存在，
+// handler 里原地写 thread_local 后再 encode。
 //@reflect json to_json from_json view(total)
 struct arena_item_t
 {
@@ -28,6 +30,29 @@ struct arena_item_t
     // Per-request computed field: price * quantity * multiplier.
     // Not present in dataset.json; decode leaves it at 0, caller fills it before encode.
     long long total = 0;
+};
+
+//@reflect json to_json
+struct arena_item_out_t
+{
+    int id = 0;
+    std::string_view name;
+    std::string_view category;
+    int price = 0;
+    int quantity = 0;
+    bool active = false;
+    std::vector<std::string> *tags;
+    arena_rating_t rating;
+    // Per-request computed field: price * quantity * multiplier.
+    // Not present in dataset.json; decode leaves it at 0, caller fills it before encode.
+    long long total = 0;
+};
+
+//@reflect json to_json
+struct arena_response_out_t
+{
+    std::vector<arena_item_t *> items;
+    int count = 0;
 };
 
 //@reflect json to_json from_json
@@ -77,6 +102,16 @@ struct fortune_row
 {
     int id = 0;
     std::string message;
+};
+
+// 零拷贝行视图：用于 sort / 渲染，message 是 string_view 指向 fortune_row::message。
+// sort 时比较/swap 都是指针级，不深拷贝 std::string。
+// Zero-copy row view for sort/render: message is a string_view pointing into
+// fortune_row::message. Sort compares and swaps at pointer level, no deep copy.
+struct fortune_view
+{
+    long long id = 0;
+    std::string_view message;
 };
 
 }  // namespace http
