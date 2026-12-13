@@ -18,7 +18,7 @@ namespace http
     // Level is set by PAOZHU_BROTLI_DYNAMIC_QUALITY / _LGWIN in common/cost_define.h (override with -D).
     bool brotli_encode_dynamic(const std::string &data, std::string &out_data);
 
-    bool brotli_encode(const std::string &data, std::string &out_data);
+    bool brotli_encode(const std::string &data, std::string &out_data, int quality = 11);
     bool brotli_decode(const std::string &data, std::string &out_data);
 
     bool brotli_encode(const std::string &data, std::string &out_data,unsigned char *buffer,unsigned int buffer_size);

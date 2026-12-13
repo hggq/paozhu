@@ -77,12 +77,14 @@ namespace http
         return true;
     }
 
-    bool brotli_encode(const std::string &data, std::string &out_data)
+    bool brotli_encode(const std::string &data, std::string &out_data, int quality)
     {
         std::array<unsigned char, 2048> buffer;
         auto instance = BrotliEncoderCreateInstance(nullptr, nullptr, nullptr);
         if (!instance)
             return false;
+        // quality 0-11, 1=最快, 11=最佳压缩
+        BrotliEncoderSetParameter(instance, BROTLI_PARAM_QUALITY, static_cast<uint32_t>(quality));
 
         size_t available_in = data.length(), available_out = buffer.size();
         const unsigned char *next_in = reinterpret_cast<const unsigned char *>(data.c_str());
