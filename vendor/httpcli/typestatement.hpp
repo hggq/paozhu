@@ -1575,7 +1575,6 @@ static constexpr struct jr_esc_tab_t
             bool dec_ok = jr_dec_type_known(bare);
             // std::string_view 和指针字段暂不做 decode（decode 还没支持这两种），只查 encode
             bool is_string_view = (bare == "std::string_view");
-            bool ptr_field_seen = (bare != c.type);   // 原类型有 * 被剥掉 → 是指针
 
             if (enc_ok && (dec_ok || is_string_view))
             {

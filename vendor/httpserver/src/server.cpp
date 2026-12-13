@@ -8877,7 +8877,12 @@ void httpserver::setupAcceptor(asio::ip::tcp::acceptor &acceptor,
 
     acceptor.bind(endpoint, ec);
     if (!ec)
-        acceptor.listen(asio::socket_base::max_listen_connections, ec);
+        // listen() 的 backlog 参数在内核里被存成 16 位无符号整数（Linux/FreeBSD/macOS），
+        // 最大值 65535。传 65536 会溢出截断成 0 —— 导致队列长度为 0 或 1，灾难性。
+        // 这里写 65535（16 位 max），实际上限由内核 SOMAXCONN 决定（部署时 sysctl 调）。
+        // 注：asio::socket_base::max_listen_connections = SOMAXCONN，macOS/Linux 默认 128，
+        // 在生产机器上太小，必须写死足够大的值让内核 clamp。
+        acceptor.listen(65535, ec);
     if (ec)
         fail();
 }
