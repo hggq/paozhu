@@ -90,7 +90,9 @@ void connection::close()
 {
     if (stopped || closing)
         return;
-    if (tls && streams.empty() && !failure && shutdown_timeout.count() > 0)
+    // A peer that sent GOAWAY may stop reading after its final response.
+    // Only initiate a new close exchange when retiring a reusable connection.
+    if (tls && !retiring && streams.empty() && !failure && shutdown_timeout.count() > 0)
     {
         retiring = true;
         closing.emplace(executor, shutdown_timeout);
