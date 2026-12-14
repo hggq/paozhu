@@ -1,5 +1,6 @@
 #pragma once
 
+#include "http2_frame.h"
 #include <cstdint>
 #include <string_view>
 
@@ -31,6 +32,8 @@ inline bool can_grow(std::int64_t window, std::uint32_t increment)
 
 inline std::uint32_t setting_error(std::uint16_t id, std::uint32_t value)
 {
+    if (id == 2 && value != 0) // RFC 9113 §6.5.2, received from a server
+        return 1;
     if (id == 4 && value > 0x7fffffffu)
         return 3; // FLOW_CONTROL_ERROR
     if (id == 5 && (value < 16384 || value > 16777215))
@@ -62,4 +65,30 @@ inline bool integer(std::string_view data, unsigned int &offset, unsigned int pr
     }
     return false;
 }
+
+std::string u32(std::uint32_t value);
+std::string frame(std::uint8_t type, std::uint8_t flags, std::uint32_t sid, std::string_view payload = {});
+
+using headers = std::vector<std::pair<std::string, std::string>>;
+bool valid_field(std::string_view name, std::string_view value);
+
+class encoder
+{
+  public:
+    void resize(std::uint32_t size);
+    std::string encode(const headers &fields);
+
+  private:
+    hpack_enc_table table;
+};
+
+class decoder
+{
+  public:
+    // A failed decode invalidates the compression context for the entire connection.
+    bool decode(std::string_view block, headers &fields);
+
+  private:
+    hpack_enc_table table;
+};
 } // namespace http::h2

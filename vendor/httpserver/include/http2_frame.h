@@ -286,6 +286,8 @@ struct hpack_enc_table
     unsigned int pending_size_update = 0;
     bool size_update_pending         = false;
 
+    void emit_size_update(std::string &out);
+
     // 全匹配返回索引（62+位置）；仅 name 匹配经 out_name_index 返回索引；都没有返回 0。
     unsigned int find(const std::string &name, const std::string &value, unsigned int &out_name_index) const
     {
