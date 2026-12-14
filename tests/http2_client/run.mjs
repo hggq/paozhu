@@ -56,7 +56,7 @@ async function run(mode, tls) {
     });
     const large = Buffer.alloc(256 * 1024, 'b');
     const upload = Buffer.alloc(256 * 1024, 'a');
-    let firstReply, resumeFile, sendSmall, finishHeld, resetCode;
+    let firstReply, resumeFile, sendSmall, held, resetCode;
     function releaseUpload() {
         if (sendSmall && resumeFile) {
             sendSmall();
@@ -86,12 +86,16 @@ async function run(mode, tls) {
         if (path === '/reset') return stream.close(constants.NGHTTP2_CANCEL);
         if (path === '/close') return session.destroy();
         if (path === '/hold/a' || path === '/hold/b') {
-            stream.respond({ ':status': 200, 'content-type': 'text/plain' });
-            if (path === '/hold/a') stream.on('close', () => { resetCode = stream.rstCode; });
-            else finishHeld = () => stream.end(path);
+            stream.respond({ ':status': 200, 'content-type': 'text/event-stream' });
+            if (path === '/hold/a') stream.on('close', () => {
+                resetCode = stream.rstCode;
+                // Node can reject HEADERS processed with RST_STREAM before its close event.
+                held.write('data: reset\n\n');
+            });
+            else held = stream;
             return;
         }
-        if (path === '/resume') finishHeld();
+        if (path === '/resume') held.end('data: resumed\n\n');
         if (path === '/stall') return;
         if (path === '/events') {
             stream.respond({ ':status': 200, 'content-type': 'text/event-stream' });

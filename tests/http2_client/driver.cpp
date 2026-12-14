@@ -227,10 +227,17 @@ struct run
             auto a = c.create_stream();
             auto b = c.create_stream();
             asio::steady_timer ready(co_await asio::this_coro::executor, steady_clock::time_point::max());
+            asio::steady_timer reset_seen(ready.get_executor(), steady_clock::time_point::max());
             int headers = 0;
             a.get("/hold/a").onheader = b.get("/hold/b").onheader = [&](const char *, unsigned, unsigned) {
                 if (++headers == 2) ready.expires_at(steady_clock::now());
                 return false;
+            };
+            std::vector<std::string> events;
+            b.request().async_on_sse_event = [&](std::string &data, std::shared_ptr<http::client>) -> awaitable<void> {
+                events.push_back(data);
+                reset_seen.expires_at(steady_clock::now());
+                co_return;
             };
             auto wait_for_slot = [&]() -> awaitable<void> {
                 co_await ready.async_wait(asio::as_tuple(asio::use_awaitable));
@@ -240,6 +247,7 @@ struct run
                 if (queued.ec != asio::error::timed_out)
                     throw std::runtime_error("queued timeout: " + queued.error_msg);
                 a.cancel();
+                co_await reset_seen.async_wait(asio::as_tuple(asio::use_awaitable));
                 auto resumed = c.create_stream();
                 resumed.get("/resume");
                 co_await resumed.async_send();
@@ -248,7 +256,8 @@ struct run
                                              " HTTP " + std::to_string(resumed.page.code) + " " + resumed.page.content);
             };
             co_await (a.async_send() && b.async_send() && wait_for_slot());
-            if (a.ec != asio::error::operation_aborted || b.ec || b.page.content != "/hold/b")
+            if (a.ec != asio::error::operation_aborted || b.ec ||
+                events != std::vector<std::string>{"data: reset", "data: resumed"})
                 throw std::runtime_error("cancel affected another stream");
         }
 
