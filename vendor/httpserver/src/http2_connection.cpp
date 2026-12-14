@@ -207,8 +207,8 @@ void connection::open_streams()
             if (name == ":method")
                 s.no_body = value == "HEAD";
             else if (name == "content-length")
-                std::from_chars(value.data(), value.data() + value.size(), s.upload_remaining);
-        s.sending = s.upload_remaining != 0;
+                std::from_chars(value.data(), value.data() + value.size(), s.upload_remaining.emplace());
+        s.sending = s.req->read_body && s.upload_remaining != 0;
         // Commit encoder mutations and the entire CONTINUATION chain together.
         const auto block = encode_table.encode(s.req->headers);
         std::string_view remaining(block);
@@ -243,14 +243,15 @@ void connection::upload()
             reset(id, internal, callback_error());
             continue;
         }
-        if (chunk.empty() || chunk.size() > n || chunk.size() > s.upload_remaining)
+        if (chunk.size() > n || (s.upload_remaining && (chunk.empty() || chunk.size() > *s.upload_remaining)))
         {
             reset(id, internal, asio::error::message_size);
             continue;
         }
         last_upload = id;
-        s.upload_remaining -= chunk.size();
-        s.sending = s.upload_remaining != 0;
+        if (s.upload_remaining)
+            *s.upload_remaining -= chunk.size();
+        s.sending = !chunk.empty() && s.upload_remaining != 0;
         send_window -= static_cast<std::int64_t>(chunk.size());
         s.send_window -= static_cast<std::int64_t>(chunk.size());
         output += frame(data_type, s.sending ? 0 : 1, id, chunk);

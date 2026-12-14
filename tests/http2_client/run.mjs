@@ -86,12 +86,13 @@ async function run(mode, tls) {
             if (path === '/goaway') session.goaway(constants.NGHTTP2_NO_ERROR, stream.id);
             stream.end(body);
         }
-        if (path === '/upload') {
+        if (path === '/upload' || path === '/window') {
             const chunks = [];
             stream.on('data', chunk => chunks.push(chunk));
             stream.on('end', () => {
                 const body = Buffer.concat(chunks);
-                if (headers[':method'] !== 'POST' || !upload.equals(body)) problems.push('upload mismatch');
+                const expected = path === '/window' ? upload.subarray(0, 65535) : upload;
+                if (headers[':method'] !== 'POST' || !expected.equals(body)) problems.push('upload mismatch');
                 reply(body);
             });
         } else if (path.startsWith('/echo/')) {

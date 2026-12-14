@@ -70,7 +70,7 @@ struct run
         std::stop_source stop;
         asio::steady_timer cancel(co_await asio::this_coro::executor);
         std::vector<std::string> events;
-        if (path == "/upload")
+        if (path == "/upload" || path == "/window")
             c.post(origin + path).set_body(expected);
         else
             c.get(origin + path);
@@ -84,7 +84,7 @@ struct run
             {
                 c.http2_stop = stop.get_token();
                 cancel.expires_after(100ms);
-                cancel.async_wait([stop](asio::error_code ec) { if (!ec) stop.request_stop(); });
+                cancel.async_wait([stop](asio::error_code ec) mutable { if (!ec) stop.request_stop(); });
             }
         }
         if (path == "/events")
@@ -176,6 +176,7 @@ struct run
             co_await batch(8, 8, "");
             if (mode != "check") co_return;
             co_await fetch("/unified");
+            co_await expect("/window", std::string(65535, 'a'));
             co_await expect("/upload", std::string(256 * 1024, 'a'));
             co_await expect("/events", "");
             co_await expect("/large", std::string(256 * 1024, 'b'));

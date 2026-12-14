@@ -549,6 +549,8 @@ asio::awaitable<void> client::async_negotiate()
                 have_length = true;
             }
         }
+        if (!senddata.empty() && !have_length)
+            req->headers.emplace_back("content-length", std::to_string(bytes));
         req->replayable = http2_retry && files.empty();
         upload_cursor upload{*this};
         if (!senddata.empty())
