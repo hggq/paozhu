@@ -12,9 +12,21 @@
 | `use_http1_first()` | http/1.1、h2 | HTTP/1.1 |
 | `use_http1()` | 仅 HTTP/1.1 | HTTP/1.1 |
 
-服务端可以选择声明列表中的第二项。TLS 握手成功但未选出 ALPN 时，允许 HTTP/1.1 的策略使用 HTTP/1.1。检查 `async_connect()` 的布尔结果或 `async_send()` 的 `ec`，再读取 `negotiated_protocol()`。实际协议为 `http::protocol::http1` 或 `http::protocol::h2`，尚未确定时为 `http::protocol::none`。h2c 同样返回 `h2`。
+同步和异步 HTTPS 默认都优先声明 h2。服务端可以选择列表中的第二项。客户端在 TLS 握手成功后立即读取 ALPN，直接在同一连接上使用选定的协议。探测无需额外连接、请求或帧。选中 h2 后，客户端按 HTTP/2 要求发送连接前言和 SETTINGS，再根据实际请求生成请求帧。
 
-迁移时将 `http1_only = true` 改为 `use_http1()`，将 `http2_only = true` 按 URL 分别改为 `use_h2()` 或 `use_h2c()`。同步 `send()` 仅支持 HTTP/1.1。
+检查 `connect()` 或 `async_connect()` 的布尔结果，发送后检查 `send()` 或 `async_send()` 的 `ec`。成功后可读取下表中的两个 `http::protocol` 值。响应状态码由 `get_status()` 返回，正文可通过 `ref_body()` 访问。
+
+| 连接情况 | `alpn_protocol()` 服务端选择 | `negotiated_protocol()` 实际协议 |
+|---|---|---|
+| TLS 选中 h2 | `h2` | `h2` |
+| TLS 选中 http/1.1 | `http1` | `http1` |
+| TLS 未选出 ALPN，策略允许回退 | `none` | `http1` |
+| 明文 HTTP/1.1 | `none` | `http1` |
+| 明文 h2c（仅异步） | `none` | `h2` |
+
+同步 HTTPS 可直接调用 `send()`，也可先用 `connect()` 固定连接，再在同一客户端上顺序调用 `send()`。异步建连后请使用 `async_send()`，避免阻塞连接所在的执行器。同步 HTTPS 使用独立执行器，回调中请勿阻塞或嵌套同步发送。
+
+迁移时将 `http1_only = true` 改为 `use_http1()`，将 `http2_only = true` 按 URL 分别改为 `use_h2()` 或 `use_h2c()`。
 
 ## 普通请求
 

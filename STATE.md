@@ -1,5 +1,9 @@
 # HTTP/2 客户端交接记录
 
+## TLS ALPN 集成
+
+本轮基线为 `5cdb5af9`。异步路径已有 TLS ALPN 与 HTTP/2 收发，同步 HTTPS 路径仅使用 HTTP/1.1。用户确认同步和异步都要覆盖。当前工作按[计划](PLAN.md)分工，验证范围见[协作约定](task-README-before.md)。下方数据来自本轮变更前的测试。
+
 ## 统一客户端实测结果
 
 Windows MSVC Release 已重新构建，客户端指南中的 C++ 示例通过 `/c` 编译，CTest 的 `http2_h` 测试通过 2/2。`node tests/http2_client/run.mjs bin/http2_client_driver.exe 8 4096` 通过全部场景，包括帧级流控实验。
