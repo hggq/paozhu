@@ -1,4 +1,3 @@
-<!-- source: 463-621 -->
 ### 4.7 Coroutine Controller Pattern
 
 Controllers can be written using C++20 coroutines for non‑blocking asynchronous I/O. The framework automatically detects the return type and dispatches accordingly.
@@ -157,11 +156,9 @@ Prepared path (values bound as parameters, see [§5.8](prepared.md#s5-8)) — ev
 `exec_update_fields()` has no async twin; use `async_exec_update("col1,col2")` instead.
 
 **Note**: Synchronous controllers (returning `std::string`) and coroutine controllers (returning `asio::awaitable<std::string>`) can coexist in the same project. The framework automatically selects the correct execution path based on the function signature.
-<!-- /source -->
 
 <a id="s5-12"></a>
 
-<!-- source: 1423-1446 -->
 ### 5.12 Asynchronous ORM Operations
 
 ```cpp
@@ -185,4 +182,3 @@ asio::awaitable<void> handle_request()
     co_await model.async_exec_insert();
 }
 ```
-<!-- /source -->

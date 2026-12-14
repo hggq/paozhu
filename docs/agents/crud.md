@@ -1,4 +1,3 @@
-<!-- source: 371-462 -->
 ### 4.6 Complete Controller Example
 
 ```cpp
@@ -90,4 +89,3 @@ std::string crud_delete(std::shared_ptr<httppeer> peer)
 }
 }
 ```
-<!-- /source -->

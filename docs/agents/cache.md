@@ -1,6 +1,5 @@
 <a id="s5-13"></a>
 
-<!-- source: 1447-1614 -->
 ### 5.13 Result Cache (`use_cache`, in-process)
 
 `vendor/httpserver/include/orm_cache.hpp`, plus the `use_cache` block copied into every
@@ -168,4 +167,3 @@ writes nothing back, so it cannot empty out the `record` store that `fetch()` re
 The named-key accessors above still throw by design.
 
 ---
-<!-- /source -->

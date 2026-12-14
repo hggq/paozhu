@@ -2,7 +2,6 @@ For raw statements in the query examples, see [§5.7](sql.md#s5-7).
 
 <a id="s5-3"></a>
 
-<!-- source: 850-915 -->
 ### 5.3 Basic ORM Queries
 
 A condition can be written three equivalent ways. Pick one per call chain; all three end
@@ -68,11 +67,9 @@ model.fetch();
 // Count
 unsigned int total = model.count();
 ```
-<!-- /source -->
 
 <a id="s5-4"></a>
 
-<!-- source: 916-949 -->
 ### 5.4 Parenthesis Grouping (Boolean Logic)
 
 `andsub()` and `orsub()` open a parenthesis and choose how it joins to what precedes it
@@ -106,11 +103,9 @@ world.exec_count();
 
 `clearWhere()` drops every accumulated condition (including group markers) so one model
 object can be reused for the next query.
-<!-- /source -->
 
 <a id="s5-5"></a>
 
-<!-- source: 950-1013 -->
 ### 5.5 Advanced ORM Queries
 
 ```cpp
@@ -174,11 +169,9 @@ The connection member name follows the dialect: `mysql_edit_conn`, `pg_edit_conn
 `sqlite_edit_conn` (all public on `orm::db_conn`). Binding the wrong type is a compile error,
 so a model can never attach to another engine's transaction. Passing an empty pointer is a
 no-op, so only call this after `begin_commit()` returned true.
-<!-- /source -->
 
 ### Query FAQ
 
-<!-- source: 2051-2058 -->
 **Q: A predicate the query DSL does not cover — how do I express it in `where()`?**  
 You cannot hand a SQL fragment to `where()`. Its first argument is a column name and the
 operator is a separate argument (`where("price", orm::wq::be, 100)`, or
@@ -186,9 +179,6 @@ operator is a separate argument (`where("price", orm::wq::be, 100)`, or
 `EXISTS`, expressions over several columns — run the statement verbatim through
 `orm::db_conn` ([§5.7](sql.md#s5-7)) with a custom `orm::Base` struct, and interpolate only values your
 code produced, not request data.
-<!-- /source -->
 
-<!-- source: 2065-2067 -->
 **Q: How can I debug SQL queries?**  
 Set `debug_enable = 1` in `server.conf`; ORM will log the generated SQL statements.
-<!-- /source -->

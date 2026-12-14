@@ -1,6 +1,5 @@
 <a id="s4-8"></a>
 
-<!-- source: 622-809 -->
 ### 4.8 Route Mask Code (`mask_code`) — the RBAC dispatch switch
 
 A registration entry can carry one `unsigned int`. Two things depend on it:
@@ -188,4 +187,3 @@ the mask and the handler prints it again. `/testcohandle` (`controller/src/test_
 carries no maskcode any more; it only demos coroutine dispatch.
 
 ---
-<!-- /source -->

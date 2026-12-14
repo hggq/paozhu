@@ -1,4 +1,3 @@
-<!-- source: 23-110 -->
 ## II. Directory Structure
 
 ```
@@ -86,10 +85,7 @@ paozhu/
 ├── CMakeLists.txt                 # CMake build configuration
 └── AGENTS.md                      # This document
 ```
-<!-- /source -->
 
 [Generated file ownership](../../AGENTS.md#generated-files)
 
-<!-- source: 115-117 -->
 ---
-<!-- /source -->

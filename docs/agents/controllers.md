@@ -1,10 +1,7 @@
-<!-- source: 212-213 -->
 ## IV. Controller Development Guidelines
-<!-- /source -->
 
 <a id="s4-1"></a>
 
-<!-- source: 214-321 -->
 ### 4.1 Controller File Structure
 
 ```cpp
@@ -112,9 +109,7 @@ client.files["field"]["tempfile"];  // Temporary file path
 client.get_sitepath();              // Get site path
 client.get_hosturl();               // Get host URL
 ```
-<!-- /source -->
 
-<!-- source: 1715-1735 -->
 ## VIII. Core API Reference
 
 ### 8.1 Request Object (httppeer)
@@ -135,9 +130,7 @@ client.get_hosturl();               // Get host URL
 | JSON output | `client.out_json()` | Output JSON response |
 | Client IP | `client.client_ip` | Get client IP |
 | SSL detection | `client.is_ssl()` | Whether HTTPS is used |
-<!-- /source -->
 
-<!-- source: 1984-1997 -->
 ### 10.1 Adding a New Controller
 
 1. Create one implementation file in `controller/src/` (e.g., `newfeature.cpp`) and
@@ -151,11 +144,9 @@ client.get_hosturl();               // Get host URL
    `file(GLOB_RECURSE ... CONFIGURE_DEPENDS)`, so a plain rebuild picks up the new file, refreshes
    the generated header and re-registers the routes.
 4. After changing a controller, rebuild; then the routes are live (e.g. `http://127.0.0.1/newfeature`).
-<!-- /source -->
 
 ### Controller FAQ
 
-<!-- source: 2068-2082 -->
 **Q: Do I have to write a header file for a new controller?**  
 No. A controller is one file: `controller/src/<name>.cpp` with `//@urlpath` comments. The build's
 codegen step (`paozhu_codegen`, running `bin/paozhu_pre`) writes the matching
@@ -170,4 +161,3 @@ text, the function's return type, the route mask and title (see [§4.8](routing.
 hand to "fix" a signature, its mtime only makes the next build overwrite it.
 
 ---
-<!-- /source -->

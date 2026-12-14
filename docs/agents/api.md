@@ -1,4 +1,3 @@
-<!-- source: 1736-1926 -->
 ### 8.2 ORM Chainable Query Methods
 
 Method names below are the ones defined in
@@ -189,4 +188,3 @@ every other method, leaves a latched `iserror` alone. After a **failed** `switch
 `error_msg`, so read it first.
 
 ---
-<!-- /source -->

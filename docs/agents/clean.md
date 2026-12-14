@@ -1,4 +1,3 @@
-<!-- source: 2124-2289 -->
 ## XIII. Clean Project Initialization
 
 After cloning the Paozhu framework from GitHub, you usually want to strip out the example business code and start with a clean scaffold that keeps the framework core plus the hello annotation. `./mini_project.sh` automates this six‑step flow (`./mini_project.sh --benchmark` appends the TechEmpower overlay); the steps below are what the script does, so the two stay checkable against each other.
@@ -164,4 +163,3 @@ Run `./bin/paozhu` and open `http://127.0.0.1/hello` — you should see "Hello w
 cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DENABLE_BENCHMARK=ON && make -j$(sysctl -n hw.ncpu)
 ```
 ---
-<!-- /source -->

@@ -1,4 +1,3 @@
-<!-- source: 1672-1712 -->
 ## VII. View Template Development
 
 ### 7.1 View Template Location
@@ -39,9 +38,7 @@ View templates are compiled into C++ source files in `viewsrc/` via the CLI tool
 ./bin/paozhu_cli view          # Incremental compilation
 ./bin/paozhu_cli view force    # Full compilation
 ```
-<!-- /source -->
 
-<!-- source: 322-370 -->
 ### 4.5 Themed Views (`theme_view`)
 
 `theme_view` is a view‑rendering method that supports multi‑theme / multi‑tenant setups. Unlike `view`, it automatically adds a path prefix based on the `themes` configuration of the current domain.
@@ -90,18 +87,14 @@ std::string themeUrl = peer->get_themeurl();  // Returns "/saas1/" or ""
 ```
 
 **Use cases**: Serving the same system to multiple tenants (SaaS) with different domains and theme template directories (e.g., `view/saas1/`, `view/saas2/`). Controllers use `theme_view` uniformly without caring about the specific theme name.
-<!-- /source -->
 
-<!-- source: 2006-2012 -->
 ### 10.3 Adding a New View
 
 1. Create an HTML template under `view/`.
 2. Use `<%c echo<<obj["var"].to_string(); %>` to output variables.
 3. Run `./bin/paozhu_cli view` to compile the view.
 4. Render it in controllers via `client.view()`.
-<!-- /source -->
 
-<!-- source: 1617-1626 -->
 ### 6.1 View Compilation
 
 ```bash
@@ -111,18 +104,13 @@ std::string themeUrl = peer->get_themeurl();  // Returns "/saas1/" or ""
 # Force recompile all views
 ./bin/paozhu_cli view force
 ```
-<!-- /source -->
 
 ### Template FAQ
 
-<!-- source: 2059-2064 -->
 **Q: What special tags does the view template support?**  
 - `<%c echo<<obj["variable"].to_string(); %>` – variable output
 - `<%c echo<<obj["variable"].as_string(); %>` – output text (escaped by default, no `raw` syntax)
 - `<%c cpp_code %>` – embed C++ code
 - `<%c include_sub("home/header",obj); %>` – include sub‑template
-<!-- /source -->
 
-<!-- source: 1713-1714 -->
 ---
-<!-- /source -->

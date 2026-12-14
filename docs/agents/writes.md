@@ -1,6 +1,5 @@
 <a id="s5-6"></a>
 
-<!-- source: 1014-1144 -->
 ### 5.6 ORM Data Manipulation
 
 ```cpp
@@ -131,4 +130,3 @@ schemas only. Like `remove()`, an empty `wheresql` falls back to the primary key
 ```cpp
 articles.where("aid", id).soft_remove();   // UPDATE article SET isdelete=1 WHERE aid = id
 ```
-<!-- /source -->

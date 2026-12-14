@@ -1,8 +1,5 @@
-<!-- source: 1982-1983 -->
 ## X. Development Workflow
-<!-- /source -->
 
-<!-- source: 2013-2029 -->
 ### 10.4 Building the Project
 
 ```bash
@@ -19,11 +16,9 @@ make -j$(nproc)
 ```
 
 ---
-<!-- /source -->
 
 <a id="sxii"></a>
 
-<!-- source: 2083-2123 -->
 ## XII. Technology Stack Dependencies
 
 ### Core Dependencies
@@ -64,4 +59,3 @@ make -j$(nproc)
 - `vendor/webpay/` – Payment integration
 
 ---
-<!-- /source -->

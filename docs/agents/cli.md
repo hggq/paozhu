@@ -1,10 +1,7 @@
-<!-- source: 1615-1616 -->
 ## VI. CLI Tool Usage
-<!-- /source -->
 
 For compilation and generation, see [view templates](views.md) and [ORM models](models.md).
 
-<!-- source: 1641-1671 -->
 ### 6.3 JSON Reflection Generation
 
 ```bash
@@ -35,4 +32,3 @@ For compilation and generation, see [view templates](views.md) and [ORM models](
 ```
 
 ---
-<!-- /source -->

@@ -1,4 +1,3 @@
-<!-- source: 118-211 -->
 ## III. Configuration File Reference
 
 ### 3.1 server.conf – Server Configuration
@@ -92,4 +91,3 @@ eab_hmac_key =             ; EAB HMAC Key
 ```
 
 ---
-<!-- /source -->

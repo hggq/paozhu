@@ -1,6 +1,5 @@
 <a id="s5-9"></a>
 
-<!-- source: 1300-1342 -->
 ### 5.9 LEFT JOIN / INNER JOIN
 
 `leftJoin<T>()` / `innerJoin<T>()` take the joined **model type**, then a `join*` chain
@@ -43,11 +42,9 @@ topic.fetch();
 ```
 
 `joinParAppend()` adds further `PARTITION BY` columns.
-<!-- /source -->
 
 <a id="s5-10"></a>
 
-<!-- source: 1343-1422 -->
 ### 5.10 Foreign Keys: oneXXX / manyXXX
 
 `paozhu_cli orm` reads the database's real single-column foreign keys and, for each
@@ -127,11 +124,9 @@ serializes the statements. That has three consequences you have to design around
 - The auto-increment id belongs to the session, so read it in the same submission as the
   write. The generated `insert()` / `save()` / `exec_insert*()` already do; do not hand
   an `INSERT` to `orm::db_conn` and then read `last_insert_rowid()` as a second call.
-<!-- /source -->
 
 ### Database FAQ
 
-<!-- source: 2042-2050 -->
 **Q: How do I switch between PostgreSQL and MySQL?**  
 You don't switch at runtime. Each generated model is bound to its `orm.conf` tag at
 code-generation time, so `orm::Fortune` can only ever talk to the MySQL `[default]`
@@ -140,4 +135,3 @@ tied to PostgreSQL and SQLite. To run on another engine, generate that tag with
 `./bin/paozhu_cli orm <tag>` and use its namespace; `dbtype` in `orm.conf` decides which
 client a *new* tag gets, and `./bin/paozhu_cli dbconvert <from> <to>` moves the data
 across.
-<!-- /source -->

@@ -1,6 +1,5 @@
 <a id="s5-8"></a>
 
-<!-- source: 1246-1299 -->
 ### 5.8 Prepared Statement Queries
 
 Every read and write has a prepared twin. The condition-building API is shared, so
@@ -54,4 +53,3 @@ auto [batch_effect, first_id] = batch.exec_insert_batch();
 family for anything whose value comes from a request; the text family is kept for
 compatibility and for SQL fragments (raw `whereIn("id", "1,2,3")`, expressions in
 `select()`) that must be spliced into the statement.
-<!-- /source -->

@@ -1,6 +1,5 @@
 <a id="s5-7"></a>
 
-<!-- source: 1145-1225 -->
 ### 5.7 Raw SQL Queries
 
 When complex SQL is needed or ORM does not support the query, use `orm::db_conn` as an independent database connection:
@@ -81,15 +80,12 @@ inspect it, log it, or pass it to `edit_query()` / a bulk importer. `commit_upda
 `commit_remove()` refuse to produce an unbounded statement — with an empty `wheresql` they
 fall back to the primary key, and with neither they return `""` (`commit_update()` also
 sets `error_msg = "warning empty where sql!"`). `commit_insert()` has no such guard.
-<!-- /source -->
 
 **Transactions** are in the [project guide](../../AGENTS.md#transactions).
 
-<!-- source: 1238-1245 -->
 **Rows over 16 MB (MySQL).** A single row whose text-protocol packet exceeds 16 MB — a large
 `LONGTEXT`/`LONGBLOB`, or `REPEAT()` of ~16.7 M characters — is not read: the fetch stops there,
 sets `error_code = 20` with `result row over 16MB (0xFFFFFF split) not supported`, returns the rows
 it delivered before that one, and leaves the connection usable. The same ceiling applies to a bound
 parameter (`COM_STMT_EXECUTE: payload too large`, also `error_code = 20`). Select narrower columns
 instead.
-<!-- /source -->

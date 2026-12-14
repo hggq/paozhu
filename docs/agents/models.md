@@ -1,10 +1,7 @@
-<!-- source: 810-811 -->
 ## V. ORM Usage Guide
-<!-- /source -->
 
 <a id="s5-1"></a>
 
-<!-- source: 812-849 -->
 ### 5.1 Generating ORM Code
 
 Use the CLI tool to automatically generate ORM code from a live database:
@@ -42,9 +39,7 @@ Each table corresponds to these files (`{tag}` is the DB tag; omitted for `defau
 
 `orm/orm.h` includes the models of every tag, so one `#include "orm.h"` gives access to
 `orm::Fortune`, `orm::cms::Article`, `orm::pg::Fortune` and `orm::lite::Fortune`.
-<!-- /source -->
 
-<!-- source: 1627-1640 -->
 ### 6.2 ORM Generation
 
 ```bash
@@ -58,9 +53,7 @@ Each table corresponds to these files (`{tag}` is the DB tag; omitted for `defau
 Always re-run this for every tag after editing `vendor/httpserver/include/{mysql,sqlite,
 postgresql}orm.hpp` or `orm_common.h`: the generated `_opsql.h` files embed a copy of the
 template body, so an unregenerated tree keeps compiling the old code ([§5.1](#s5-1)).
-<!-- /source -->
 
-<!-- source: 1998-2005 -->
 ### 10.2 Adding a New Database Model
 
 1. Create the table in the database.
@@ -68,9 +61,7 @@ template body, so an unregenerated tree keeps compiling the old code ([§5.1](#s
 3. Add business logic to `models/<tag>/ModelName.cpp`.
 4. Access data in controllers via `orm::<tag>::ModelName()` (`orm::ModelName()` for the
    default tag).
-<!-- /source -->
 
-<!-- source: 2030-2041 -->
 ## XI. Frequently Asked Questions
 
 **Q: How can I add a new database connection?**  
@@ -82,4 +73,3 @@ The `_base.h` and `_opsql.h` files are auto‑generated and should not be manual
 modified. Business logic belongs in the model classes under `models/`. Changing the
 shared behaviour instead means editing the templates under `vendor/httpserver/include/`,
 and that requires regenerating every tag afterwards — see [§5.1](#s5-1).
-<!-- /source -->
