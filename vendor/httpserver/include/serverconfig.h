@@ -22,7 +22,10 @@ namespace http
 
 class serverconfig;
 extern std::string server_config_path;
-extern std::map<std::string, std::map<std::string, std::string>> loadserversconfig(std::string filename);
+using server_config_sections = std::map<std::string, std::map<std::string, std::string>>;
+server_config_sections loadserversconfig(std::string filename);
+// 加载主配置及同目录可选的 vhost.conf，读取失败或跨文件段冲突时抛出异常。
+server_config_sections load_server_config_files(const std::string &filename);
 
 serverconfig &getserversysconfig();
 struct site_host_info_t
@@ -150,7 +153,7 @@ class serverconfig
     std::string configfile;
     std::string configpath;
     std::string cors_domain;
-    std::map<std::string, std::map<std::string, std::string>> map_value;
+    server_config_sections map_value;
     bool clear_ctx            = false;
     bool reloadmysql          = true;
     bool reloadserverconfig   = true;

@@ -65,11 +65,15 @@
 
 ### 3.1 格式与加载
 
-统一采用 INI 风格：`[section]` + `key=value`，`;`/`#` 为注释，支持引号与逗号分隔列表。解析器位于 `vendor/httpserver/include/parse_ini.h`，服务器配置入口为 `loadserversconfig()`（`serverconfig.cpp:58`）。域名段（如 `[www.hggq.com]`）覆盖 `[default]` 段。
+统一采用 INI 风格：`[section]` + `key=value`，`;`/`#` 为注释，支持引号与逗号分隔列表。服务器配置由 `vendor/httpserver/src/serverconfig.cpp` 的 `load_server_config_files()` 组合读取。
 
-加载路径：`serverconfig::init_path()`（`serverconfig.cpp:538`）→ `loadserverglobalconfig()`（`:683`）→ 启动时调用一次（`server.cpp:11480`）。`argv[1]` 可传配置文件或目录；未传时按以下探测链查找：`cwd/conf/server.conf` → `/usr/local/etc/paozhu/server.conf` → `/etc/paozhu/conf/server.conf`。
+在 `conf/server.conf` 的 `[default]` 中设置全局参数和 `mainhost`。将各域名段（如 `[www.hggq.com]`）放在同目录的 `vhost.conf`，部署时一起复制，修改后重启。旧版单文件配置仍然可用，迁移时请移动整个域名段，避免两个文件重复定义。自定义这两个文件时请使用 LF 换行，CRLF 中的回车符可能被读入域名。
 
-**`server.conf` 本身没有运行时重新解析机制。**
+加载路径：`serverconfig::init_path()` → `loadserverglobalconfig()` → `load_server_config_files()`，在启动时调用。`argv[1]` 可传配置文件或目录；未传时按以下探测链查找：`cwd/conf/server.conf` → `/usr/local/etc/paozhu/server.conf` → `/etc/paozhu/conf/server.conf`。
+
+服务器在实际加载的主配置文件旁查找 `vhost.conf`。例如，指定 `/srv/shop/conf/server.conf` 时读取 `/srv/shop/conf/vhost.conf`。文件不存在或为空时沿用主文件的配置。无法读取、在站点文件中写入 `[default]` 或在两个文件中重复定义同一域名都会导致启动失败。
+
+各字段保持原有继承规则。例如，省略 `cors_domain` 时继承默认白名单，写成 `cors_domain =` 时拒绝跨域，`cors_credentials = 0` 则显式禁用跨域凭据。
 
 ### 3.2 配置项分类
 
@@ -92,7 +96,7 @@
 - `controller/src/serverwatch.cpp:708-741` 中的 `frametasks_timeloop` 是任务登记入口，router 按名字查找；
 - 代码层的热更新：`.so` 由 `loadviewso()` 按文件存在性重新 `dlopen`；HTML 缓存按 mtime 过期后重生成；模板 CLI 使用 `contrasttime` 做增量编译。
 
-**结论**：修改 `server.conf` 必须重启进程；修改模板需要重跑 CLI；只有 `.so` 和 HTML 缓存能在不重启的情况下生效。
+**结论**：修改 `server.conf` 或 `vhost.conf` 必须重启进程；修改模板需要重跑 CLI；只有 `.so` 和 HTML 缓存能在不重启的情况下生效。
 
 ---
 
@@ -112,7 +116,7 @@
 ### 修改配置
 
 ```
-改 conf/server.conf → 重启进程（必须）
+改 conf/server.conf 或 conf/vhost.conf → 重启进程（必须）
 改 conf/orm.conf    → 重启进程；若表结构变了还要 paozhu_cli orm <tag>
 改 conf/webpay.conf → 由 load_webpay_file() 单独加载（serverconfig.cpp:669-681）
 ```
@@ -125,7 +129,7 @@
 |---|---|---|
 | 手动修改 `viewsrc/` | 下次运行 `paozhu_cli view` 时被覆盖 | 只修改 `view/*.html` |
 | 修改模板后没重跑 CLI | 页面仍是旧内容 | 重跑 `paozhu_cli view [force]` |
-| 以为修改 `server.conf` 能热生效 | 配置不会更新 | 重启进程 |
+| 以为修改 `server.conf` 或 `vhost.conf` 能热生效 | 配置不会更新 | 重启进程 |
 | `session_type=2`（Redis）但未开启 `ENABLE_REDIS` | 会话不可用 | 编译开关与配置要保持一致 |
 | HTML 缓存时长 1 小时 | 动态页面被缓存后内容陈旧 | 带点 URL 走缓存；动态内容使用不带点的路径或注册路由 |
 | 模板中的 `echo<<` 未转义用户输入 | XSS | 使用框架的转义/编码工具 |

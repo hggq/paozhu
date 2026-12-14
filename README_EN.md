@@ -149,6 +149,8 @@ make -j8
 
 ### 5. Hosts configuration
 
+Set global options and `mainhost` in `[default]` in `conf/server.conf`. Put domain sections such as `[www.hggq.com]` in the adjacent `vhost.conf`. Deploy both files together and restart after changes. Legacy single-file configurations still work. To migrate, move each entire domain section so it appears in only one file. Use LF line endings for both files. With CRLF, a carriage return can become part of the hostname.
+
 1. Open `conf/server.conf` and note the `mainhost` value
 2. Replace any hardcoded `/Users/hzq/paozhu` paths with your own project path
 3. Edit your hosts file:

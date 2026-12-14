@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "server.h"
+#include "serverconfig.h"
 #include <asio/posix/stream_descriptor.hpp>
 #include "init_daemon.hpp"
 // paozhu-rbac:begin
@@ -199,6 +200,16 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    // 双 fork 会让原进程以 0 退出并关闭 stderr。先检查配置，重启的 worker 仍会重新读取。
+    try
+    {
+        http::load_server_config_files(argv_str);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "paozhu: " << e.what() << '\n';
+        return 1;
+    }
     init_daemon();
 
     signal(SIGCHLD, sig_child_handler);

@@ -1,4 +1,7 @@
 #include <string>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
 #include <map>
 #include <memory>
 #include <climits>
@@ -55,33 +58,35 @@ serverconfig &getserversysconfig()
     static serverconfig instance;
     return instance;
 }
-std::map<std::string, std::map<std::string, std::string>> loadserversconfig(std::string filename)
+namespace
 {
-    std::map<std::string, std::map<std::string, std::string>> sys_config;
+struct parsed_config
+{
+    server_config_sections sections;
+    // 旧解析器不注册末尾无字段的段，跨文件检查仍须知道它的名字。
+    std::string trailing_empty;
+
+    bool declares(const std::string &name) const
+    {
+        return sections.contains(name) || trailing_empty == name;
+    }
+};
+
+parsed_config read_config_file(const fs::path &filename)
+{
+    if (!fs::is_regular_file(filename))
+        throw std::runtime_error("Not a regular configuration file: " + filename.string());
+
+    std::ifstream file(filename, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("Cannot open configuration file: " + filename.string());
+    std::string s(fs::file_size(filename), '\0');
+    if (!file.read(s.data(), s.size()))
+        throw std::runtime_error("Cannot read configuration file: " + filename.string());
+
+    parsed_config result;
     std::map<std::string, std::string> itemconfig;
-    // FILE *f = fopen(filename.c_str(), "rb");
-    std::unique_ptr<std::FILE, int (*)(FILE *)> f(fopen(filename.c_str(), "rb"), std::fclose);
-    if (f == nullptr)
-    {
-        return sys_config;
-    }
-    fseek(f.get(), 0, SEEK_END);
-    long fsize = ftell(f.get());
-    fseek(f.get(), 0, SEEK_SET);
-
-    if (fsize < 0)
-    {
-        return sys_config;
-    }
-    auto const size = static_cast<size_t>(fsize);
-
-    std::string s, linestr, keyname, strval;
-    s.resize(size);
-
-    auto nread = fread(&s[0], 1, size, f.get());
-    s.resize(nread);
-    // fclose(f);
-
+    std::string linestr, keyname, strval;
     bool readkey = false;
     bool isvalue = false;
     keyname      = "";
@@ -107,8 +112,9 @@ std::map<std::string, std::map<std::string, std::string>> loadserversconfig(std:
                     break;
                 }
             }
+            continue;
         }
-        if (i < s.size() && s[i] == 0x0A)
+        if (s[i] == 0x0A)
         {
             readkey = false;
 
@@ -121,12 +127,12 @@ std::map<std::string, std::map<std::string, std::string>> loadserversconfig(std:
             isvalue = false;
             continue;
         }
-        if (i < s.size() && s[i] == '[')
+        if (s[i] == '[')
         {
             if (keyname.size() > 0)
             {
 
-                sys_config[keyname] = itemconfig;
+                result.sections[keyname] = std::move(itemconfig);
                 itemconfig.clear();
             }
             keyname.clear();
@@ -180,10 +186,51 @@ std::map<std::string, std::map<std::string, std::string>> loadserversconfig(std:
     }
     if (itemconfig.size() > 0)
     {
-
-        sys_config[keyname] = itemconfig;
+        result.sections[keyname] = std::move(itemconfig);
     }
-    return sys_config;
+    else
+    {
+        result.trailing_empty = std::move(keyname);
+    }
+    return result;
+}
+}
+
+server_config_sections loadserversconfig(std::string filename)
+{
+    try
+    {
+        return read_config_file(filename).sections;
+    }
+    catch (const std::runtime_error &)
+    {
+        return {};
+    }
+}
+
+server_config_sections load_server_config_files(const std::string &filename)
+{
+    auto server = read_config_file(filename);
+    const auto vhost_path = fs::path(filename).parent_path() / "vhost.conf";
+    if (!fs::exists(fs::symlink_status(vhost_path)))
+        return std::move(server.sections);
+
+    auto vhost = read_config_file(vhost_path);
+    if (vhost.declares("default"))
+        throw std::runtime_error("[default] is not allowed in " + vhost_path.string());
+
+    auto conflict = [&](const std::string &name)
+    {
+        throw std::runtime_error("Duplicate section [" + name + "] in " + filename + " and " + vhost_path.string());
+    };
+    if (!server.trailing_empty.empty() && vhost.declares(server.trailing_empty))
+        conflict(server.trailing_empty);
+    if (!vhost.trailing_empty.empty() && server.declares(vhost.trailing_empty))
+        conflict(vhost.trailing_empty);
+    server.sections.merge(vhost.sections);
+    if (!vhost.sections.empty())
+        conflict(vhost.sections.begin()->first);
+    return std::move(server.sections);
 }
 
 namespace
@@ -649,15 +696,14 @@ void serverconfig::init_path(const std::string &explicit_path)
             }
         }
     }
-    if (configfile.size() > 0)
-    {
-        std::size_t found = configfile.find_last_of("/");
-        configpath        = configfile.substr(0, found);
-        configpath.push_back('/');
-    }
+    if (configfile.empty())
+        throw std::runtime_error(explicit_path.empty() ? "Cannot locate server.conf" : "Cannot locate server configuration at " + explicit_path);
+    auto directory = fs::path(configfile).parent_path();
+    configpath = ((directory.empty() ? fs::path(".") : directory) / "").string();
     server_loaclvar &static_server_var = get_server_global_var();
     static_server_var.config_path      = configpath;
-    loadserverglobalconfig();
+    if (!loadserverglobalconfig())
+        throw std::runtime_error("Cannot load server configuration: " + configfile);
 #ifdef ENABLE_WEBPAY
     // load acme.conf webpay.conf
     load_webpay_file();
@@ -686,7 +732,7 @@ bool serverconfig::loadserverglobalconfig()
     {
         return false;
     }
-    map_value = loadserversconfig(configfile);
+    map_value = load_server_config_files(configfile);
 
     std::string current_wwwpath = map_value["default"]["wwwpath"];
     fs::path cpath              = current_wwwpath;

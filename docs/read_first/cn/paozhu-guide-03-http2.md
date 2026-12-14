@@ -143,7 +143,7 @@ Rapid Reset 防护：`rst_stream_count` 计数（`http2_parse.h:383-385`）；�
 ## 8. 使用者须知
 
 - **不要假设支持 push**：业务层不能依赖服务端推送，应改用 WebSocket；
-- **配置 h2 要按域名**：`conf/server.conf` 的 `[域名]` 段中，由 `http2_enable` 决定该站点是否走 h2；
+- **配置 h2 要按域名**：`conf/vhost.conf` 的 `[域名]` 段中，由 `http2_enable` 决定该站点是否走 h2；
 - **压测 h2 要开 `ENABLE_BENCHMARK`**：否则默认限流会生效，导致数据失真；
 - **排查流控问题**：先看 `conn_recv_window_num` / `h2_send_window` 与 `winupdate_dropped` 计数，再查 10s 停等超时 `CONST_HTTP2_WINDOW_STALL_TIMEOUT`。
 

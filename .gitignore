@@ -42,6 +42,7 @@ bin/*
 www/default/upload
 orm/_rawsqlfile
 conf/*.bak
+/vhost.conf.bak.*
 asio/*
 asio
 docx/*

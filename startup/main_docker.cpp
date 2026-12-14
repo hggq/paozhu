@@ -102,6 +102,7 @@ int main(int argc, char *argv[])
     // 关 acceptor、唤醒 listener、join 这一整套动作。
     // The poller performs the real stop() from a normal thread context.
     std::thread stopper;
+    int exit_code = 0;
     try
     {
         http::httpserver &httpmy = http::get_server_app();
@@ -124,6 +125,7 @@ int main(int argc, char *argv[])
     catch (std::exception &e)
     {
         std::printf("Exception: %s\n", e.what());
+        exit_code = 1;
     }
     // 无论 run() 正常返回还是异常退出，都要让轮询线程收尾，避免 joinable 线程析构
     g_run_finished.store(true);
@@ -131,5 +133,5 @@ int main(int argc, char *argv[])
     {
         stopper.join();
     }
-    return 0;
+    return exit_code;
 }

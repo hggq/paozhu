@@ -26,6 +26,7 @@ Paozhu (炮竹) is a high-performance C++20 web framework built on the Asio asyn
 paozhu/
 ├── conf/                          # Configuration files
 │   ├── server.conf                # Main server configuration
+│   ├── vhost.conf                 # Virtual hosts (optional)
 │   ├── orm.conf                   # Database connection settings
 │   ├── acme.conf                  # ACME certificate settings
 │   └── ...                        # Other configuration and SQL files
@@ -118,6 +119,8 @@ paozhu/
 ## III. Configuration File Reference
 
 ### 3.1 server.conf – Server Configuration
+
+Set global options and `mainhost` in `[default]` in `conf/server.conf`. Put domain sections such as `[www.hggq.com]` in the adjacent `vhost.conf`. Deploy both files together and restart after changes. Legacy single-file configurations still work. To migrate, move each entire domain section so it appears in only one file.
 
 ```ini
 [default]

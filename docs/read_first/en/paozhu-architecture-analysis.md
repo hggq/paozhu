@@ -41,7 +41,7 @@ Build Phase (CMake/xmake)
   paozhu_cli orm <tag> / view / json ──DB & templates──> orm/ models/ viewsrc/
         │
 Startup Phase (main_dev | main_daemon | main_docker)
-  get_server_app() → serverconfig::init_path(server.conf)
+  get_server_app() → serverconfig::init_path(server.conf) → loadserverglobalconfig()
   → router_init_sites() (domain→slot, slot0 global fallback)
   → three registries (auto + hand-written + view/WS/Socket)
   → compute ioc count → startup_orm_init() (pool first)
@@ -245,7 +245,7 @@ Static assets: `www/default/` sent directly by server, brotli/gzip dual-variant 
 
 ### 7.2 Configuration System
 
-INI style (`[section]` + `key=value`), parser `parse_ini.h`, loader `loadserversconfig` (`serverconfig.cpp:58`). Domain sections (e.g. `[www.hggq.com]`) override `[default]`. `server.conf` is **one-time loaded at startup**, no runtime re-parse. So-called "hot reload" is actually `httpwatch` thread refreshing **in-memory state** (thread pool, log flush, static cache cleanup, ACME/OCSP), plus `.so`/HTML cache reload.
+INI style (`[section]` + `key=value`), loaded by `load_server_config_files()` in `serverconfig.cpp`. `server.conf` provides `[default]`. The optional `vhost.conf` in the same directory provides domain sections. The server reads both files **once at startup**. So-called "hot reload" is actually `httpwatch` thread refreshing **in-memory state** (thread pool, log flush, static cache cleanup, ACME/OCSP), plus `.so`/HTML cache reload.
 
 Key items: `httpport=80`/`httpsport=443`, `socket_accept_num=8`, `cothreadnum=12`, `per_ioc_thread_num=1`, `ioc_thread_num=8`, `mainhost=www.hggq.com` (`conf/server.conf:4-21`). `conf/orm.conf` has five sections `[default] [docs] [cms] [pg] [lite]`, section names are database tags — both CLI parameters and strings used by `orm::db_conn("cms")`.
 

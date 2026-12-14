@@ -49,7 +49,7 @@ paozhu 要解决的问题是：**用 C++ 写出接近脚本语言的 Web 开发�
 | `schema/{tag}/tables/*.sql` | 数据模型声明源（DDL），外键关系的唯一事实源 |
 | `view/**/*.html` | 模板源文件，用 `<%c ... %>` 嵌 C++ |
 | `www/default/` | 静态资源根目录 |
-| `conf/` | 全部 INI 配置与证书：`server.conf`、`orm.conf`、`redis.conf`、`mqtt.conf` 等 |
+| `conf/` | 全部 INI 配置与证书：`server.conf`、`vhost.conf`、`orm.conf`、`redis.conf`、`mqtt.conf` 等 |
 | `common/` | 注册胶水层与全局常量（非传统工具库） |
 | `libs/` | 业务工具库：`webpay/ oauth/ github/ rbac/`（依赖 ORM）+ `img/ markdown/ pinyin/` 等 |
 | `module/` | 编译好的热加载 `.so`（控制器/视图） |

@@ -26,6 +26,7 @@ Paozhu (炮竹) 是一个高性能的 C++20 Web 框架，基于 Asio 异步网�
 paozhu/
 ├── conf/                          # 配置文件目录
 │   ├── server.conf                # 服务器主配置
+│   ├── vhost.conf                 # 虚拟主机配置（可选）
 │   ├── orm.conf                   # 数据库连接配置
 │   ├── acme.conf                  # ACME 证书配置
 │   └── ...                        # 其他配置和 SQL 文件
@@ -118,6 +119,8 @@ paozhu/
 ## 三、配置文件说明
 
 ### 3.1 server.conf - 服务器配置
+
+在 `conf/server.conf` 的 `[default]` 中设置全局参数和 `mainhost`。将各域名段（如 `[www.hggq.com]`）放在同目录的 `vhost.conf`，部署时一起复制，修改后重启。旧版单文件配置仍然可用，迁移时请移动整个域名段，避免两个文件重复定义。
 
 ```ini
 [default]

@@ -162,6 +162,8 @@ make -j8
 
 ### 5.hosts配置
 
+在 `conf/server.conf` 的 `[default]` 中设置全局参数和 `mainhost`。将各域名段（如 `[www.hggq.com]`）放在同目录的 `vhost.conf`，部署时一起复制，修改后重启。旧版单文件配置仍然可用，迁移时请移动整个域名段，避免两个文件重复定义。自定义这两个文件时请使用 LF 换行，CRLF 中的回车符可能被读入域名。
+
 - 查看`conf/server.conf`文件中`mainhost`值
 - 替换 /Users/hzq/paozhu 为你的项目目录
 - 打开host文件

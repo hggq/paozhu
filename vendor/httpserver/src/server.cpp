@@ -11653,13 +11653,6 @@ void httpserver::run(const std::string &sysconfpath)
         // 再次解析该目录，结果一致。
         sysconfigpath.init_path(sysconfpath);
 
-        if (sysconfigpath.configfile.empty())
-        {
-            LOG_ERROR << " specify server.conf fullpath,example: ./xxx_run /etc/paozhu/server.conf " << LOG_END;
-            std::this_thread::sleep_for(std::chrono::seconds(3));
-            return;
-        }
-
         // 静态文件内存缓存上限：serverconfig 已保证 global >=512 且 local <= global。
         // 必须在任何请求线程/acceptor 启动前装载，之后运行期只读。
         STATIC_MEM_MAX_ENTRIES      = sysconfigpath.static_file_cache_numtotal;

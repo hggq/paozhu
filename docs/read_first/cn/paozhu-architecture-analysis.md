@@ -41,7 +41,7 @@ paozhu 是一个 **C++20 单体全栈 Web 框架**，核心主张是"用 C++ 写
   paozhu_cli orm <tag> / view / json ──DB 与模板──> orm/ models/ viewsrc/
         │
 启动期（main_dev | main_daemon | main_docker）
-  get_server_app() → serverconfig::init_path(server.conf)
+  get_server_app() → serverconfig::init_path(server.conf) → loadserverglobalconfig()
   → router_init_sites()（域名→slot，slot0 全局兜底）
   → 三方注册表（自动 + 手写 + 视图/WS/Socket）
   → 计算 ioc 数 → startup_orm_init()（连接池先建）
@@ -245,7 +245,7 @@ TLS 侧 ALPN 注册于 `server.cpp:8760-8766`，按**每域名 `http2_enable`** 
 
 ### 7.2 配置体系
 
-INI 风格（`[section]` + `key=value`），解析器 `parse_ini.h`，加载函数 `loadserversconfig`（`serverconfig.cpp:58`）。域名段（如 `[www.hggq.com]`）覆盖 `[default]`。`server.conf` 是**启动一次性加载**，没有运行时重新解析。所谓"热更新"，实际是 `httpwatch` 线程刷新**内存状态**（线程池、日志刷盘、静态缓存清理、ACME/OCSP），以及 `.so`/HTML 缓存重载。
+INI 风格（`[section]` + `key=value`），服务器配置由 `serverconfig.cpp` 的 `load_server_config_files()` 组合读取。`server.conf` 提供 `[default]`，同目录下可选的 `vhost.conf` 提供域名段。两个文件均为**启动一次性加载**，没有运行时重新解析。所谓"热更新"，实际是 `httpwatch` 线程刷新**内存状态**（线程池、日志刷盘、静态缓存清理、ACME/OCSP），以及 `.so`/HTML 缓存重载。
 
 关键项：`httpport=80`/`httpsport=443`、`socket_accept_num=8`、`cothreadnum=12`、`per_ioc_thread_num=1`、`ioc_thread_num=8`、`mainhost=www.hggq.com`（`conf/server.conf:4-21`）。`conf/orm.conf` 有 `[default] [docs] [cms] [pg] [lite]` 五个标签，节名就是数据库标签，既是 CLI 参数，也是 `orm::db_conn("cms")` 使用的字符串。
 

@@ -65,11 +65,13 @@ Generated functions have a unified signature: `std::string f(const struct view_p
 
 ### 3.1 Format and Loading
 
-Unified INI style: `[section]` + `key=value`, `;`/`#` for comments, supports quoted values and comma-separated lists. Parser is at `vendor/httpserver/include/parse_ini.h`. Server config entry is `loadserversconfig()` (`serverconfig.cpp:58`). Domain sections (e.g. `[www.hggq.com]`) override `[default]`.
+Unified INI style: `[section]` + `key=value`, `;`/`#` for comments, supports quoted values and comma-separated lists. The server reads both files through `load_server_config_files()` in `vendor/httpserver/src/serverconfig.cpp`. Keep `[default]` in `server.conf` and domain sections such as `[www.hggq.com]` in `vhost.conf`.
 
-Load path: `serverconfig::init_path()` (`serverconfig.cpp:538`) → `loadserverglobalconfig()` (`:683`) → called once at startup (`server.cpp:11480`). `argv[1]` can pass a config file or directory; if omitted, discovery chain is: `cwd/conf/server.conf` → `/usr/local/etc/paozhu/server.conf` → `/etc/paozhu/conf/server.conf`.
+Load path: `serverconfig::init_path()` → `loadserverglobalconfig()` → `load_server_config_files()` at startup. `argv[1]` can pass a config file or directory; if omitted, discovery chain is: `cwd/conf/server.conf` → `/usr/local/etc/paozhu/server.conf` → `/etc/paozhu/conf/server.conf`.
 
-**`server.conf` itself has no runtime re-parse mechanism.**
+The server looks for `vhost.conf` beside the selected main file. For example, selecting `/srv/shop/conf/server.conf` loads `/srv/shop/conf/vhost.conf`. A missing or empty site file leaves the main configuration intact. Legacy single-file configurations still work. Startup fails if the site file cannot be read, contains `[default]`, or defines a domain also present in the main file. Move each entire domain section when migrating. Use LF line endings for both files. With CRLF, a carriage return can become part of the hostname.
+
+Inheritance remains field-specific. For example, omitting `cors_domain` inherits the default allowlist, an empty `cors_domain =` denies cross-origin access, and `cors_credentials = 0` explicitly disables cross-origin credentials.
 
 ### 3.2 Config Item Categories
 
@@ -92,7 +94,7 @@ What's truly dynamic is **runtime state**, not config files:
 - `frametasks_timeloop` in `controller/src/serverwatch.cpp:708-741` is the task registration entry; router looks up by name;
 - Code-level hot reload: `.so` is re-`dlopen`ed by `loadviewso()` based on file existence; HTML cache regenerates when mtime-expired; template CLI uses `contrasttime` for incremental compilation.
 
-**Conclusion**: Modifying `server.conf` requires restarting the process; modifying templates requires re-running the CLI; only `.so` and HTML cache take effect without restart.
+**Conclusion**: Modifying `server.conf` or `vhost.conf` requires restarting the process; modifying templates requires re-running the CLI; only `.so` and HTML cache take effect without restart.
 
 ---
 
@@ -112,7 +114,7 @@ To update templates without recompiling: enable `ENABLE_VIEWSO`, compile templat
 ### Modifying Config
 
 ```
-Change conf/server.conf → restart process (required)
+Change conf/server.conf or conf/vhost.conf → restart process (required)
 Change conf/orm.conf    → restart process; if table structure changed, also paozhu_cli orm <tag>
 Change conf/webpay.conf → loaded separately by load_webpay_file() (serverconfig.cpp:669-681)
 ```
@@ -125,7 +127,7 @@ Change conf/webpay.conf → loaded separately by load_webpay_file() (serverconfi
 |---|---|---|
 | Manually editing `viewsrc/` | Overwritten on next `paozhu_cli view` run | Only modify `view/*.html` |
 | Not re-running CLI after template change | Page still shows old content | Re-run `paozhu_cli view [force]` |
-| Expecting `server.conf` changes to take effect hot | Config won't update | Restart process |
+| Expecting `server.conf` or `vhost.conf` changes to take effect hot | Config won't update | Restart process |
 | `session_type=2` (Redis) but `ENABLE_REDIS` not enabled | Session unavailable | Keep compile switches and config consistent |
 | HTML cache TTL is 1 hour | Dynamic pages become stale after caching | URLs with dots go through cache; dynamic content use paths without dots or registered routes |
 | `echo<<` in templates not escaping user input | XSS risk | Use the framework's escape/encode utilities |

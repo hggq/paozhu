@@ -144,7 +144,7 @@ Rapid Reset protection: `rst_stream_count` (`http2_parse.h:383-385`); additional
 ## 8. User Notes
 
 - **Don't assume push is supported**: Business layer cannot rely on server push, use WebSocket instead;
-- **Configure h2 per domain**: In `[domain]` sections of `conf/server.conf`, `http2_enable` decides whether that site uses h2;
+- **Configure h2 per domain**: In `[domain]` sections of `conf/vhost.conf`, `http2_enable` decides whether that site uses h2;
 - **Enable `ENABLE_BENCHMARK` for h2 pressure tests**: Otherwise default rate limiting kicks in, distorting results;
 - **Troubleshooting flow control issues**: First check `conn_recv_window_num` / `h2_send_window` and `winupdate_dropped` counts, then check the 10s stall timeout `CONST_HTTP2_WINDOW_STALL_TIMEOUT`.
 

@@ -49,7 +49,7 @@ Therefore, the key to understanding the structure is to distinguish three catego
 | `schema/{tag}/tables/*.sql` | Data model declaration source (DDL), the single source of truth for foreign key relationships |
 | `view/**/*.html` | Template source files, embedding C++ via `<%c ... %>` |
 | `www/default/` | Static asset root directory |
-| `conf/` | All INI configs and certificates: `server.conf`, `orm.conf`, `redis.conf`, `mqtt.conf`, etc. |
+| `conf/` | All INI configs and certificates: `server.conf`, `vhost.conf`, `orm.conf`, `redis.conf`, `mqtt.conf`, etc. |
 | `common/` | Registration glue layer and global constants (not a traditional utility library) |
 | `libs/` | Business utility libraries: `webpay/`, `oauth/`, `github/`, `rbac/` (depends on ORM) plus `img/`, `markdown/`, `pinyin/`, etc. |
 | `module/` | Compiled hot-reloadable `.so` files (controllers / views) |
