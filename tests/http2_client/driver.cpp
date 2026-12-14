@@ -244,7 +244,8 @@ struct run
                 resumed.get("/resume");
                 co_await resumed.async_send();
                 if (resumed.ec || resumed.page.content != "/resume")
-                    throw std::runtime_error("stream slot did not reopen");
+                    throw std::runtime_error("stream slot did not reopen: " + resumed.ec.message() +
+                                             " HTTP " + std::to_string(resumed.page.code) + " " + resumed.page.content);
             };
             co_await (a.async_send() && b.async_send() && wait_for_slot());
             if (a.ec != asio::error::operation_aborted || b.ec || b.page.content != "/hold/b")
