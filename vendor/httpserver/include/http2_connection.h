@@ -34,8 +34,7 @@ class connection : public std::enable_shared_from_this<connection>
         bool sending = false, consuming = false, no_body = false;
         std::int64_t send_window = 0, recv_window = 65535;
         std::uint32_t consumed = 0;
-        std::uint64_t upload_remaining = 0;
-        std::optional<std::uint64_t> remaining;
+        std::optional<std::uint64_t> upload_remaining, remaining;
         std::deque<std::string> chunks;
         asio::cancellation_signal interrupt;
         asio::error_code failure;
