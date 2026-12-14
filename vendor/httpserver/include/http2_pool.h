@@ -40,6 +40,7 @@ struct request
     asio::error_code ec;
     bool negotiated_h2 = false;
     std::shared_ptr<tls_stream> fallback;
+    std::shared_ptr<asio::ip::tcp::socket> plain_fallback;
     // Transport completion. The second argument is true only for known unprocessed streams.
     std::function<void(asio::error_code, bool)> complete;
 };

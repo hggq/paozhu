@@ -58,7 +58,7 @@ struct dial
             co_return false;
         co_await asio::async_connect(*socket, addresses, asio::use_awaitable);
         if (stopped || !key.tls)
-            co_return !stopped;
+            co_return !stopped && key.policy == protocol_policy::h2c;
 
         asio::ssl::context ctx(asio::ssl::context::tls_client);
         ctx.set_verify_mode(asio::ssl::verify_peer);
@@ -331,6 +331,11 @@ struct bucket : std::enable_shared_from_this<bucket>
                 self->pending.pop_front();
                 if (self->key.policy == protocol_policy::h2)
                     j->finish(asio::error::operation_not_supported);
+                else if (d->socket)
+                {
+                    j->value->plain_fallback = std::move(d->socket);
+                    j->finish({});
+                }
                 else if (d->ssl)
                 {
                     j->value->fallback = std::move(d->ssl);
@@ -457,6 +462,7 @@ asio::awaitable<std::shared_ptr<session>> async_connect(std::shared_ptr<request>
 {
     req->ec.clear();
     req->fallback.reset();
+    req->plain_fallback.reset();
     req->negotiated_h2 = false;
     if (!req->max_streams)
     {
@@ -478,6 +484,7 @@ asio::awaitable<void> async_send(std::shared_ptr<request> req, std::shared_ptr<s
 {
     req->ec.clear();
     req->fallback.reset();
+    req->plain_fallback.reset();
     req->negotiated_h2 = false;
     auto ex = co_await asio::this_coro::executor;
     std::shared_ptr<bucket> pool;
