@@ -4,11 +4,13 @@
 
 本轮基线为 `5cdb5af9`。异步路径已有 TLS ALPN 与 HTTP/2 收发，同步 HTTPS 路径仅使用 HTTP/1.1。用户确认同步和异步都要覆盖。当前工作按[计划](PLAN.md)分工，验证范围见[协作约定](task-README-before.md)。下方数据来自本轮变更前的测试。
 
-### 本轮实测（Windows MSVC Release，3b95177f）
+### 本轮实测（Windows MSVC Release，ebea555c）
 
 - 重编客户端及使用其头文件的目标后，通过 `http2_client_driver` 构建。旧缓存中有不同尺寸的 `http::client` 实例，ASan 报告分配 2736 字节、释放 2728 字节。复用旧构建目录时应同时重编引用方。
 - `http2_client_driver.exe live` 指定 Git for Windows 的 CA 包后，同步和异步 GET `https://www.paozhu.net/` 均得到 ALPN `h2`、HTTP/2、状态 200 和 21537 字节的 HTML。
 - `node tests/http2_client/run.mjs bin/http2_client_driver.exe 8 4096` 全部通过。自动协商场景的三次调用共用到三条 TCP 连接和三次 TLS 握手。明确选择 HTTP/1.1 和未选 ALPN 的回退场景都通过。修复独立连接关闭时的重置后，HTTP/1.1、独立 HTTP/2、共享 HTTP/2 均为冷启动 8/8、稳定阶段 4096/4096，共享模式稳定阶段新增连接和 TLS 握手均为零。
+
+- 服务端已发送 GOAWAY 时，修正关闭逻辑后再次运行完整脚本，未再出现两次各约 30 秒的退出等待。
 
 ## 统一客户端实测结果（本轮变更前）
 
