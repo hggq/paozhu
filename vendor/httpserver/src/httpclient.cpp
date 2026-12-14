@@ -10,6 +10,7 @@
  *
  */
 #include <algorithm>
+#include <filesystem>
 #include <sstream>
 #include <ctime>
 #include <array>
@@ -22,6 +23,8 @@
 #include "http_socket.h"
 #include "request.h"
 #include "httpclient.h"
+#include "http2_pool.h"
+#include "http2_wire.h"
 #include "urlcode.h"
 #include "md5.h"
 #include "zlib.h"
@@ -364,17 +367,17 @@ client &client::send()
 
 asio::awaitable<void> client::async_send()
 {
-
+    senddata.clear();
     if (requesttype > 0)
     {
         buildcontent();
-        buildheader();
     }
-    else
+    buildheader();
+    if (http2_only || (scheme == "https" && !http1_only && !sslsock))
     {
-        buildheader();
+        co_await async_negotiate();
     }
-    if (scheme == "https")
+    else if (scheme == "https")
     {
         co_await async_send_ssl_data();
     }
@@ -384,6 +387,276 @@ asio::awaitable<void> client::async_send()
     }
 
     co_return;
+}
+
+namespace
+{
+// Translate the final request, including changes made by onrequest.
+h2::fields request_fields(std::string_view message, const std::string &scheme)
+{
+    const auto method_end = message.find(' ');
+    const auto line_end = message.find("\r\n");
+    const auto path_end = message.rfind(' ', line_end);
+    if (line_end == message.npos || method_end == message.npos || method_end == 0 || path_end <= method_end + 1 ||
+        message.substr(path_end, line_end - path_end) != " HTTP/1.1")
+        throw asio::system_error(asio::error::invalid_argument);
+
+    h2::fields out{{":method", std::string(message.substr(0, method_end))},
+                   {":scheme", scheme}, {":authority", {}},
+                   {":path", std::string(message.substr(method_end + 1, path_end - method_end - 1))}};
+    message.remove_prefix(line_end + 2);
+    std::vector<std::string> excluded;
+    while (!message.starts_with("\r\n"))
+    {
+        auto end = message.find("\r\n");
+        auto colon = message.find(':');
+        if (end == message.npos || colon == 0 || colon >= end)
+            throw asio::system_error(asio::error::invalid_argument);
+        std::string name(message.substr(0, colon));
+        auto value = message.substr(colon + 1, end - colon - 1);
+        message.remove_prefix(end + 2);
+        for (auto &c : name)
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+        while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+        if (name == "host")
+            out[2].second = value;
+        else if (name == "connection")
+        {
+            std::string token;
+            for (auto c : value)
+            {
+                if (c == ',')
+                {
+                    if (!token.empty()) excluded.push_back(token);
+                    token.clear();
+                }
+                else if (c != ' ' && c != '\t')
+                    token.push_back(c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c);
+            }
+            if (!token.empty()) excluded.push_back(std::move(token));
+        }
+        else if (name != "keep-alive" && name != "proxy-connection" && name != "upgrade" &&
+                 name != "transfer-encoding" && name != "http2-settings" &&
+                 (name != "te" || str_casecmp(value, "trailers")))
+            out.emplace_back(std::move(name), value);
+    }
+    if (out[2].second.empty() || message.size() != 2 || scheme.empty() ||
+        !h2::valid_field("host", out[2].second) || !h2::valid_field("path", out[3].second) ||
+        out[3].second.front() != '/' || out[3].second.find(' ') != message.npos ||
+        out[0].second.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~") != message.npos)
+        throw asio::system_error(asio::error::invalid_argument);
+    for (const auto &token : excluded)
+        std::erase_if(out, [&](const auto &field) { return field.first.front() != ':' && field.first == token; });
+    return out;
+}
+
+// Each part consists of its prebuilt bytes, an optional file, and (for
+// multipart uploads) CRLF. Never read more file data than the stream can send.
+struct upload_cursor
+{
+    const client &owner;
+    std::list<upload_file>::const_iterator part = owner.senddata.begin();
+    unsigned long long offset = 0;
+    std::unique_ptr<std::FILE, int (*)(FILE *)> file{nullptr, std::fclose};
+
+    std::string read(std::size_t limit)
+    {
+        std::string data;
+        while (part != owner.senddata.end() && data.size() < limit)
+        {
+            const auto prefix = part->tempfile.size();
+            const auto bytes = part->error == 1 || part->error == 2 ? part->size : 0;
+            if (offset < prefix)
+            {
+                auto n = (std::min)(prefix - static_cast<std::size_t>(offset), limit - data.size());
+                data.append(part->tempfile, static_cast<std::size_t>(offset), n);
+                offset += n;
+            }
+            else if (offset < prefix + bytes)
+            {
+                if (!file) file.reset(std::fopen(part->filename.c_str(), "rb"));
+                auto n = static_cast<std::size_t>((std::min<unsigned long long>)(prefix + bytes - offset, limit - data.size()));
+                auto pos = data.size();
+                data.resize(pos + n);
+                if (!file || std::fread(data.data() + pos, 1, n, file.get()) != n)
+                    throw asio::system_error(std::make_error_code(std::errc::io_error));
+                offset += n;
+                if (owner.upload_process) owner.upload_process(offset - prefix, bytes);
+            }
+            else if (part->error == 1 && offset < prefix + bytes + 2)
+            {
+                data.push_back(offset == prefix + bytes ? '\r' : '\n');
+                ++offset;
+            }
+            else
+            {
+                file.reset();
+                offset = 0;
+                ++part;
+            }
+        }
+        return data;
+    }
+};
+}
+
+asio::awaitable<void> client::async_negotiate()
+{
+    auto lifetime = weak_from_this().lock();
+    ec.clear();
+    error_msg.clear();
+    iserror = headerfinish = readoffset = 0;
+    page = page_t{};
+    response_header.clear();
+    sse_buffer.clear();
+    rawfile.reset();
+    try
+    {
+        auto req = std::make_shared<h2::request>();
+        req->host = host;
+        req->port = port;
+        req->tls = scheme == "https";
+        req->ca_file = load_verify_file;
+        req->cert_file = use_certificate_file;
+        req->key_file = use_private_key_file;
+        req->require_h2 = http2_only;
+        req->isolated = http2_independent;
+        req->max_connections = http2_max_connections;
+        req->max_streams = http2_max_streams;
+        req->stop = http2_stop;
+        if (exptime) req->timeout = std::chrono::seconds(exptime);
+        if (timeout_total && (!exptime || timeout_total < exptime))
+            req->timeout = std::chrono::seconds(timeout_total);
+        req->headers = request_fields(request, scheme);
+        unsigned long long bytes = 0;
+        for (const auto &part : senddata)
+        {
+            bytes += part.tempfile.size();
+            if (part.error == 1 || part.error == 2) bytes += part.size;
+            if (part.error == 1) bytes += 2;
+        }
+        bool have_length = false;
+        for (std::size_t i = 4; i < req->headers.size(); ++i)
+        {
+            const auto &[name, value] = req->headers[i];
+            if (!h2::valid_field(name, value))
+                throw asio::system_error(asio::error::invalid_argument);
+            if (name == "content-length")
+            {
+                if (have_length || value != std::to_string(bytes))
+                    throw asio::system_error(asio::error::invalid_argument);
+                have_length = true;
+            }
+        }
+        req->replayable = http2_retry && files.empty();
+        upload_cursor upload{*this};
+        if (!senddata.empty())
+        {
+            req->read_body = [&upload](std::size_t limit) { return upload.read(limit); };
+            req->rewind_body = [&upload] {
+                upload.part = upload.owner.senddata.begin();
+                upload.offset = 0;
+                upload.file.reset();
+            };
+        }
+        bool headers_only = false;
+        req->on_headers = [this, &headers_only](unsigned status, const h2::fields &fields) {
+            page.code = status;
+            response_header = "HTTP/2 " + std::to_string(status) + "\r\n";
+            for (const auto &[name, value] : fields)
+            {
+                if (name == ":status") continue;
+                response_header.append(name).append(": ").append(value).append("\r\n");
+                if (name == "set-cookie") respcookieprocess(value);
+                else
+                {
+                    page.header[name] = value;
+                    responseheader(name, value);
+                }
+            }
+            if (page.file.type.empty()) page.istxt = true;
+            response_header.append("\r\n");
+            headerfinish = 1;
+            if (onheader && onheader(response_header.data(), static_cast<unsigned>(response_header.size()), status))
+            {
+                headers_only = true;
+                throw asio::system_error(asio::error::operation_aborted);
+            }
+        };
+        req->on_data = [this](std::string_view chunk) -> asio::awaitable<void> {
+            page.length += chunk.size();
+            const auto n = static_cast<unsigned>(chunk.size());
+            readoffset = 0;
+            if (page.issse)
+            {
+                while (!chunk.empty())
+                {
+                    auto end = chunk.find('\n');
+                    auto line = chunk.substr(0, end == chunk.npos ? end : end + 1);
+                    if (line.size() > http2_max_buffer - sse_buffer.size())
+                        throw asio::system_error(asio::error::message_size);
+                    sse_buffer.append(line);
+                    chunk.remove_prefix(line.size());
+                    if (sse_buffer.ends_with("\n\n") || sse_buffer.ends_with("\n\r\n"))
+                    {
+                        if (async_on_sse_event) co_await async_parse_sse_event();
+                        else parse_sse_event();
+                        sse_buffer.clear();
+                    }
+                }
+            }
+            else if (page.istxt)
+            {
+                if (chunk.size() > http2_max_buffer - page.content.size())
+                    throw asio::system_error(asio::error::message_size);
+                page.content.append(chunk);
+            }
+            else
+            {
+                respreadtofile(chunk.data(), n);
+                if (!rawfile || std::ferror(rawfile.get()))
+                    throw asio::system_error(std::make_error_code(std::errc::io_error));
+                if (download_process) download_process(page.length, page.file.size);
+            }
+        };
+        co_await h2::async_send(req);
+        if (req->fallback)
+        {
+            sslsock = std::move(req->fallback);
+            co_await async_send_ssl_data();
+            close_connect();
+            co_return;
+        }
+        if (req->ec && !headers_only) throw asio::system_error(req->ec);
+        if (rawfile && std::fflush(rawfile.get()) != 0)
+            throw asio::system_error(std::make_error_code(std::errc::io_error));
+        if (page.istxt && !page.issse && page.encode == 'g' && !headers_only)
+        {
+            std::string decoded;
+            if (!uncompress(page.content, decoded, http2_max_buffer))
+                throw asio::system_error(asio::error::invalid_argument);
+            page.content = std::move(decoded);
+        }
+        page.encode = 0;
+        finishprocess();
+        page.isend = true;
+        if (onload) onload(page.content, lifetime);
+        co_return;
+    }
+    catch (const asio::system_error &e)
+    {
+        ec = e.code();
+        error_msg = e.what();
+    }
+    catch (const std::exception &e)
+    {
+        ec = asio::error::fault;
+        error_msg = e.what();
+    }
+    rawfile.reset();
+    page.code = 0;
+    iserror = ec == asio::error::timed_out ? 2 : 3;
 }
 
 asio::awaitable<bool> client::async_init_http_sock()
@@ -535,6 +808,27 @@ bool client::init_http_sock()
     return true;
 }
 
+template<class Stream>
+static void arm_http1_timeout(client &request, asio::steady_timer &deadline, const std::shared_ptr<Stream> &stream)
+{
+    if (!request.exptime) return;
+    request.exptime = (std::min)(request.exptime, 90u);
+    request.set_timeout(request.exptime);
+    if (auto owner = request.weak_from_this().lock())
+    {
+        client_context &ctx = get_client_context_obj();
+        ctx.add_timeout_list(ctx.timeout_lists, owner);
+    }
+    else
+    {
+        deadline.expires_after(std::chrono::seconds(request.exptime));
+        deadline.async_wait([weak = std::weak_ptr<Stream>(stream)](asio::error_code error) {
+            if (!error)
+                if (auto socket = weak.lock()) socket->lowest_layer().cancel(error);
+        });
+    }
+}
+
 asio::awaitable<void> client::async_send_data()
 {
     try
@@ -575,24 +869,8 @@ asio::awaitable<void> client::async_send_data()
             }
         }
 
-        if (exptime > 90)
-        {
-            exptime = 90;
-        }
-        if (exptime > 0)
-        {
-            set_timeout(exptime);
-            client_context &temp_io_context = get_client_context_obj();
-            try
-            {
-                temp_io_context.add_timeout_list(temp_io_context.timeout_lists, shared_from_this());
-            }
-            catch (const std::exception &e)
-            {
-                DEBUG_LOG("Exception: %s", e.what());
-                error_msg = e.what();
-            }
-        }
+        asio::steady_timer deadline(co_await asio::this_coro::executor);
+        arm_http1_timeout(*this, deadline, sock);
         co_await asio::async_write(*sock, asio::buffer(request), asio::use_awaitable);
 
         timeout_total = timeid() + timeout_total;
@@ -793,7 +1071,7 @@ asio::awaitable<void> client::async_send_data()
         finishprocess();
         if (onload != nullptr)
         {
-            onload(page.content, shared_from_this());
+            onload(page.content, weak_from_this().lock());
         }
     }
     catch (std::exception &e)
@@ -1217,8 +1495,10 @@ asio::awaitable<void> client::async_send_ssl_data()
             error_msg.clear();
             //auto executor = co_await asio::this_coro::executor;
             ssl_context = std::make_shared<asio::ssl::context>(asio::ssl::context::sslv23);
-            sslsock     = std::make_shared<asio::ssl::stream<asio::ip::tcp::socket>>(strand_, *ssl_context);
             ssl_context->set_default_verify_paths();
+            if (!load_verify_file.empty()) ssl_context->load_verify_file(load_verify_file);
+            ssl_context->set_verify_mode(asio::ssl::verify_peer);
+            ssl_context->set_verify_callback(asio::ssl::host_name_verification(host));
 
             // 双向证书(mTLS)：微信支付 V2 退款 / V3 全部接口需要携带商户证书与私钥完成双向 TLS 握手
             if (!use_certificate_file.empty())
@@ -1244,6 +1524,7 @@ asio::awaitable<void> client::async_send_ssl_data()
                 }
             }
 
+            sslsock = std::make_shared<asio::ssl::stream<asio::ip::tcp::socket>>(strand_, *ssl_context);
             asio::ip::tcp::resolver resolver(strand_);
             // asio::ip::tcp::resolver::iterator iter = co_await resolver.async_resolve(host, port, asio::use_awaitable);
             // asio::ip::tcp::resolver::iterator end;
@@ -1284,8 +1565,6 @@ asio::awaitable<void> client::async_send_ssl_data()
             // }
 
             sslsock->lowest_layer().set_option(asio::ip::tcp::no_delay(true));
-            ssl_context->set_verify_mode(asio::ssl::verify_peer);
-            ssl_context->set_verify_callback(asio::ssl::host_name_verification(host));
 
             std::tie(ec) = co_await sslsock->async_handshake(asio::ssl::stream_base::client, tuple_awaitable);
             if (ec)
@@ -1295,23 +1574,8 @@ asio::awaitable<void> client::async_send_ssl_data()
                 co_return;
             }
         }
-        if (exptime > 90)
-        {
-            exptime = 90;
-        }
-        if (exptime > 0)
-        {
-            set_timeout(exptime);
-            client_context &temp_io_context = get_client_context_obj();
-            try
-            {
-                temp_io_context.add_timeout_list(temp_io_context.timeout_lists, shared_from_this());
-            }
-            catch (const std::exception &e)
-            {
-                error_msg = e.what();
-            }
-        }
+        asio::steady_timer deadline(co_await asio::this_coro::executor);
+        arm_http1_timeout(*this, deadline, sslsock);
 
         std::int64_t n;
 
@@ -1521,7 +1785,7 @@ asio::awaitable<void> client::async_send_ssl_data()
         finishprocess();
         if (onload != nullptr)
         {
-            onload(page.content, shared_from_this());
+            onload(page.content, weak_from_this().lock());
         }
         co_return;
     }
@@ -2422,7 +2686,7 @@ void client::responseheader(std::string_view key, std::string_view value)
         {
             try
             {
-                page.file.size = std::stoi(value.data());
+                page.file.size = std::stoull(std::string(value));
             }
             catch (...)
             {
@@ -2932,11 +3196,11 @@ void client::respreadtofile(const char *buffer, unsigned int buffersize)
     }
     if (!rawfile)
     {
-        unsigned long long tetime = time((time_t *)NULL);
-        srand(tetime);
-        unsigned long long randnum = rand() % 100000 + 100000;
+        static std::atomic<unsigned long long> sequence{0};
+        auto tetime = std::chrono::system_clock::now().time_since_epoch().count();
+        auto randnum = sequence.fetch_add(1, std::memory_order_relaxed);
 
-        page.file.tempfile = "c" + std::to_string(tetime) + std::to_string(randnum);
+        page.file.tempfile = "c" + std::to_string(tetime) + "_" + std::to_string(randnum);
         page.file.tempfile.append("_t");
 
         struct stat s;
@@ -3551,7 +3815,7 @@ asio::awaitable<void> client::async_parse_sse_event()
         }
         if (async_on_sse_event)
         {
-            co_await async_on_sse_event(data_str, shared_from_this());
+            co_await async_on_sse_event(data_str, weak_from_this().lock());
         }
     }
     co_return;
@@ -3569,7 +3833,7 @@ void client::parse_sse_event()
         }
         if (on_sse_event)
         {
-            on_sse_event(data_str, shared_from_this());
+            on_sse_event(data_str, weak_from_this().lock());
         }
     }
 }
@@ -4219,9 +4483,7 @@ void client::assign_file(std::string key, std::string filename)
     std::unique_ptr<std::FILE, int (*)(FILE *)> f(fopen(filename.c_str(), "rb"), std::fclose);
     if (f)
     {
-        fseek(f.get(), 0, SEEK_END);
-        temp.size = ftell(f.get());
-        fseek(f.get(), 0, SEEK_SET);
+        temp.size = std::filesystem::file_size(filename);
 
         // fclose(f);
     }
@@ -4270,7 +4532,7 @@ void client::buildcontent()
     }
 
     unsigned int beginpos      = 0;
-    unsigned int contentlength = 0;
+    unsigned long long contentlength = 0;
     upload_file ptemp;
     // FILE *fp;
     if (str_casecmp(contenttype, "application/x-www-form-urlencoded"))

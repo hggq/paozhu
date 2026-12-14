@@ -10,6 +10,7 @@
 #include <list>
 #include <map>
 #include <sstream>
+#include <stop_token>
 #include <functional>
 #include <asio.hpp>
 #include <asio/ssl.hpp>
@@ -93,6 +94,14 @@ class client : public std::enable_shared_from_this<client>
     client &data_type(std::string);
     client &send();
     asio::awaitable<void> async_send();
+    bool http1_only = false;
+    bool http2_only = false;
+    bool http2_independent = false;
+    bool http2_retry = true;
+    std::size_t http2_max_connections = 2;
+    std::size_t http2_max_streams = 100;
+    std::size_t http2_max_buffer = 16 * 1024 * 1024;
+    std::stop_token http2_stop;
 
     client &send_data();
     client &send_ssl_data();
@@ -286,6 +295,9 @@ class client : public std::enable_shared_from_this<client>
     //FILE *rawfile = NULL;
     std::unique_ptr<std::FILE, int (*)(FILE *)> rawfile;
     std::mutex lock_close;
+
+  private:
+    asio::awaitable<void> async_negotiate();
 };
 }// namespace http
 #endif// PROJECT_HTTPCLIENT_H
