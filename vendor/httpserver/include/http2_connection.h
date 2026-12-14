@@ -60,6 +60,8 @@ class connection : public std::enable_shared_from_this<connection>
     std::array<char, 32768> input;
     std::size_t buffered = 0;
     bool reading = false, writing = false;
+    std::chrono::milliseconds shutdown_timeout{};
+    std::optional<asio::steady_timer> closing;
     std::string control, output;
 
     void read();
@@ -80,6 +82,7 @@ class connection : public std::enable_shared_from_this<connection>
     void reset(std::uint32_t, std::uint32_t, asio::error_code = {});
     void finish(std::uint32_t, asio::error_code = {}, bool unprocessed = false);
     void protocol_error(std::uint32_t);
+    void shutdown_tls();
     void shutdown(asio::error_code);
 };
 }

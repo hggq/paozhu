@@ -88,7 +88,37 @@ void connection::cancel(std::shared_ptr<request> req)
 
 void connection::close()
 {
+    if (stopped || closing)
+        return;
+    if (tls && streams.empty() && !failure && shutdown_timeout.count() > 0)
+    {
+        retiring = true;
+        closing.emplace(executor, shutdown_timeout);
+        closing->async_wait([self = shared_from_this()](asio::error_code ec) {
+            if (!ec)
+                self->shutdown(asio::error::timed_out);
+        });
+        control += frame(goaway, 0, 0, u32(0) + u32(0));
+        schedule_write();
+        return;
+    }
     shutdown(asio::error::operation_aborted);
+}
+
+void connection::shutdown_tls()
+{
+    // Drain queued writes and let the outstanding read unwind before SSL_shutdown.
+    if (reading)
+    {
+        asio::error_code ec;
+        tls->next_layer().cancel(ec);
+        if (ec)
+            shutdown(ec);
+        return;
+    }
+    tls->async_shutdown(asio::bind_executor(executor, [self = shared_from_this()](asio::error_code ec) {
+        self->shutdown(ec);
+    }));
 }
 
 void connection::shutdown(asio::error_code ec)
@@ -96,6 +126,8 @@ void connection::shutdown(asio::error_code ec)
     if (stopped)
         return;
     stopped = true;
+    if (closing)
+        closing->cancel();
     failure = ec;
     asio::error_code ignored;
     (tls ? tls->next_layer() : *socket).close(ignored);
@@ -151,6 +183,7 @@ void connection::finish(std::uint32_t id, asio::error_code ec, bool unprocessed)
         credit_connection(chunk.size());
     auto req = std::move(s.req);
     streams.erase(it);
+    shutdown_timeout = !ec && streams.empty() ? req->idle_timeout : std::chrono::milliseconds{};
     req->complete(ec, unprocessed);
     if (!stopped)
     {
@@ -185,6 +218,8 @@ void connection::write()
         writing = false;
         if (!control.empty())
             schedule_write();
+        else if (closing)
+            shutdown_tls();
         else if (retiring && streams.empty())
             close();
         return;
@@ -274,12 +309,18 @@ void connection::upload()
 
 void connection::read()
 {
-    if (reading || stopped || failure || control.size() >= frame_size)
+    if (reading || stopped || closing || failure || control.size() >= frame_size)
         return;
     reading = true;
     auto buffer = asio::buffer(input.data() + buffered, input.size() - buffered);
     auto done = asio::bind_executor(executor, [self = shared_from_this()](asio::error_code ec, std::size_t n) {
         self->reading = false;
+        if (self->closing)
+        {
+            if (!self->writing && !self->stopped)
+                self->shutdown_tls();
+            return;
+        }
         if (ec)
             return self->shutdown(ec);
         self->receive(n);
