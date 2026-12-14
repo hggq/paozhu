@@ -1,4 +1,5 @@
 # tests/CMakeLists.txt
+add_subdirectory(http2_client EXCLUDE_FROM_ALL)
 # 由根 CMake 的 -DENABLE_TESTS=ON 开启后才会进入本目录
 # Entered only when -DENABLE_TESTS=ON is passed to the root CMake.
 #
