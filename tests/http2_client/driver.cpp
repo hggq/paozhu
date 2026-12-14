@@ -51,6 +51,33 @@ struct run
 {
     std::string mode, origin, ca;
 
+    awaitable<void> live()
+    {
+        bool success = true;
+        for (bool sync : {true, false})
+        {
+            http::client c;
+            c.set_ssl_verify_file(ca);
+            c.get(origin, 15);
+            if (sync) c.send();
+            else co_await c.async_send();
+            auto alpn = c.alpn_protocol();
+            auto version = c.negotiated_protocol();
+            std::cout << (sync ? "sync" : "async") << " GET " << origin
+                      << " ALPN=" << (alpn == http::protocol::h2 ? "h2" : alpn == http::protocol::http1 ? "http/1.1" : "none")
+                      << " HTTP=" << (version == http::protocol::h2 ? "2" : version == http::protocol::http1 ? "1.1" : "none")
+                      << " status=" << c.get_status() << " bytes=" << c.ref_body().size()
+                      << " body=" << c.ref_body().substr(0, 120) << std::endl;
+            if (c.ec || version != (alpn == http::protocol::h2 ? http::protocol::h2 : http::protocol::http1) ||
+                c.get_status() != 200 || c.ref_body().empty())
+            {
+                if (c.ec) std::cerr << c.ec.message() << " " << c.error_msg << std::endl;
+                success = false;
+            }
+        }
+        if (!success) throw std::runtime_error("live interoperability failed");
+    }
+
     awaitable<void> fetch(std::string path)
     {
         auto client = std::make_shared<http::client>();
@@ -60,8 +87,10 @@ struct run
         client->set_ssl_verify_file(ca);
         client->get(origin + path);
         co_await client->async_send();
-        auto expected = mode == "h1" || mode == "fallback" ? http::protocol::http1 : http::protocol::h2;
-        if (client->negotiated_protocol() != expected || client->get_status() != 200 || client->ref_body() != path)
+        auto expected = mode == "h1" || mode == "fallback" || mode == "noalpn" ? http::protocol::http1 : http::protocol::h2;
+        auto alpn = mode == "noalpn" ? http::protocol::none : expected;
+        if (client->alpn_protocol() != alpn || client->negotiated_protocol() != expected ||
+            client->get_status() != 200 || client->ref_body() != path)
             throw std::runtime_error(path + " HTTP " + std::to_string(client->get_status()) + " " + client->error_msg);
     }
 
@@ -169,6 +198,7 @@ struct run
 
     awaitable<void> negotiate()
     {
+        const auto alpn = mode == "noalpn" ? http::protocol::none : http::protocol::http1;
         for (auto policy : {&http::client::use_http2_first, &http::client::use_http1_first,
                             &http::client::use_http1, &http::client::use_h2})
         {
@@ -181,11 +211,11 @@ struct run
                     throw std::runtime_error("forced HTTP/2 accepted HTTP/1.1");
                 continue;
             }
-            if (!connected || c.negotiated_protocol() != http::protocol::http1)
+            if (!connected || c.alpn_protocol() != alpn || c.negotiated_protocol() != http::protocol::http1)
                 throw std::runtime_error("expected HTTP/1.1: " + c.error_msg);
             c.get(origin + "/fallback");
             co_await c.async_send();
-            if (c.get_status() != 200 || c.page.content != "/fallback")
+            if (c.alpn_protocol() != alpn || c.get_status() != 200 || c.page.content != "/fallback")
                 throw std::runtime_error("explicit HTTP/1.1: " + c.error_msg);
         }
     }
@@ -198,7 +228,8 @@ struct run
         else if (mode == "dropped") c.use_h2();
         else c.use_http1_first();
         c.set_ssl_verify_file(ca);
-        if (!(co_await c.async_connect(origin)) || c.negotiated_protocol() != http::protocol::h2)
+        if (!(co_await c.async_connect(origin)) || c.negotiated_protocol() != http::protocol::h2 ||
+            c.alpn_protocol() != (mode == "clear" ? http::protocol::none : http::protocol::h2))
             throw std::runtime_error("expected explicit HTTP/2: " + c.error_msg);
 
         auto user = c.create_stream();
@@ -274,13 +305,29 @@ struct run
 
     awaitable<void> execute(size_t concurrency, size_t count)
     {
-        if (mode == "frames")
+        if (mode == "live")
+            co_await live();
+        else if (mode == "frames")
             co_await test_frames(origin);
         else if (mode == "pinned" || mode == "clear" || mode == "dropped")
             co_await pinned();
-        else if (mode == "fallback")
+        else if (mode == "fallback" || mode == "noalpn" || mode == "auto")
         {
+            auto version = mode == "auto" ? http::protocol::h2 : http::protocol::http1;
+            auto alpn = mode == "noalpn" ? http::protocol::none : version;
+            for (bool explicit_connect : {false, true})
+            {
+                http::client c;
+                c.set_ssl_verify_file(ca);
+                if (explicit_connect && (!c.connect(origin) || c.alpn_protocol() != alpn || c.negotiated_protocol() != version))
+                    throw std::runtime_error("sync connect: " + c.error_msg);
+                c.get(origin + "/fallback").send();
+                if (c.ec || c.alpn_protocol() != alpn || c.negotiated_protocol() != version ||
+                    c.get_status() != 200 || c.ref_body() != "/fallback")
+                    throw std::runtime_error("sync request: " + c.error_msg);
+            }
             co_await fetch("/fallback");
+            if (mode == "auto") co_return;
             co_await expect("/fallback", "", true);
             co_await negotiate();
         }
@@ -318,10 +365,12 @@ struct run
 int main(int argc, char **argv)
 try
 {
-    if (argc != 6)
-        throw std::invalid_argument("driver mode origin ca.pem concurrency steady_requests");
-    run test{argv[1], argv[2], argv[3]};
-    auto concurrency = std::stoul(argv[4]), count = std::stoul(argv[5]);
+    bool live = (argc == 2 || argc == 3) && std::string_view(argv[1]) == "live";
+    if (!live && argc != 6)
+        throw std::invalid_argument("driver mode origin ca.pem concurrency steady_requests | driver live [ca.pem]");
+    run test = live ? run{"live", "https://www.paozhu.net/", argc == 3 ? argv[2] : ""}
+                    : run{argv[1], argv[2], argv[3]};
+    auto concurrency = live ? 1UL : std::stoul(argv[4]), count = live ? 1UL : std::stoul(argv[5]);
     if (!concurrency || !count) throw std::invalid_argument("counts must be positive");
     auto ctx = std::make_shared<asio::io_context>();
     http::get_client_context_obj(ctx);

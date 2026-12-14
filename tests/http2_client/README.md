@@ -20,7 +20,13 @@ Paozhu 自测使用空的 build/h2run 工作目录，conf/ 仅需复制 server.c
 ../../bin/http2_client_driver.exe paozhu https://localhost:18443 conf/localhost.pem 8 8
 ```
 
+## 公网互操作
+
+在仓库根目录执行 `bin/http2_client_driver.exe live`。驱动使用 OpenSSL 默认信任路径，也可以执行 `bin/http2_client_driver.exe live ca.pem` 指定 CA 证书包。同步和异步入口各向 https://www.paozhu.net/ 发送一次默认策略的 GET，打印 TLS 选择的 ALPN、实际使用的 HTTP 版本、状态码、正文长度和前 120 字节。两次请求都需满足协议与 ALPN 一致、状态码 200 且正文非空。无 ALPN 时预期 HTTP/1.1。公网测试独立运行，本地脚本无需联网。
+
 ## 协议断言
+
+`auto`、`fallback`、`noalpn` 分别覆盖服务端选择 h2、选择 http/1.1 和未选择 ALPN。同步入口分别直接发送和先建连再发送，异步入口同时覆盖协议策略与连接复用。服务端统计 TCP 连接和请求，检查没有额外探测连接或请求。
 
 `fallback` 使用支持 ALPNCallback 的 Node.js（建议 22 或更高版本），直接记录客户端声明的协议顺序。服务端只接受 HTTP/1.1。脚本对照实际请求数与 TCP 连接数，检查强制 HTTP/2 的失败和显式连接回落后的握手复用。
 

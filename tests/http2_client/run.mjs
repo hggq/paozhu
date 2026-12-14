@@ -26,7 +26,8 @@ async function run(mode, tls) {
     const offers = [];
     const pinned = ['pinned', 'clear', 'dropped'].includes(mode);
     const settings = { maxConcurrentStreams: pinned || mode === 'cap' ? 2 : Math.max(100, +concurrency) };
-    const server = mode === 'fallback' ? createServer({
+    const server = mode === 'noalpn' ? createServer({ ...tls, ALPNProtocols: [] }) :
+        mode === 'fallback' ? createServer({
         ...tls, ALPNCallback({ protocols }) {
             offers.push(protocols);
             return protocols.find(p => p === 'http/1.1');
@@ -202,11 +203,17 @@ async function run(mode, tls) {
                 assert.equal(p.tcp, p.handshakes);
                 assert.equal(p.tcp, mode === 'shared' ? Number(p.phase === 'cold') : requests);
             }
-        } else if (mode === 'fallback') {
-            assert.deepEqual(offers, [['h2', 'http/1.1'], ['h2'], ['h2', 'http/1.1'],
-                                      ['http/1.1', 'h2'], ['http/1.1'], ['h2']]);
-            assert.equal(counts.tcp, 6);
-            assert.equal(counts.http1, 4);
+        } else if (mode === 'fallback' || mode === 'noalpn') {
+            if (mode === 'fallback')
+                assert.deepEqual(offers, [['h2', 'http/1.1'], ['h2', 'http/1.1'], ['h2', 'http/1.1'],
+                                          ['h2'], ['h2', 'http/1.1'], ['http/1.1', 'h2'], ['http/1.1'], ['h2']]);
+            assert.equal(counts.tcp, 8);
+            assert.equal(counts.http1, 6);
+        } else if (mode === 'auto') {
+            assert.equal(counts.tcp, 3);
+            assert.equal(counts.handshakes, 3);
+            assert.equal(counts.http1, 0);
+            assert.equal(counts.streams, 3);
         } else if (pinned) {
             assert.equal(counts.tcp, 1);
             assert.equal(counts.handshakes, mode === 'clear' ? 0 : 1);
@@ -253,7 +260,7 @@ try {
                              '-days', '1', '-keyout', key, '-out', cert], { stdio: 'pipe' });
     const tls = { key: readFileSync(key), cert: readFileSync(cert) };
     writeFileSync(cert + '.bin', file);
-    for (const mode of ['check', 'cap', 'fallback', 'clear', 'pinned', 'dropped', 'h1', 'isolated', 'shared'])
+    for (const mode of ['auto', 'fallback', 'noalpn', 'check', 'cap', 'clear', 'pinned', 'dropped', 'h1', 'isolated', 'shared'])
         await run(mode, tls);
     await testFrames(base => promisify(execFile)(resolve(driver), ['frames', base, cert, concurrency, steady], { timeout: 120000 }));
 } finally {
