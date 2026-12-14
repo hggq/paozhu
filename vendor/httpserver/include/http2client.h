@@ -31,7 +31,10 @@ class http2client
 
     asio::awaitable<http2response> async_send()
     {
-        request_->http2_only = true;
+        if (request_->scheme == "https")
+            request_->use_h2();
+        else
+            request_->use_h2c();
         return send(request_);
     }
 
