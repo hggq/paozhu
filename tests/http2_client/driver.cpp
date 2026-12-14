@@ -1,6 +1,8 @@
 #include "http2client.h"
 #include "http2_pool.h"
 #include "client_context.h"
+#include "frames.hpp"
+#include <asio/experimental/awaitable_operators.hpp>
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -52,13 +54,14 @@ struct run
     awaitable<void> fetch(std::string path)
     {
         auto client = std::make_shared<http::client>();
-        client->http1_only = mode == "h1";
-        client->http2_only = mode == "isolated" || mode == "shared";
+        if (mode == "h1") client->use_http1();
+        if (mode == "isolated" || mode == "shared" || mode == "check") client->use_h2();
         client->http2_independent = mode == "isolated";
         client->set_ssl_verify_file(ca);
         client->get(origin + path);
         co_await client->async_send();
-        if (client->get_status() != 200 || client->ref_body() != path)
+        auto expected = mode == "h1" || mode == "fallback" ? http::protocol::http1 : http::protocol::h2;
+        if (client->negotiated_protocol() != expected || client->get_status() != 200 || client->ref_body() != path)
             throw std::runtime_error(path + " HTTP " + std::to_string(client->get_status()) + " " + client->error_msg);
     }
 
@@ -164,12 +167,112 @@ struct run
         if (error) std::rethrow_exception(error);
     }
 
+    awaitable<void> negotiate()
+    {
+        for (auto policy : {&http::client::use_http2_first, &http::client::use_http1_first,
+                            &http::client::use_http1, &http::client::use_h2})
+        {
+            http::client c;
+            (c.*policy)().set_ssl_verify_file(ca);
+            bool connected = co_await c.async_connect(origin);
+            if (policy == &http::client::use_h2)
+            {
+                if (connected || !c.ec || c.negotiated_protocol() != http::protocol::none)
+                    throw std::runtime_error("forced HTTP/2 accepted HTTP/1.1");
+                continue;
+            }
+            if (!connected || c.negotiated_protocol() != http::protocol::http1)
+                throw std::runtime_error("expected HTTP/1.1: " + c.error_msg);
+            c.get(origin + "/fallback");
+            co_await c.async_send();
+            if (c.get_status() != 200 || c.page.content != "/fallback")
+                throw std::runtime_error("explicit HTTP/1.1: " + c.error_msg);
+        }
+    }
+
+    awaitable<void> pinned()
+    {
+        using namespace asio::experimental::awaitable_operators;
+        http::client c;
+        if (mode == "clear") c.use_h2c();
+        else if (mode == "dropped") c.use_h2();
+        else c.use_http1_first();
+        c.set_ssl_verify_file(ca);
+        if (!(co_await c.async_connect(origin)) || c.negotiated_protocol() != http::protocol::h2)
+            throw std::runtime_error("expected explicit HTTP/2: " + c.error_msg);
+
+        auto user = c.create_stream();
+        auto order = c.create_stream();
+        auto product = c.create_stream();
+        user.get("/user").set_header("x-item", "red");
+        order.post("/order").set_header("x-item", "blue").set_body(std::string("order=17"));
+        product.get("/product").set_header("x-item", "green");
+        co_await (user.async_send() && order.async_send() && product.async_send());
+        if (user.ec || user.page.code != 200 || user.page.header.at("x-item") != "red" || user.page.content != "/user" ||
+            order.ec || order.page.code != 201 || order.page.header.at("x-item") != "blue" || order.page.content != "order=17" ||
+            product.ec || product.page.code != 200 || product.page.header.at("x-item") != "green" || product.page.content != "/product")
+            throw std::runtime_error("stream response mismatch");
+
+        if (mode == "clear") co_return;
+        if (mode == "pinned")
+        {
+            auto upload = c.create_stream();
+            auto small = c.create_stream();
+            upload.post("/file").add_file("file", ca + ".bin");
+            small.get("/small");
+            co_await (upload.async_send() && small.async_send());
+            if (upload.ec || upload.page.content != "/file" || small.ec || small.page.content != "/small")
+                throw std::runtime_error("concurrent upload failed: " + upload.error_msg + small.error_msg);
+
+            auto a = c.create_stream();
+            auto b = c.create_stream();
+            asio::steady_timer ready(co_await asio::this_coro::executor, steady_clock::time_point::max());
+            int headers = 0;
+            a.get("/hold/a").onheader = b.get("/hold/b").onheader = [&](const char *, unsigned, unsigned) {
+                if (++headers == 2) ready.expires_at(steady_clock::now());
+                return false;
+            };
+            auto wait_for_slot = [&]() -> awaitable<void> {
+                co_await ready.async_wait(asio::as_tuple(asio::use_awaitable));
+                auto queued = c.create_stream();
+                queued.get("/expired").timeout(1);
+                co_await queued.async_send();
+                if (queued.ec != asio::error::timed_out)
+                    throw std::runtime_error("queued timeout: " + queued.error_msg);
+                a.cancel();
+                auto resumed = c.create_stream();
+                resumed.get("/resume");
+                co_await resumed.async_send();
+                if (resumed.ec || resumed.page.content != "/resume")
+                    throw std::runtime_error("stream slot did not reopen");
+            };
+            co_await (a.async_send() && b.async_send() && wait_for_slot());
+            if (a.ec != asio::error::operation_aborted || b.ec || b.page.content != "/hold/b")
+                throw std::runtime_error("cancel affected another stream");
+        }
+
+        auto last = c.create_stream();
+        last.get(mode == "dropped" ? "/close" : "/goaway");
+        co_await last.async_send();
+        if (mode == "dropped" ? !last.ec : last.ec || last.page.content != "/goaway")
+            throw std::runtime_error("unexpected retiring stream outcome");
+        auto retired = c.create_stream();
+        retired.get("/retired");
+        co_await retired.async_send();
+        if (!retired.ec) throw std::runtime_error("retired connection accepted a stream");
+    }
+
     awaitable<void> execute(size_t concurrency, size_t count)
     {
-        if (mode == "fallback")
+        if (mode == "frames")
+            co_await test_frames(origin);
+        else if (mode == "pinned" || mode == "clear" || mode == "dropped")
+            co_await pinned();
+        else if (mode == "fallback")
         {
             co_await fetch("/fallback");
             co_await expect("/fallback", "", true);
+            co_await negotiate();
         }
         else if (mode == "check" || mode == "cap" || mode == "paozhu")
         {

@@ -1,9 +1,11 @@
 // node tests/http2_client/run.mjs <driver> [concurrency] [steady_requests]
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { testFrames } from './frames.mjs';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createSecureServer, constants } from 'node:http2';
+import { createSecureServer, createServer as createClearServer, constants } from 'node:http2';
 import { createServer } from 'node:https';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,13 +19,19 @@ mkdirSync(build, { recursive: true });
 const dir = mkdtempSync(join(build, 'h2-live-'));
 const cert = join(dir, 'server.pem');
 const key = join(dir, 'key.pem');
+const file = Buffer.alloc(512 * 1024, 0x7a);
 
 async function run(mode, tls) {
     const benchmark = ['h1', 'isolated', 'shared'].includes(mode);
-    const server = mode === 'fallback' ? createServer(tls) : createSecureServer({
-        ...tls, allowHTTP1: true,
-        settings: { maxConcurrentStreams: mode === 'cap' ? 2 : Math.max(100, +concurrency) }
-    });
+    const offers = [];
+    const pinned = ['pinned', 'clear', 'dropped'].includes(mode);
+    const settings = { maxConcurrentStreams: pinned || mode === 'cap' ? 2 : Math.max(100, +concurrency) };
+    const server = mode === 'fallback' ? createServer({
+        ...tls, ALPNCallback({ protocols }) {
+            offers.push(protocols);
+            return protocols.find(p => p === 'http/1.1');
+        }
+    }) : mode === 'clear' ? createClearServer({ settings }) : createSecureServer({ ...tls, allowHTTP1: true, settings });
     const sockets = new Set();
     const routes = new Map();
     const sessions = new WeakMap();
@@ -48,6 +56,13 @@ async function run(mode, tls) {
     });
     const large = Buffer.alloc(256 * 1024, 'b');
     const upload = Buffer.alloc(256 * 1024, 'a');
+    let firstReply, resumeFile, sendSmall, finishHeld, resetCode;
+    function releaseUpload() {
+        if (sendSmall && resumeFile) {
+            sendSmall();
+            resumeFile();
+        }
+    }
     server.on('stream', (stream, headers) => {
         const session = stream.session;
         if (!sessions.has(session)) sessions.set(session, { id: ++sessionId, last: 0, active: 0 });
@@ -70,6 +85,13 @@ async function run(mode, tls) {
             return stream.close(constants.NGHTTP2_REFUSED_STREAM);
         if (path === '/reset') return stream.close(constants.NGHTTP2_CANCEL);
         if (path === '/close') return session.destroy();
+        if (path === '/hold/a' || path === '/hold/b') {
+            stream.respond({ ':status': 200, 'content-type': 'text/plain' });
+            if (path === '/hold/a') stream.on('close', () => { resetCode = stream.rstCode; });
+            else finishHeld = () => stream.end(path);
+            return;
+        }
+        if (path === '/resume') finishHeld();
         if (path === '/stall') return;
         if (path === '/events') {
             stream.respond({ ':status': 200, 'content-type': 'text/event-stream' });
@@ -86,7 +108,49 @@ async function run(mode, tls) {
             if (path === '/goaway') session.goaway(constants.NGHTTP2_NO_ERROR, stream.id);
             stream.end(body);
         }
-        if (path === '/upload' || path === '/window') {
+        if (['/user', '/order', '/product'].includes(path)) {
+            const chunks = [];
+            stream.on('data', chunk => chunks.push(chunk));
+            stream.on('end', () => {
+                const post = path === '/order';
+                const body = Buffer.concat(chunks).toString();
+                if (headers[':method'] !== (post ? 'POST' : 'GET') || body !== (post ? 'order=17' : ''))
+                    problems.push('unexpected request for ' + path);
+                const respond = () => {
+                    stream.respond({ ':status': post ? 201 : 200, 'x-item': headers['x-item'], 'content-type': 'text/plain' });
+                    stream.end(post ? body : path);
+                };
+                // Require two overlapping requests before releasing the first slot.
+                if (firstReply === undefined) {
+                    firstReply = respond;
+                    return;
+                }
+                respond();
+                firstReply?.();
+                firstReply = null;
+            });
+        } else if (path === '/file') {
+            const chunks = [];
+            stream.on('data', chunk => {
+                chunks.push(chunk);
+                if (chunks.length === 1) {
+                    stream.pause();
+                    resumeFile = () => stream.resume();
+                    releaseUpload();
+                }
+            });
+            stream.on('end', () => {
+                const bytes = Buffer.concat(chunks);
+                const boundary = headers['content-type'].split('boundary=')[1];
+                const end = bytes.indexOf('\r\n--' + boundary + '--');
+                if (headers[':method'] !== 'POST' || !bytes.subarray(bytes.indexOf('\r\n\r\n') + 4, end).equals(file))
+                    problems.push('multipart file mismatch');
+                reply(path);
+            });
+        } else if (path === '/small') {
+            sendSmall = () => reply(path);
+            releaseUpload();
+        } else if (path === '/upload' || path === '/window') {
             const chunks = [];
             stream.on('data', chunk => chunks.push(chunk));
             stream.on('end', () => {
@@ -104,7 +168,7 @@ async function run(mode, tls) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-        const origin = 'https://127.0.0.1:' + server.address().port;
+        const origin = (mode === 'clear' ? 'http' : 'https') + '://127.0.0.1:' + server.address().port;
         const child = spawn(resolve(driver), [mode, origin, cert, concurrency, steady],
                             { stdio: ['pipe', 'pipe', 'inherit'], timeout: 120000 });
         const done = once(child, 'close');
@@ -121,7 +185,7 @@ async function run(mode, tls) {
         }
         const [code, signal] = await done;
         if (!benchmark || code !== 0)
-            console.log(JSON.stringify({ mode, ...counts, routes: Object.fromEntries(routes) }));
+            console.log(JSON.stringify({ mode, ...counts, offers, resetCode, routes: Object.fromEntries(routes) }));
         for (const phase of phases) console.log(JSON.stringify(phase));
         assert.equal(code, 0, mode + ' driver failed: ' + (signal ?? code));
         assert.deepEqual(problems, []);
@@ -135,7 +199,23 @@ async function run(mode, tls) {
                 assert.equal(p.tcp, mode === 'shared' ? Number(p.phase === 'cold') : requests);
             }
         } else if (mode === 'fallback') {
-            assert.equal(counts.http1, 1);
+            assert.deepEqual(offers, [['h2', 'http/1.1'], ['h2'], ['h2', 'http/1.1'],
+                                      ['http/1.1', 'h2'], ['http/1.1'], ['h2']]);
+            assert.equal(counts.tcp, 6);
+            assert.equal(counts.http1, 4);
+        } else if (pinned) {
+            assert.equal(counts.tcp, 1);
+            assert.equal(counts.handshakes, mode === 'clear' ? 0 : 1);
+            assert.equal(counts.http1, 0);
+            assert.equal(counts.max_active_per_session, 2);
+            const expected = ['/user', '/order', '/product'];
+            if (mode === 'pinned') {
+                expected.push('/file', '/small', '/hold/a', '/hold/b', '/resume', '/goaway');
+                assert.equal(resetCode, constants.NGHTTP2_CANCEL);
+            }
+            if (mode === 'dropped') expected.push('/close');
+            assert.deepEqual([...routes.keys()].sort(), expected.sort());
+            assert.equal(counts.streams, expected.length);
         } else {
             assert.equal(counts.http1, 0);
             const echoes = [...routes].filter(([path]) => path.startsWith('/echo/'));
@@ -168,7 +248,10 @@ try {
     execFileSync('openssl', ['req', '-config', config, '-x509', '-newkey', 'rsa:2048', '-nodes',
                              '-days', '1', '-keyout', key, '-out', cert], { stdio: 'pipe' });
     const tls = { key: readFileSync(key), cert: readFileSync(cert) };
-    for (const mode of ['check', 'cap', 'fallback', 'h1', 'isolated', 'shared']) await run(mode, tls);
+    writeFileSync(cert + '.bin', file);
+    for (const mode of ['check', 'cap', 'fallback', 'clear', 'pinned', 'dropped', 'h1', 'isolated', 'shared'])
+        await run(mode, tls);
+    await testFrames(base => promisify(execFile)(resolve(driver), ['frames', base, cert, concurrency, steady], { timeout: 120000 }));
 } finally {
     rmSync(dir, { recursive: true, force: true });
 }

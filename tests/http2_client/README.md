@@ -20,7 +20,17 @@ Paozhu 自测使用空的 build/h2run 工作目录，conf/ 仅需复制 server.c
 ../../bin/http2_client_driver.exe paozhu https://localhost:18443 conf/localhost.pem 8 8
 ```
 
-## 结果
+## 协议断言
+
+`fallback` 使用支持 ALPNCallback 的 Node.js（建议 22 或更高版本），直接记录客户端声明的协议顺序。服务端只接受 HTTP/1.1。脚本对照实际请求数与 TCP 连接数，检查强制 HTTP/2 的失败和显式连接回落后的握手复用。
+
+`clear` 使用明文 h2c，`pinned` 让服务端在客户端优先声明 HTTP/1.1 时选择 h2，`dropped` 强制 TLS HTTP/2。三个模式均限定两条并发流，服务端收到两个请求后才乱序回包。三个独立请求必须在同一 TCP 连接完成，状态码、请求头、响应头及正文逐一匹配。日志中的 routes 记录每个路径对应的 [连接编号, 流编号]。
+
+`pinned` 还会暂停 512 KiB 文件上传直到收到小请求，并核对完整的 multipart 文件内容。随后两条流占满名额，第三条请求在排队时超时，服务端不得收到该路径。取消其中一条活动流必须产生 CANCEL 复位，释放的名额允许新请求进入，另一条流继续完成。GOAWAY 或异常断线后继续提交请求必须失败，服务端不得看到新连接。
+
+`frames` 使用独立 TCP 服务端控制 HTTP/2 帧序列，验证流和连接的窗口更新、动态 SETTINGS 及并发上传调度。
+
+## 既有基准结果
 
 Windows x64、i7-13645HX、MSVC 14.52 Release、OpenSSL 3.5.10、Node 26.13.1。本机回环单次测量，时间单位为毫秒。每行按阶段报告新建 TCP 连接和 TLS 握手，内存为客户端进程截至阶段结束的峰值工作集。CPU 是客户端进程内核和用户时间之和，短阶段读数 0 表示未跨越计时粒度。
 
