@@ -22,7 +22,6 @@
 
 namespace http
 {
-enum class protocol { none, http1, h2 };
 class client_stream;
 
 struct upload_file
@@ -103,6 +102,7 @@ class client : public std::enable_shared_from_this<client>
     client &use_h2c() { return select_protocol(protocol_policy::h2c); }
     client &use_http1_first() { return select_protocol(protocol_policy::http1_first); }
     client &use_http1() { return select_protocol(protocol_policy::http1); }
+    protocol alpn_protocol() const noexcept { return alpn_; }
     protocol negotiated_protocol() const noexcept { return negotiated_; }
     client_stream create_stream() const;
     bool http2_independent = false;
@@ -306,12 +306,15 @@ class client : public std::enable_shared_from_this<client>
 
   private:
     protocol_policy policy_ = protocol_policy::http2_first;
+    protocol alpn_ = protocol::none;
+    bool sync_connection_ = false;
     protocol negotiated_ = protocol::none;
     std::shared_ptr<h2::session> session_;
     std::string connected_origin_;
     client &select_protocol(protocol_policy);
     bool valid_target();
     bool allow_http1();
+    template <typename T> T wait_tls(asio::awaitable<T> operation);
     bool raw_socket_ready();
     std::shared_ptr<h2::request> transport_request() const;
     asio::awaitable<void> send_request(std::shared_ptr<client> lifetime);
