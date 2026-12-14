@@ -13,6 +13,7 @@
 
 namespace http
 {
+enum class protocol { none, http1, h2 };
 enum class protocol_policy { h2, http2_first, h2c, http1_first, http1 };
 }
 
@@ -38,6 +39,7 @@ struct request
     std::function<asio::awaitable<void>(std::string_view)> on_data;
 
     asio::error_code ec;
+    protocol alpn = protocol::none;
     bool negotiated_h2 = false;
     std::shared_ptr<tls_stream> fallback;
     std::shared_ptr<asio::ip::tcp::socket> plain_fallback;

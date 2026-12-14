@@ -39,6 +39,7 @@ struct dial
     tcp::resolver resolver;
     std::shared_ptr<tcp::socket> socket;
     std::shared_ptr<tls_stream> ssl;
+    protocol alpn = protocol::none;
     bool stopped = false;
 
     void stop()
@@ -97,10 +98,16 @@ struct dial
         SSL_get0_alpn_selected(handle, &selected, &size);
         if (!size)
             co_return false;
-        std::string_view protocol(reinterpret_cast<const char *>(selected), size);
-        if (protocol == "http/1.1")
+        std::string_view name(reinterpret_cast<const char *>(selected), size);
+        if (name == "http/1.1")
+        {
+            alpn = protocol::http1;
             co_return false;
-        if (protocol != "h2" || http1_only || key.policy == protocol_policy::http1 || SSL_version(handle) < TLS1_2_VERSION)
+        }
+        if (name != "h2")
+            throw asio::system_error(asio::error::operation_not_supported);
+        alpn = protocol::h2;
+        if (http1_only || key.policy == protocol_policy::http1 || SSL_version(handle) < TLS1_2_VERSION)
             throw asio::system_error(asio::error::operation_not_supported);
         co_return true;
     }
@@ -138,6 +145,7 @@ using job = std::shared_ptr<ticket>;
 struct slot
 {
     std::shared_ptr<connection> session;
+    protocol alpn;
     std::shared_ptr<timer> expiry;
 };
 
@@ -154,10 +162,13 @@ struct bucket : std::enable_shared_from_this<bucket>
     std::list<slot> sessions;
     std::shared_ptr<dial> opening;
 
-    void fail_waiters(asio::error_code ec)
+    void fail_waiters(asio::error_code ec, protocol alpn)
     {
         for (auto &j : pending)
+        {
+            j->value->alpn = alpn;
             j->finish(ec);
+        }
         pending.clear();
     }
 
@@ -187,6 +198,8 @@ struct bucket : std::enable_shared_from_this<bucket>
             r.replayable && (!r.read_body || r.rewind_body))
         {
             j->retried = true;
+            r.alpn = protocol::none;
+            r.negotiated_h2 = false;
             j->state = ticket::phase::waiting;
             pending.push_back(j);
         }
@@ -210,9 +223,9 @@ struct bucket : std::enable_shared_from_this<bucket>
             if (c.draining())
             {
                 if (usage == mode::pinned)
-                    fail_waiters(c.error() ? c.error() : asio::error::not_connected);
+                    fail_waiters(c.error() ? c.error() : asio::error::not_connected, it->alpn);
                 else if (!c.ready() && c.error())
-                    fail_waiters(c.error());
+                    fail_waiters(c.error(), it->alpn);
                 if (it->expiry)
                     it->expiry->cancel();
                 if (!c.active())
@@ -232,6 +245,7 @@ struct bucket : std::enable_shared_from_this<bucket>
             {
                 auto j = pending.front();
                 pending.pop_front();
+                j->value->alpn = it->alpn;
                 j->value->negotiated_h2 = true;
                 j->finish({});
             }
@@ -249,6 +263,7 @@ struct bucket : std::enable_shared_from_this<bucket>
                     }
                 }
                 j->stream = it->session;
+                j->value->alpn = it->alpn;
                 j->value->negotiated_h2 = true;
                 j->state = ticket::phase::active;
                 c.submit(j->value);
@@ -292,7 +307,7 @@ struct bucket : std::enable_shared_from_this<bucket>
         else if (usage == mode::pinned && pending.front()->state != ticket::phase::connecting)
         {
             if (!usable)
-                fail_waiters(asio::error::not_connected);
+                fail_waiters(asio::error::not_connected, protocol::none);
         }
         else if (!opening && !initializing && (usage == mode::pinned || usable < key.connections))
         {
@@ -311,6 +326,7 @@ struct bucket : std::enable_shared_from_this<bucket>
             co_return;
         if (h1)
         {
+            h1->value->alpn = d->alpn;
             if (!ec)
                 h1->value->fallback = std::move(d->ssl);
             h1->finish(ec);
@@ -319,7 +335,7 @@ struct bucket : std::enable_shared_from_this<bucket>
         self->opening.reset();
         if (ec)
         {
-            self->fail_waiters(ec);
+            self->fail_waiters(ec, d->alpn);
             co_return;
         }
         if (!h2)
@@ -338,6 +354,7 @@ struct bucket : std::enable_shared_from_this<bucket>
                 }
                 else if (d->ssl)
                 {
+                    j->value->alpn = d->alpn;
                     j->value->fallback = std::move(d->ssl);
                     j->finish({});
                 }
@@ -354,7 +371,9 @@ struct bucket : std::enable_shared_from_this<bucket>
             if (auto owner = weak.lock())
                 owner->changed();
         }, self->key.streams);
-        self->sessions.push_back({c, {}});
+        self->sessions.push_back({c, d->alpn, {}});
+        for (auto &j : self->pending)
+            j->value->alpn = d->alpn;
         c->start();
     }
 
@@ -463,6 +482,7 @@ asio::awaitable<std::shared_ptr<session>> async_connect(std::shared_ptr<request>
     req->ec.clear();
     req->fallback.reset();
     req->plain_fallback.reset();
+    req->alpn = protocol::none;
     req->negotiated_h2 = false;
     if (!req->max_streams)
     {
@@ -485,6 +505,7 @@ asio::awaitable<void> async_send(std::shared_ptr<request> req, std::shared_ptr<s
     req->ec.clear();
     req->fallback.reset();
     req->plain_fallback.reset();
+    req->alpn = protocol::none;
     req->negotiated_h2 = false;
     auto ex = co_await asio::this_coro::executor;
     std::shared_ptr<bucket> pool;
