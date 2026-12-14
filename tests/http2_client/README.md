@@ -1,0 +1,38 @@
+# HTTP/2 客户端实测
+
+## 复跑
+
+使用仓库的 CMake 依赖，开启 ENABLE_TESTS。Windows 还需开启 ENABLE_VCPKG，设置 vcpkg 工具链，并将运行时 DLL、openssl 和 Node 放入 PATH。以下命令使用单配置 Release 生成器，工作目录为仓库根目录。
+
+```sh
+cmake --build build/h2win --target http2_client_driver test_http2_headers_split test_http2_hpack_encoder
+ctest --test-dir build/h2win -R http2_h --output-on-failure
+node tests/http2_client/run.mjs bin/http2_client_driver.exe 8 4096
+```
+
+脚本在 build 下生成临时证书，使用本机 Node HTTP/2 和 HTTPS 服务端，结束后删除证书。每个模式在独立进程中使用一个 io_context 线程，请求相同的 /bench/{序号}，服务端返回请求路径。首批 8 个请求完成后才开始稳态统计。HTTP/1.1 使用 Connection: close，独立 HTTP/2 每请求建连。该对照不能代表已有 HTTP/1.1 长连接池的负载。
+
+Paozhu 自测使用空的 build/h2run 工作目录，conf/ 仅需复制 server.conf、dh4096.pem 并放入本地证书和密钥。不要复制依赖外部数据库的 orm.conf。配置 httpport=18480、httpsport=18443、mainhost=localhost、certificate_chain_file=localhost.pem、private_key_file=localhost.key、ip6_listen_enable=0、http2_enable=1。证书需包含 DNS:localhost。进入 build/h2run 执行以下命令，在另一终端同目录运行驱动。
+
+```sh
+../../bin/paozhu.exe conf/server.conf
+../../bin/http2_client_driver.exe paozhu http://127.0.0.1:18480 conf/localhost.pem 8 8
+../../bin/http2_client_driver.exe paozhu https://localhost:18443 conf/localhost.pem 8 8
+```
+
+## 结果
+
+Windows x64、i7-13645HX、MSVC 14.52 Release、OpenSSL 3.5.10、Node 26.13.1。本机回环单次测量，时间单位为毫秒。每行按阶段报告新建 TCP 连接和 TLS 握手，内存为客户端进程截至阶段结束的峰值工作集。CPU 是客户端进程内核和用户时间之和，短阶段读数 0 表示未跨越计时粒度。
+
+| 模式 | 阶段 | 成功/请求 | 请求/秒 | p50 | p95 | p99 | CPU | 峰值字节 | 新 TCP/TLS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| HTTP/1.1 | 冷 | 8/8 | 597.49 | 8.576 | 12.162 | 12.162 | 0 | 16039936 | 8/8 |
+| HTTP/1.1 | 稳态 | 4096/4096 | 1154.69 | 6.840 | 7.853 | 8.581 | 3484.38 | 16736256 | 4096/4096 |
+| 独立 HTTP/2 | 冷 | 8/8 | 648.64 | 11.944 | 12.056 | 12.056 | 15.625 | 16416768 | 8/8 |
+| 独立 HTTP/2 | 稳态 | 4096/4096 | 1143.87 | 6.876 | 8.853 | 10.266 | 3437.50 | 17420288 | 4096/4096 |
+| 共享 HTTP/2 | 冷 | 8/8 | 1161.42 | 6.638 | 6.845 | 6.845 | 0 | 15040512 | 1/1 |
+| 共享 HTTP/2 | 稳态 | 4096/4096 | 39826.70 | 0.173 | 0.312 | 0.416 | 93.75 | 15335424 | 0/0 |
+
+共享模式稳态沿用首批唯一一条物理连接。Node 观测到两个入口依次复用流 1、3 至 17。并发上限为 2 时，8 个请求使用两条连接，每连接最多 2 个活动流。乱序回包、65535 字节和 256 KiB 上传回显、分段 SSE、响应上限、复位、拒绝后重试、取消、超时、GOAWAY、断线恢复及 ALPN 回落均通过。Paozhu 的 h2c、TLS 各 8 个请求均返回预期的 Hello, World!。该配置下用 IP 代替 localhost 发起 TLS 握手失败。现有 headers_split、hpack_encoder 两项测试通过。
+
+各驱动完成请求后调用 close_idle，io_context 自然退出。取消、超时后同一物理连接仍可用。峰值工作集和进程退出不能证明无泄漏。本轮未使用内存或线程消毒器，未覆盖多线程竞争、执行上下文中途销毁、流 ID 耗尽、文件落盘、慢消费者长时间施压、Linux 或 macOS。
