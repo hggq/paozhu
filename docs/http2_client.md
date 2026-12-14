@@ -1,23 +1,33 @@
-# Paozhu 原生 HTTP/2 客户端
+# 用 http::client 协商协议与并发发送 HTTP/2 请求
 
-## 选择入口
+## 选择协议
 
-| 入口 | HTTPS | 明文 HTTP | 结果 |
-|---|---|---|---|
-| `http::client::async_send()` | ALPN 协商 h2 或 HTTP/1.1 | 默认 HTTP/1.1 | 读 `ec`、`error_msg` 和 `page` |
-| `http::http2client` | 要求协商出 h2 | 直接发 HTTP/2 连接前言，要求服务端支持明文 HTTP/2 | 返回持有数据的 `http2response` |
+在建连或发送前选择策略。五个方法返回 `client &`，最后一次选择生效。
 
-同步 `client::send()` 保持 HTTP/1.1。每个正在执行的请求使用一个独立实例。两个入口都能在同一 Asio 执行上下文中复用连接，无须自行保存连接或把可变的请求对象放进全局变量。
+| 方法 | HTTPS 的 ALPN 声明顺序 | 明文 HTTP |
+|---|---|---|
+| `use_h2()` | 只声明 h2，未选中即失败 | 拒绝 |
+| `use_http2_first()`（默认） | h2、http/1.1 | HTTP/1.1 |
+| `use_h2c()` | 拒绝 | 直接发送 HTTP/2 前言，服务端须支持 Prior Knowledge |
+| `use_http1_first()` | http/1.1、h2 | HTTP/1.1 |
+| `use_http1()` | 仅 HTTP/1.1 | HTTP/1.1 |
 
-下面两个协程可直接在 Paozhu 的异步控制器中调用。请先判断传输错误，再判断 HTTP 状态码。服务器返回 404 时仍可能收到完整的响应。
+服务端可以选择声明列表中的第二项。TLS 握手成功但未选出 ALPN 时，允许 HTTP/1.1 的策略使用 HTTP/1.1。检查 `async_connect()` 的布尔结果或 `async_send()` 的 `ec`，再读取 `negotiated_protocol()`。实际协议为 `http::protocol::http1` 或 `http::protocol::h2`，尚未确定时为 `http::protocol::none`。h2c 同样返回 `h2`。
+
+迁移时将 `http1_only = true` 改为 `use_http1()`，将 `http2_only = true` 按 URL 分别改为 `use_h2()` 或 `use_h2c()`。同步 `send()` 仅支持 HTTP/1.1。
+
+## 普通请求
+
+下面的协程可直接在 Paozhu 的异步控制器中调用。每个并发请求使用独立实例，连接池自动选择可用的 HTTP/2 连接。先判断传输错误，再判断 HTTP 状态码。服务器返回 404 时仍可能收到完整的响应。
 
 ```cpp
-#include "http2client.h"
+#include "httpclient.h"
+#include <stdexcept>
 
 asio::awaitable<std::string> fetch_text(std::string url)
 {
     http::client c;
-    c.get(url);
+    c.use_http2_first().get(url);
     c.timeout(10);
     co_await c.async_send();
     if (c.ec)
@@ -26,6 +36,53 @@ asio::awaitable<std::string> fetch_text(std::string url)
         throw std::runtime_error(std::to_string(c.page.code));
     co_return std::move(c.page.content);
 }
+```
+
+## 在一条连接上并发请求
+
+向支持 h2 的 HTTPS 源传入形如 `https://api.example.com` 的地址。以下协程用 Asio 的 `&&` 同时启动两次发送，等两者结束后分别检查结果。要连接明文 HTTP/2 服务，改用 `use_h2c()` 和 `http://` 地址。
+
+```cpp
+#include <asio/experimental/awaitable_operators.hpp>
+
+asio::awaitable<std::pair<std::string, std::string>> fetch_pair(std::string origin)
+{
+    using namespace asio::experimental::awaitable_operators;
+    http::client c;
+    c.use_h2();
+    if (!(co_await c.async_connect(origin)))
+        throw asio::system_error(c.ec);
+    if (c.negotiated_protocol() != http::protocol::h2)
+        throw std::logic_error("HTTP/2 required");
+
+    auto user = c.create_stream();
+    auto order = c.create_stream();
+    user.get("/user").set_header("Accept", "application/json");
+    order.post("/order").add_post("id", "42");
+    order.request().timeout(10);
+    co_await (user.async_send() && order.async_send());
+    if (user.ec)
+        throw asio::system_error(user.ec);
+    if (order.ec)
+        throw asio::system_error(order.ec);
+    if (user.page.code != 200 || order.page.code != 200)
+        throw std::runtime_error("unexpected HTTP status");
+    co_return std::make_pair(std::move(user.page.content), std::move(order.page.content));
+}
+```
+
+`async_connect()` 建立 HTTP/2 连接后等待首个 SETTINGS，即便此时对端允许的并发数为零也可完成建连。若协商出 HTTP/1.1，可在原客户端上顺序发送请求。没有显式 HTTP/2 会话时调用 `create_stream()` 会抛出 `std::logic_error`。
+
+每次请求创建一个可移动、不可复制的 `http::client_stream`。用 `get` 或 `post` 设置同源路径，用 `request()` 访问原有请求配置，再通过流的 `async_send()` 发送。每条流独立持有请求、`page`、`ec` 和 `error_msg`。发送期间请勿修改同一请求。流与在途操作共同持有会话，父客户端销毁后已有流仍可使用。销毁流句柄不会取消在途发送。需要终止时调用该流的 `cancel()`，后续请求另建流。
+
+普通连接池在对端并发限制为 2 时可使用两条连接，见[基线实验](../STATE.md)。显式会话沿用相同的队列和协议引擎，名额用完时只在原连接上等待。显式会话不自动重试或另行建连，收到 GOAWAY 后应由调用方决定是否建立新会话。
+
+## 需要独立持有响应时
+
+`http::http2client` 包装同一套 `client`，按 HTTPS 或明文 URL 选择强制 h2 或 h2c，并把结果移入返回值。
+
+```cpp
+#include "http2client.h"
 
 asio::awaitable<http::http2response> fetch_json(std::string url, std::stop_token stop)
 {
@@ -63,15 +120,13 @@ SSE 沿用 `async_on_sse_event` 或 `on_sse_event`，事件包含 `data:` 前缀
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `http1_only` | false | 统一入口仅使用 HTTP/1.1 |
-| `http2_only` | false | 要求 HTTP/2，独立入口发送时开启 |
 | `http2_independent` | false | 单独建连，可用于测量连接建立成本 |
 | `http2_max_connections` | 2 | 每个池键可接收新流的连接预算 |
 | `http2_max_streams` | 100 | 单连接准入上限，同时受对端 SETTINGS 限制 |
 | `http2_max_buffer` | 16 MiB | 单流缓冲正文或单个 SSE 事件的上限 |
-| `http2_retry` | true | 仅在明确未处理且可重放时重试一次 |
+| `http2_retry` | true | 自动池仅在明确未处理且可重放时重试一次 |
 
-同一执行上下文内，主机、端口、TLS 模式、CA 和客户端证书及密钥路径、连接与流上限、空闲策略共同区分连接池。HTTPS 使用 OpenSSL 信任路径，必要时将 `load_verify_file` 指向可信 CA 的 PEM 文件。不同策略会建立不同的池。每源两条连接的默认值按池键计算，退役中的连接可继续完成旧流。应用还需限制同时发起的请求数，单流缓冲预算无法限制整个进程的内存。
+同一执行上下文内，主机、端口、协议策略、TLS 模式、CA 和客户端证书及密钥路径、连接与流上限、空闲策略共同区分连接池。HTTPS 使用 OpenSSL 信任路径，必要时调用 `set_ssl_verify_file()` 指定可信 CA 的 PEM 文件。每源两条连接的默认值按池键计算，退役中的连接可继续完成旧流。应用还需限制同时发起的请求数，单流缓冲预算无法限制整个进程的内存。
 
 短命程序中，空闲连接的异步读和回收定时器可能让 `io.run()` 在最后一次请求后继续等待 30 秒。包含 `http2_pool.h`，在全部请求结束后调用 `http::h2::close_idle(io);`，让该上下文异步关闭空闲连接，再等待 `run()` 返回。
 
@@ -80,7 +135,7 @@ SSE 沿用 `async_on_sse_event` 或 `on_sse_event`，事件包含 `data:` 前缀
 1. [业务入口](../vendor/httpserver/src/httpclient.cpp) 用既有请求构造逻辑处理参数、Cookie 和上传内容。HTTP/2 适配层将请求转换为伪头字段、普通字段和按需读取的正文。HTTPS 协商出 HTTP/1.1 时，统一入口使用已经握手的 TLS 流继续发送。
 2. [连接池](../vendor/httpserver/src/http2_pool.cpp) 在执行上下文内定位源，由 `co_spawn` 把调度工作交给该源的 strand。首次连接等待首个 SETTINGS，并发请求排队共享这次建连。优先填满已有连接，饱和后按预算扩容，其余请求按先后顺序等待。空闲回收默认等待 30 秒。
 3. [连接](../vendor/httpserver/src/http2_connection.cpp) 为每个请求分配单调递增的奇数流号。流从待发送进入等待响应头、接收正文和接收完成，错误进入失败状态。上传进度独立记录，以便处理服务端提前响应。连接拥有流表和两个独立的 HPACK 状态，读循环按流号分发。写入串行执行，按实际发送顺序编码请求头，同一头块的 CONTINUATION 连续发送。
-4. 每条流独立消费数据。连接和流的初始接收窗口均为 65,535 字节，按半窗累计更新。连接在接收数据后归还额度，流在应用消费完成后归还额度。这样慢流的积压受自身窗口限制，其他流仍可前进。流量窗口与应用累积正文的缓冲上限分别生效。
+4. 每条流独立消费数据。每流初始接收窗口为 65,535 字节，连接将接收窗口扩至该值乘以本地流上限，最多为 2³¹ − 1。消费或丢弃数据后按 32,768 字节的阈值批量归还额度。这样慢流的积压受自身窗口限制，其他流仍可前进。流量窗口与应用累积正文的缓冲上限分别生效。
 5. 超时、取消或断线时，连接结束受影响的流，等待正在消费的回调退出，再交付请求结果。`co_spawn` 将业务协程恢复到调用方的执行器。客户端销毁后，池仍可复用有效连接。停止 `io_context` 会暂停完成处理，需 `restart()` 后再 `run()` 才能交付剩余结果。直接析构上下文只能清理挂起操作。
 
 收到 GOAWAY 或用尽流号时，连接停止准入。GOAWAY 最后接受的流号以外的请求、收到 REFUSED_STREAM 的请求可以判定为未处理，仍须满足可重放条件。普通断线、超时或业务错误不能证明请求未执行。遇到这类失败，调用方应先确认业务结果再决定是否重新提交。
