@@ -48,6 +48,15 @@ void connection::start()
     control = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     // Disable server push and advertise the decoder's 64 KiB header list budget.
     control += frame(settings_type, 0, 0, std::string_view("\0\2\0\0\0\0\0\6\0\1\0\0", 12));
+    // Reserve one receive window per local stream so a suspended consumer
+    // cannot exhaust the credit needed by its siblings.
+    const auto windows = (std::min<std::size_t>)(local_limit, 0x7fffffffu / 65535u);
+    if (windows > 1)
+    {
+        auto extra = static_cast<std::uint32_t>((windows - 1) * 65535u);
+        control += frame(update, 0, 0, u32(extra));
+        recv_window += extra;
+    }
     schedule_write();
     read();
 }
@@ -138,6 +147,8 @@ void connection::finish(std::uint32_t id, asio::error_code ec, bool unprocessed)
         }
         return;
     }
+    for (const auto &chunk : s.chunks)
+        credit_connection(chunk.size());
     auto req = std::move(s.req);
     streams.erase(it);
     req->complete(ec, unprocessed);
@@ -235,7 +246,10 @@ void connection::upload()
         auto &s = it++->second;
         if (!s.sending || s.send_window <= 0 || s.state == phase::failed)
             continue;
-        const auto n = static_cast<std::size_t>((std::min)({send_window, s.send_window, std::int64_t(frame_size)}));
+        // Keep one fair scheduling quantum even if the peer permits larger frames.
+        auto n = static_cast<std::size_t>((std::min)({send_window, s.send_window, std::int64_t(frame_size)}));
+        if (s.upload_remaining && *s.upload_remaining < n)
+            n = static_cast<std::size_t>(*s.upload_remaining);
         std::string chunk;
         try { chunk = s.req->read_body(n); }
         catch (...)
@@ -380,8 +394,9 @@ void connection::handle(frame_header h, std::string_view bytes)
         for (auto it = streams.upper_bound((std::min)(last, last_opened)); it != streams.end();)
         {
             auto &[sid, s] = *it++;
-            if (s.state == phase::pending || s.state == phase::awaiting_headers)
-                finish(sid, {static_cast<int>(code ? code : refused), connection_error}, true);
+            if (s.state != phase::received)
+                finish(sid, {static_cast<int>(code ? code : refused), connection_error},
+                       s.state == phase::pending || s.state == phase::awaiting_headers);
         }
         changed();
         schedule_write();
@@ -509,7 +524,10 @@ void connection::response_headers(std::uint32_t id)
     if (!status || (status < 200 && headers_end_stream))
         return reset(id, protocol);
     if (status < 200)
+    {
+        s.state = phase::informational;
         return;
+    }
     s.state = phase::receiving;
     s.no_body = s.no_body || status == 204 || status == 304;
     if (!s.no_body)
@@ -536,8 +554,21 @@ void connection::end_response(std::uint32_t id)
         finish(id);
 }
 
+void connection::credit_connection(std::size_t n)
+{
+    consumed += static_cast<std::uint32_t>(n);
+    if (consumed >= 32768 && !stopped && !failure)
+    {
+        control += frame(update, 0, 0, u32(consumed));
+        recv_window += consumed;
+        consumed = 0;
+        schedule_write();
+    }
+}
+
 void connection::credit(std::uint32_t id, std::size_t n)
 {
+    credit_connection(n);
     auto &s = streams.at(id);
     s.consumed += static_cast<std::uint32_t>(n);
     if (s.consumed >= 32768 && s.state == phase::receiving && !stopped && !failure)
@@ -554,27 +585,19 @@ void connection::data(std::uint32_t id, std::string_view bytes, std::uint32_t le
     recv_window -= length;
     if (recv_window < 0)
         return protocol_error(flow);
-    if (recv_window < 32768)
-    {
-        control += frame(update, 0, 0, u32(static_cast<std::uint32_t>(65535 - recv_window)));
-        recv_window = 65535;
-        schedule_write();
-    }
     auto it = streams.find(id);
     if (it == streams.end() || it->second.state == phase::failed)
-        return;
+        return credit_connection(length);
     auto &s = it->second;
-    if (s.state != phase::receiving || (s.no_body && !bytes.empty()))
-        return reset(id, s.state == phase::received ? closed : protocol);
     s.recv_window -= length;
-    if (s.recv_window < 0)
-        return reset(id, flow);
-    if (s.remaining)
+    if (s.state != phase::receiving || (s.no_body && !bytes.empty()) ||
+        s.recv_window < 0 || (s.remaining && *s.remaining < bytes.size()))
     {
-        if (*s.remaining < bytes.size())
-            return reset(id, protocol);
-        *s.remaining -= bytes.size();
+        credit_connection(length);
+        return reset(id, s.state == phase::received ? closed : s.recv_window < 0 ? flow : protocol);
     }
+    if (s.remaining)
+        *s.remaining -= bytes.size();
     credit(id, length - bytes.size());
     if (!bytes.empty())
     {

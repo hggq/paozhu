@@ -26,7 +26,7 @@ class connection : public std::enable_shared_from_this<connection>
     asio::error_code error() const { return failure; }
 
   private:
-    enum class phase { pending, awaiting_headers, receiving, received, failed };
+    enum class phase { pending, awaiting_headers, informational, receiving, received, failed };
     struct stream
     {
         std::shared_ptr<request> req;
@@ -47,6 +47,7 @@ class connection : public std::enable_shared_from_this<connection>
     std::size_t local_limit;
     std::uint32_t peer_limit = 0xffffffffu, next_id = 1, last_opened = 0, last_accepted = 0x7fffffffu;
     std::int64_t initial_window = 65535, send_window = 65535, recv_window = 65535;
+    std::uint32_t consumed = 0;
     bool configured = false, acknowledged = false, retiring = false, stopped = false;
     asio::error_code failure;
     std::map<std::uint32_t, stream> streams;
@@ -70,6 +71,7 @@ class connection : public std::enable_shared_from_this<connection>
     void end_response(std::uint32_t);
     void start_consumer(std::uint32_t);
     asio::awaitable<void> consume(std::uint32_t);
+    void credit_connection(std::size_t);
     void credit(std::uint32_t, std::size_t);
     void schedule_write();
     void write();
