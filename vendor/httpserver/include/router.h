@@ -82,7 +82,9 @@ class router
     asio::awaitable<std::string> co_resolve(std::shared_ptr<httppeer> peer, int known_idx = -1);
 
     // — 间隔任务：按任务名精确执行 sync regfun，不跑 pre、不回落 404/home —
-    void run_timeloop_task(std::shared_ptr<httppeer> &peer, const std::string &taskname);
+    // slot 是登记那一刻的站点快照（由调用方从 timeloop_entry_t 取），不读 peer->host_index。
+    void run_timeloop_task(std::shared_ptr<httppeer> &peer, const std::string &taskname,
+                           unsigned int slot);
 
     // — conf 解析期只登记钩子名，注册全部完成之后再校验存在性，并核对条数是否越过钩子执行上限 —
     void validate_site_hooks();

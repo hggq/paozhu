@@ -665,6 +665,10 @@ std::string testfxloopslow(std::shared_ptr<httppeer> peer)
     fxlane::loop_ms_cfg   = ms > 60000 ? 60000 : ms;
     fxlane::loop_beat_cfg = beat;
 
+    // 登记口：这一句直接建 timeloop_entry_t 进 clientlooptasks 表——不再等路由链二次登记。
+    // 注意 return "@timeloop" 只剩"结束责任链、不出正文"：下面的 client.val/out_json 都写好了，
+    // 别为了让 JSON 吐出来把 "@timeloop" 改成 return ""——改成 "" 只会多吐一页 JSON，
+    // 但任务照样入表长跑。
     peer->add_timeloop_task("fxlooptick", sec);
 
     client.val["sec"]  = sec;

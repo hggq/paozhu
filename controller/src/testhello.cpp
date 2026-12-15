@@ -19,4 +19,25 @@ std::string testhellobusy(std::shared_ptr<httppeer> peer)
     return "";
 }
 
+//@urlpath(null,delay/:ms)
+asio::awaitable<std::string> arena_delay(std::shared_ptr<httppeer> peer)
+{
+    long long ms = peer->get["ms"].to_int();
+    if (ms < 0) ms = 0;
+    if (ms > 5000) ms = 5000;
+
+    if (ms > 0)
+    {
+        auto executor       = co_await asio::this_coro::executor;
+        asio::steady_timer timer(executor);
+        timer.expires_after(std::chrono::milliseconds(ms));
+        co_await timer.async_wait(asio::use_awaitable);
+    }
+
+    peer->type("text/plain");
+    peer->output = peer->get["ms"].to_string();
+    co_return "";
+}
+
+
 }// namespace http

@@ -6205,8 +6205,15 @@ void http2parse::release_peer_to_pool(unsigned int sid, std::shared_ptr<httppeer
     if (p->socket_session && p->h2s().send_queued && !p->h2s().in_batch &&
         !p->h2s().refill_pending && !p->h2s().refill_running)
         p->socket_session->http2_complete_active_peer(p, false);
-    if (p->timeloop_num.load() != 0 || p->timeloop_inflight)
+    // 间隔任务的登记表握着这条连接的 peer 的强引用，之后还会在业务池线程上拿它跑任务体；
+    // 回池等于把同一个对象交给新流，任务就在别的请求上跑了。判据是连接级的
+    // client_session::timeloop_pinned（登记时 +1、entry 析构时 -1），不再读 peer 上的调度字段——
+    // 那些字段已经整组搬进 timeloop_entry_t，peer 上一个都不留。
+    // 代价是过度 pin：这条连接上任一登记中的任务会让它所有 peer 用完即销毁，但任务本就与连接同生死。
+    // 原来的另一半判据 timeloop_inflight 不必再单列：登记还在就等于 pinned，在不在跑不影响结论。
+    if (p->socket_session && p->socket_session->timeloop_pinned.load() != 0)
     {
+
         peer_pool.discard_total++;
         p->no_repool = true;
         // 补读作业在线程池里拿着裸 FILE*，h2file 只能在 refill_running 结束后由 peer 析构关掉。

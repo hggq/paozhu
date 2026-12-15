@@ -18,6 +18,7 @@
 #include "sendqueue.h"
 #include "http_socket.h"
 #include "client_session.h"
+#include "timeloop_entry.h"
 #include "mqtt_frame.h"
 #include "mqtt_session.h"
 #include "mqtt_broker.h"
@@ -125,15 +126,12 @@ httpserver &get_server_app()
     return instance;
 }
 
-// 间隔任务的实际登记口是路由 frametasks_timeloop（注册点在 controller/src/serverwatch.cpp，
-// router 按名字找它）：它自己往 clientlooptasks 里 push，
-// 帧循环按 timeloop_num 拍数把它转交 clientrunpool.addclient()（linktype==7 → timetasks_run）。
-// 这个自由函数没有调用点，注释掉以免被当成入口误用。
-// void add_server_timetask(std::size_t keyname, std::shared_ptr<httppeer> peer)
-// {
-//     get_server_app().clientlooptasks.push_back({keyname, peer});
-// }
-
+// 间隔任务的通路（登记项定义见 timeloop_entry.h）：登记口是 httppeer::add_timeloop_task()，它自己
+// 建 entry 往本文件的 clientlooptasks 里 push，并给本连接的 client_session::timeloop_pinned 加一
+// （HTTP/2 的 release_peer_to_pool 按它禁池）。每秒的拍按 entry 的 interval 把它转交
+// clientrunpool.addclient()（worker 按 entry 的 armed 认领 → timetasks_run；不借 linktype）。
+// 放开那一笔写在 entry 的析构里，不在每个 erase 点手写减——免得"忘记减"变成一条只有长跑压测才
+// 暴露的连接池泄漏。摘除点集中在本文件的拍扫描里，改表时看得到那一半。
 // HEAD 响应在 HEADERS 上直接结束流：没有正文，后续不会也不应该再补 DATA/END_STREAM。
 // Head responses end the stream on HEADERS: there is no body, and nothing may append
 // DATA/END_STREAM afterwards.
@@ -3990,7 +3988,11 @@ asio::awaitable<void> httpserver::orm_connect_clear(std::shared_ptr<orm::orm_con
 
 unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::shared_ptr<client_session> peer_session, std::string &log_item)
 {
-    const static unsigned char pre_fix_char[] = {0x00, 0x00, 0x00, 0x01, 0x05, 0x00, 0x00, 0x00, 0x01, 0x82, 0x86, 0x44};
+    // 合成头块只用 HPACK 无表副作用的表示: type1 全索引(:method/:scheme) +
+    // type4 永不索引(:path/:authority 索引名, user-agent 字面名)。
+    // 客户端从没见过这些字节, 任何增量插入都会让服务器 decoder 表单方面领先,
+    // 后续请求里客户端的动态索引引用就会解到错位条目上(静默错路由)。
+    const static unsigned char pre_fix_char[] = {0x00, 0x00, 0x00, 0x01, 0x05, 0x00, 0x00, 0x00, 0x01, 0x82, 0x86, 0x14};
     std::memcpy(peer_session->_cache_data, pre_fix_char, sizeof(pre_fix_char));
 
     // 升级请求只搬三项：:path（url 含 query 串）、:authority（host）、User-Agent；
@@ -3998,7 +4000,7 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
     // 所以依赖 Cookie/会话或需要 POST body 的接口在 h2c 升级请求上拿不到数据。
     // _cache_data 是 malloc(CACHE_DATA_LENGTH) 的连接池缓冲：逐字节写入而不做边界判断，
     // 会被 url / host / User-Agent（各自可达 16KB）冲出去，帧长度也不能截断成 8 位。
-    // 这里三个字段都是 HPACK 7 位长度前缀的字符串(≤127)，先算总需求长度，
+    // 这里三个字段值都是 HPACK 7 位长度前缀的字符串(≤127)，先算总需求长度，
     // 单字段超长或超出缓冲一律返回 0（调用方按握手失败关连接）。
     const std::string user_agent = peer->get_header("User-Agent");
 
@@ -4011,7 +4013,7 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
                         static_cast<unsigned int>(peer->host.size()) + 1;
     if (user_agent.size() > 0)
     {
-        need += 2 + static_cast<unsigned int>(user_agent.size());
+        need += 13 + static_cast<unsigned int>(user_agent.size());
     }
     if (need + 1 > CACHE_DATA_LENGTH)
     {
@@ -4025,7 +4027,7 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
         std::memcpy(peer_session->_cache_data + i, peer->url.data(), peer->url.size());
         i += static_cast<unsigned int>(peer->url.size());
     }
-    peer_session->_cache_data[i] = 0x41;
+    peer_session->_cache_data[i] = 0x11;
     i++;
     peer_session->_cache_data[i] = static_cast<unsigned char>(peer->host.size());
     i++;
@@ -4037,8 +4039,14 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
 
     if (user_agent.size() > 0)
     {
-        peer_session->_cache_data[i] = 0x7A;
+        // type4 永不索引 + 字面名: 静态表无 user-agent 条目, 名只能带在块里(10B)
+        static const char ua_name[] = "user-agent";
+        peer_session->_cache_data[i] = 0x10;
         i++;
+        peer_session->_cache_data[i] = 10;
+        i++;
+        std::memcpy(peer_session->_cache_data + i, ua_name, 10);
+        i += 10;
         peer_session->_cache_data[i] = static_cast<unsigned char>(user_agent.size());
         i++;
         std::memcpy(peer_session->_cache_data + i, user_agent.data(), user_agent.size());
@@ -7636,22 +7644,48 @@ if(log_enable)
 
             // 锁内摘快照（连同该擦除的节点一起擦掉），锁外再投递给业务线程池。
             // addclient() 自己握着 clientrunpool 的 queue_mutex，攥着 clientlooptasks_mutex
-            // 去拿它，等于给这两把锁定了先后顺序；而 frametasks_timeloop 那条登记口拿的是
+            // 去拿它，等于给这两把锁定了先后顺序；而 add_timeloop_task() 那条登记口拿的是
             // 后一把，哪天有路径反过来先拿 queue_mutex，就是互相等死。
             // 和 sockettasks / websockettasks 同一把锁同一形状：锁里只碰表，不跑别人的代码。
-            std::vector<std::shared_ptr<httppeer>> clientloop_drops;
+            std::vector<std::shared_ptr<timeloop_entry_t>> clientloop_drops;
+            // 摘掉的条目先接到这里，出锁再放：erase 掉的是登记表这一份强引用，要是它正好是最后一份，
+            // 析构（连带的 peer 析构里 deleter 的 reset_for_reuse + peer_pool 槽锁、协程帧回收）就在
+            // clientlooptasks_mutex 里跑，等于握着登记表的锁跑别人的代码——上面那条"锁里只碰表"要守的正是这个。
+            std::vector<std::shared_ptr<timeloop_entry_t>> clientloop_retire;
             {
                 std::lock_guard<std::mutex> clientlooptasks_lk(this->clientlooptasks_mutex);
                 this->clientloop_ticks += 1;
                 for (auto iter = clientlooptasks.begin(); iter != clientlooptasks.end();)
                 {
-                    auto &task = iter->second;
-                    if (task->timeloop_num > 0 && (fps % task->timeloop_num) == 0)
+                    auto &task = *iter;
+
+                    // 先剔死连接（照 sockettasks 那一支的形状）：sess 是登记那一刻的 weak 快照，
+                    // isclose 是单向原子旗、置了不再回 false，所以不会误杀还活着的连接。
+                    // 读 weak 快照而不是 peer->socket_session：后者由会话 strand 写，tick 线程读它
+                    // 是跨线程读一个非原子 shared_ptr。
+                    // 不剔的代价是实打实的：业务不主动 clear_timeloop_task() 时 entry 的 count
+                    // 只增不减，这条就永远占表、每拍白投一次，并且经 peer 的强引用把整条
+                    // client_session（含 _cache_data 缓冲）一直 pin 住。
+                    std::shared_ptr<client_session> alive = task->sess.lock();
+                    if (!alive || alive->isclose.load())
                     {
-                        // 单飞门：这条 peer 的上一拍还在池线程里跑就不投了，本次整条跳过（不积压），
+                        DEBUG_LOG("timeloop task dropped, connection gone:%s",
+                                  task->taskname.c_str());
+                        // 认领旗先清：万一这条已排在 clienttasks 里，worker 弹出时就不再跑它。
+                        task->armed = 0;
+                        task->interval = 0;
+                        clientloop_retire.push_back(task);
+                        iter = clientlooptasks.erase(iter);
+                        continue;
+                    }
+
+                    unsigned int every = task->interval.load();
+                    if (every > 0 && (fps % every) == 0)
+                    {
+                        // 单飞门：这条任务的上一个投拍还在池线程里跑就不投了，本次整条跳过（不积压），
                         // 下一拍再抢。比自己的间隔还慢的间隔任务因此始终只有一个执行者。
                         bool not_running = false;
-                        if (task->timeloop_inflight.compare_exchange_strong(not_running, true))
+                        if (task->inflight.compare_exchange_strong(not_running, true))
                         {
                             clientloop_drops.push_back(task);
                         }
@@ -7661,8 +7695,9 @@ if(log_enable)
                         }
                     }
 
-                    if (task->timecount_num == 0 || task->timeloop_num == 0)
+                    if (task->count.load() == 0 || task->interval.load() == 0)
                     {
+                        clientloop_retire.push_back(task);
                         iter = clientlooptasks.erase(iter);
                     }
                     else
@@ -7679,14 +7714,14 @@ if(log_enable)
                     // （threadpool.cpp 取货循环的 flag_guard），没进队列就没人弹，所以入队失败要就地收回这一条。
                     if (!clientrunpool.addclient(task))
                     {
-                        task->timeloop_inflight.store(false);
+                        task->inflight.store(false);
                         resident_hook_failed("clientlooptasks.addclient", nullptr, true);
                     }
                 }
                 catch (...)
                 {
                     // 一条投递失败不影响同拍的其他间隔任务；这一拍这一条整条丢掉，必须留下日志
-                    task->timeloop_inflight.store(false);
+                    task->inflight.store(false);
                     resident_hook_failed("clientlooptasks.addclient", std::current_exception(), false);
                 }
             }

@@ -3587,8 +3587,13 @@ void _write_varint(std::vector<unsigned char> &out, uint64_t v)
 //   0xFD (253): 4B total (1 header + 3B LE value)
 //   0xFE (254): 9B total (1 header + 8B LE value)
 //   0xFF (255): 无效
-std::pair<uint64_t, int> _read_varint(const unsigned char *data, int offset)
+// buf_len 是从 data[0] 起可读的字节数。边界必须在这一层判：多字节前缀的外读发生在下面的
+// _le_read 里，调用方拿到返回值之后再比较"剩余量够不够"已经晚了（读已经发生）。
+// 越界与 0xFB/0xFF 同形，一律返回 {0, 0}——所有调用点本来就按 vsize == 0 判损坏。
+std::pair<uint64_t, int> _read_varint(const unsigned char *data, int offset, int buf_len)
 {
+    if (offset < 0 || buf_len <= offset)
+        return {0, 0};
     unsigned char b = data[offset];
     if (b < 251)
         return {b, 1};
@@ -3596,18 +3601,24 @@ std::pair<uint64_t, int> _read_varint(const unsigned char *data, int offset)
         return {0, 0};// NULL marker, 不消费字节
     if (b == 0xFC)
     {
+        if (buf_len - offset < 3)
+            return {0, 0};
         uint64_t v = 0;
         _le_read(data, offset + 1, &v, 2);
         return {v, 3};
     }
     if (b == 0xFD)
     {
+        if (buf_len - offset < 4)
+            return {0, 0};
         uint64_t v = 0;
         _le_read(data, offset + 1, &v, 3);
         return {v, 4};
     }
     if (b == 0xFE)
     {
+        if (buf_len - offset < 9)
+            return {0, 0};
         uint64_t v = 0;
         _le_read(data, offset + 1, &v, 8);
         return {v, 9};
@@ -3834,9 +3845,7 @@ bool _decode_binary_value(const unsigned char *buf, int buf_len, int &off, uint8
         // DECIMAL/NEWDECIMAL/BIT/ENUM/SET/JSON/GEOMETRY 等:
         // lenenc 长度前缀 + 内容
         {
-            if (off + 1 > buf_len)
-                return false;
-            auto [vlen, vlen_size] = _read_varint(buf, off);
+            auto [vlen, vlen_size] = _read_varint(buf, off, buf_len);
             if (vlen_size == 0)
                 return false;
             // 守卫必须全程无符号且不截断：先把长度前缀本身扣掉，再比较剩余字节数
@@ -3862,9 +3871,9 @@ bool _parse_definition_type(const unsigned char *payload, unsigned int plen, uin
     int off = 0;
     for (int i = 0; i < 6; ++i)// 跳过 6 个 lenenc strings
     {
-        if (off >= static_cast<int>(plen))
-            return false;
-        auto [slen, slen_size] = _read_varint(payload, off);
+        // 首字节越界、以及 0xFC/0xFD/0xFE 前缀跨过包尾，都由 _read_varint 的 buf_len 判掉；
+        // 它和 0xFB(NULL)/0xFF(非法) 一样返回 {0, 0}。前缀容得下才可能算出下面的剩余量。
+        auto [slen, slen_size] = _read_varint(payload, off, static_cast<int>(plen));
         if (slen_size == 0)
             return false;
         if (slen > static_cast<uint64_t>(plen - static_cast<unsigned int>(off + slen_size)))
@@ -3904,16 +3913,12 @@ bool _parse_definition_names(const unsigned char *payload, unsigned int plen, st
     {
         if (off >= static_cast<int>(plen))
             return false;
-        unsigned char b0 = payload[off];
-        int prefix       = (b0 < 0xFB) ? 1 : (b0 == 0xFC ? 3 : (b0 == 0xFD ? 4 : (b0 == 0xFE ? 9 : 0)));
-        // 0xFB(NULL)/0xFF(无效) 不是列名字符串; 长度前缀本身也不允许跨过包尾,
-        // 否则 _read_varint 会读出 payload 之外。
-        if (prefix == 0 || off + prefix > static_cast<int>(plen))
+        // 0xFB(NULL)/0xFF(无效) 不是列名字符串; 0xFC/0xFD/0xFE 前缀跨过包尾同样收在
+        // _read_varint 的 buf_len 里 —— 外读发生在它内部，调用方事后比较已经晚了。
+        auto [slen, slen_size] = _read_varint(payload, off, static_cast<int>(plen));
+        if (slen_size == 0)
             return false;
-        auto [slen, slen_size] = _read_varint(payload, off);
-        if (slen_size != prefix)
-            return false;
-        off += prefix;
+        off += slen_size;
         if (slen > static_cast<uint64_t>(plen - static_cast<unsigned int>(off)))
             return false;
         if (i == 4)
@@ -3935,9 +3940,8 @@ bool _definition_matches(const unsigned char *payload, unsigned int plen, const 
     int off = 0;
     for (int i = 0; i < 6; ++i)
     {
-        if (off >= static_cast<int>(plen))
-            return false;
-        auto [slen, slen_size] = _read_varint(payload, off);
+        // 同 _parse_definition_type：前缀容量在 _read_varint 内部判
+        auto [slen, slen_size] = _read_varint(payload, off, static_cast<int>(plen));
         if (slen_size == 0)
             return false;
         if (slen > static_cast<uint64_t>(plen - static_cast<unsigned int>(off + slen_size)))
@@ -3969,17 +3973,20 @@ unsigned int mysql_conn_base::fetch_directly_impl(
     const std::string &sql,
     std::function<bool(int, char **, std::function<std::tuple<unsigned char *, size_t>(int)>)> handler)
 {
-    if (isclose)
-    {
-        return 0;
-    }
-
     unsigned int retry = 0;
 RETRY_LABEL:
+    // 同 exec_dml_impl：先清算本条语句的错误位再看 isclose，否则断连时把上一条语句的
+    // error_msg 原样带出去（实测 1146 表不存在被复读），清位后又全静默。
     error_msg.clear();
     error_code      = 0;
     last_insert_id_ = 0;
     col_org_names_.clear();// 清空预编译路径残留，本次结果集重新填充
+    if (isclose)
+    {
+        error_code = 1;
+        error_msg  = "connection closed";
+        return 0;
+    }
 
     unsigned int n = write_sql(sql);
     if (n == 0)
@@ -4312,8 +4319,9 @@ RETRY_LABEL:
     }
 }
 
-// MySQL 无 PG ReadyForQuery 那样的协议级事务状态字节，只能按 SQL 首词跟踪：
-// BEGIN / START TRANSACTION 视为开启，COMMIT / ROLLBACK / END 视为结束。
+// MySQL 无 PG ReadyForQuery 那样的协议级事务状态字节，只能按语句文本跟踪：
+// BEGIN / START TRANSACTION 视为开启，COMMIT / ROLLBACK / END 视为结束；结束词后面还带
+// TO SAVEPOINT（事务照旧开着）或 [AND [NO]] CHAIN（立刻重开一个事务）时不改或反向改标志。
 // 该标志只喂重连门禁（try_reconnect / async_try_reconnect 在事务在途时拒绝重连）；
 // 连接池不读它，也不据此自动 ROLLBACK。SET autocommit=0 与 XA 系列不在跟踪之列：那是
 // 服务端会话状态，不是语句文本。事务边界请用 orm::db_conn 的 begin_commit()/commit()。
@@ -4356,35 +4364,59 @@ txn_keyword detect_txn_keyword(const std::string &sql)
         }
         break;
     }
-    size_t j = i;
-    while (j < sql.size() && isalpha((unsigned char)sql[j]))
-        j++;
-    if (j - i < 3)
+    size_t pos = i;
+    auto next_word = [&](std::string &out)
+    {
+        out.clear();
+        while (pos < sql.size() && isspace((unsigned char)sql[pos]))
+            pos++;
+        size_t m = pos;
+        while (m < sql.size() && isalpha((unsigned char)sql[m]))
+            m++;
+        for (size_t k = pos; k < m; k++)
+            out.push_back((char)toupper((unsigned char)sql[k]));
+        pos = m;
+    };
+    std::string word, second;
+    next_word(word);
+    if (word.size() < 3)
         return txn_keyword::none;
-    std::string word;
-    word.reserve(j - i);
-    for (size_t k = i; k < j; k++)
-        word.push_back((char)toupper((unsigned char)sql[k]));
 
     if (word == "BEGIN")
         return txn_keyword::begin;
     if (word == "START")
     {
-        while (j < sql.size() && isspace((unsigned char)sql[j]))
-            j++;
-        size_t m = j;
-        while (m < sql.size() && isalpha((unsigned char)sql[m]))
-            m++;
-        std::string second;
-        second.reserve(m - j);
-        for (size_t k = j; k < m; k++)
-            second.push_back((char)toupper((unsigned char)sql[k]));
-        if (second == "TRANSACTION")
-            return txn_keyword::begin;
-        return txn_keyword::none;
+        // 只有 START TRANSACTION 是开事务；START SLAVE / START REPLICA 之类不算
+        next_word(second);
+        return second == "TRANSACTION" ? txn_keyword::begin : txn_keyword::none;
     }
     if (word == "COMMIT" || word == "ROLLBACK" || word == "END")
-        return txn_keyword::end;
+    {
+        // 单看首词会把两类仍留在事务里的写法误判成事务结束，标志与服务端真实状态反号，
+        // 于是 try_reconnect() 的门禁放行 → 断线重连换新会话（静默部分提交）：
+        //   ROLLBACK TO SAVEPOINT sp  只回滚到保存点，原事务继续
+        //   COMMIT / ROLLBACK [AND [NO]] CHAIN  语句收尾立刻用同参数重开一个事务
+        // 语义按 MySQL 语法 ROLLBACK [WORK] [AND [NO] CHAIN] [[NO] RELEASE] /
+        //   ROLLBACK [WORK] TO [SAVEPOINT] savepoint_name 走。
+        next_word(second);
+        bool chain   = false;
+        bool negated = false;
+        for (std::string w = second; !w.empty(); next_word(w))
+        {
+            if (w == "TO")
+                return txn_keyword::none;// 部分回滚：事务未结束，标志保持不动
+            if (w == "NO")
+                negated = true;
+            else if (w == "CHAIN")
+            {
+                chain = !negated;
+                break;
+            }
+            else if (w == "RELEASE")
+                break;
+        }
+        return chain ? txn_keyword::begin : txn_keyword::end;
+    }
     return txn_keyword::none;
 }
 }// namespace
@@ -4393,14 +4425,17 @@ unsigned int mysql_conn_base::exec_dml_impl(const std::string &sql)
 {
     unsigned int retry = 0;
 RETRY_LABEL:
-    if (isclose)
-    {
-        return (unsigned int)-1;
-    }
-
+    // 先清算本条语句的错误位，再看 isclose：反过来会把上一条语句的 error_msg 原样带出去
+    // （实测症状：连接已断后连续几条 exec_dml 报同一句话，业务分不清断线还是 SQL 写错）。
     error_msg.clear();
     error_code      = 0;
     last_insert_id_ = 0;
+    if (isclose)
+    {
+        error_code = 1;
+        error_msg  = "connection closed";
+        return (unsigned int)-1;
+    }
 
     unsigned int n = write_sql(sql);
     if (n == 0)
@@ -4444,9 +4479,20 @@ RETRY_LABEL:
             accum_buf.insert(accum_buf.end(), _cache_data, _cache_data + n);
         }
 
-        unsigned int iid     = 0;
-        unsigned int result  = (unsigned int)-1;
-        unsigned char status = (accum_buf.size() >= 5) ? accum_buf[4] : 0x00;
+        // 读端断线/半包到底：上面两个累积循环遇 n==0 是 break（不能 return，read_loop 已经把
+        // error_code=1、isclose=true 和原因写好了），这里原样带出。若继续往下，空缓冲会被
+        // status 的默认 0x00 当成 OK 包，再被 parse_affected_rows_fast 因 data_len<9 改写成
+        // "response too short"——真正的断线原因就此丢失，isclose 也没人复查。
+        if (isclose || accum_buf.size() < 4 + pkt_len || accum_buf.size() < 5)
+        {
+            if (!isclose && error_msg.empty())
+                error_msg = "incomplete response packet";
+            return (unsigned int)-1;
+        }
+
+        unsigned int iid    = 0;
+        unsigned int result = (unsigned int)-1;
+        unsigned char status = accum_buf[4];
         if (status == 0xFF)
         {
             // 服务器错误包; parse_error_packet 约定 data 指向包头起点(含 4B header), len 含包头
@@ -4584,17 +4630,19 @@ asio::awaitable<unsigned int> mysql_conn_base::async_fetch_directly_impl(
     const std::string &sql,
     std::function<bool(int, char **, std::function<std::tuple<unsigned char *, size_t>(int)>)> handler)
 {
-    if (isclose)
-    {
-        co_return 0;
-    }
-
     unsigned int retry = 0;
 RETRY_LABEL:
+    // 同同步版：先清错误位再看 isclose，否则断连时把上一条语句的旧错误带出去。
     error_msg.clear();
     error_code      = 0;
     last_insert_id_ = 0;
     col_org_names_.clear();// 清空预编译路径残留，本次结果集重新填充
+    if (isclose)
+    {
+        error_code = 1;
+        error_msg  = "connection closed";
+        co_return 0;
+    }
 
     unsigned int n = co_await async_write_sql(sql);
     if (n == 0)
@@ -4921,14 +4969,16 @@ asio::awaitable<unsigned int> mysql_conn_base::async_exec_dml(const std::string 
 {
     unsigned int retry = 0;
 RETRY_LABEL:
-    if (isclose)
-    {
-        co_return (unsigned int) - 1;
-    }
-
+    // 同同步版：先清错误位再看 isclose，否则已断连时把上一条语句的旧错误带出去。
     error_msg.clear();
     error_code      = 0;
     last_insert_id_ = 0;
+    if (isclose)
+    {
+        error_code = 1;
+        error_msg  = "connection closed";
+        co_return (unsigned int) - 1;
+    }
 
     unsigned int n = co_await async_write_sql(sql);
     if (n == 0)
@@ -4969,6 +5019,15 @@ RETRY_LABEL:
             if (n == 0)
                 break;
             accum_buf.insert(accum_buf.end(), _cache_data, _cache_data + n);
+        }
+
+        // 同同步版：断线/半包到底时原样带出 read_loop 写好的错误，别让空缓冲进到
+        // parse_affected_rows_fast 被改写成 "response too short"。
+        if (isclose || accum_buf.size() < 4 + pkt_len || accum_buf.size() < 5)
+        {
+            if (!isclose && error_msg.empty())
+                error_msg = "incomplete response packet";
+            co_return (unsigned int) - 1;
         }
 
         unsigned int iid    = 0;
@@ -5064,6 +5123,14 @@ unsigned int mysql_conn_base::stmt_prepare_impl(const std::string &sql)
         if (n == 0)
             return 0;
         accum_buf.insert(accum_buf.end(), _cache_data, _cache_data + n);
+    }
+
+    // 空 payload 包（pkt_len==0）没有第 5 字节可读；COM_STMT_PREPARE -ok 恒 ≥1 字节
+    if (pkt_len == 0)
+    {
+        error_msg  = "stmt_prepare: empty response packet";
+        error_code = 10;
+        return 0;
     }
 
     unsigned char status = accum_buf[4];
@@ -5872,6 +5939,16 @@ RETRY_EXEC_DML:
                 accum_buf.insert(accum_buf.end(), _cache_data, _cache_data + n);
             }
 
+            // 累积循环在这里是 break（execute 已发出，不能重发），所以缓冲可能不足一个完整包：
+            // 直接读 accum_buf[4] 就是读包外，且后面的 parse 会把断线谎报成 "response too short"。
+            // 原样带出 read_loop 写好的 error_code/isclose， socket 已断也排不了结果集。
+            if (isclose || accum_buf.size() < 4 + pkt_len || accum_buf.size() < 5)
+            {
+                if (!isclose && error_msg.empty())
+                    error_msg = "incomplete response packet";
+                return (unsigned int)-1;
+            }
+
             unsigned char status = accum_buf[4];
             if (status == 0xFF)
             {
@@ -5887,6 +5964,14 @@ RETRY_EXEC_DML:
                 {
                     last_insert_id_ = iid;
                     result          = affected;
+                    // 事务跟踪与文本路同源（见 exec_dml_impl 的置位）：prepared 路过去从不置位，
+                    // 上面 write 失败分支的 try_reconnect() 于是看不见"事务在途"，断线重连会静默
+                    // 换会话——旧事务被服务端回滚、重发的那条与后续语句落在 autocommit 新会话上。
+                    txn_keyword kw = detect_txn_keyword(sql);
+                    if (kw == txn_keyword::begin)
+                        in_transaction_.store(true);
+                    else if (kw == txn_keyword::end)
+                        in_transaction_.store(false);
                 }
             }
             else
@@ -6111,10 +6196,9 @@ static std::optional<orm::col_value_variant> _decode_binary_value_typed(
     case 0x0B:
         return std::nullopt;
     case 0xF2:// MYSQL_TYPE_VECTOR(242): MySQL 8.0.17+, 二进制 varlen 格式
-        if (off + 1 > buf_len)
-            return std::nullopt;
         {
-            auto [vlen, vsize] = _read_varint(buf, off);
+            // 前缀容量由 _read_varint 判：0xFC/0xFD/0xFE 的外读发生在它内部
+            auto [vlen, vsize] = _read_varint(buf, off, buf_len);
             if (vsize == 0)
                 return std::nullopt;
             if (vsize > buf_len - off)
@@ -6126,10 +6210,9 @@ static std::optional<orm::col_value_variant> _decode_binary_value_typed(
             return col_value_variant{std::string_view(p, static_cast<size_t>(vlen))};
         }
     default:
-        if (off + 1 > buf_len)
-            return std::nullopt;
         {
-            auto [vlen, vsize] = _read_varint(buf, off);
+            // 前缀容量由 _read_varint 判：0xFC/0xFD/0xFE 的外读发生在它内部
+            auto [vlen, vsize] = _read_varint(buf, off, buf_len);
             if (vsize == 0)
                 return std::nullopt;
             if (vsize > buf_len - off)
@@ -6488,7 +6571,16 @@ RETRY_FETCH:
                 }
                 // 不是 OK/EOF/Error → 一定是 column count (length-encoded integer)
                 // 这是 SELECT 的 ResultSet 开始
-                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0);
+                // pkt_len 是本包 payload 长度: column_count 的多字节前缀不许跨过包尾，收进
+                // _read_varint 判。col_cnt_size==0 即损坏；巨值列数会按邻字节拼出来，既吃内存
+                // 又让 consumed 按错长度推进 → 整条流错位。
+                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0, (int)pkt_len);
+                if (col_cnt_size == 0 || col_cnt > 0xFFFF)
+                {
+                    error_msg  = "malformed resultset column count";
+                    error_code = 10;
+                    return rows;
+                }
                 expected_cols                = static_cast<unsigned int>(col_cnt);
                 col_names.reserve(expected_cols);
                 col_types.reserve(expected_cols);
@@ -7019,7 +7111,16 @@ RETRY_FETCH_BIN:
                 }
                 // 不是 OK/EOF/Error → 一定是 column count (length-encoded integer)
                 // 这是 SELECT 的 ResultSet 开始
-                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0);
+                // pkt_len 是本包 payload 长度: column_count 的多字节前缀不许跨过包尾，收进
+                // _read_varint 判。col_cnt_size==0 即损坏；巨值列数会按邻字节拼出来，既吃内存
+                // 又让 consumed 按错长度推进 → 整条流错位。
+                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0, (int)pkt_len);
+                if (col_cnt_size == 0 || col_cnt > 0xFFFF)
+                {
+                    error_msg  = "malformed resultset column count";
+                    error_code = 10;
+                    return rows;
+                }
                 expected_cols                = static_cast<unsigned int>(col_cnt);
                 col_names.reserve(expected_cols);
                 col_types.reserve(expected_cols);
@@ -7388,6 +7489,14 @@ asio::awaitable<unsigned int> mysql_conn_base::async_stmt_prepare(const std::str
         accum_buf.insert(accum_buf.end(), _cache_data, _cache_data + n);
     }
 
+    // 同同步版：空 payload 包没有第 5 字节
+    if (pkt_len == 0)
+    {
+        error_msg  = "async_stmt_prepare: empty response packet";
+        error_code = 10;
+        co_return 0;
+    }
+
     unsigned char status = accum_buf[4];
     if (status == 0xFF)
     {
@@ -7690,6 +7799,15 @@ RETRY_ASYNC_DML:
                 accum_buf.insert(accum_buf.end(), _cache_data, _cache_data + n);
             }
 
+            // 同 sync 版：break 之后包可能没收齐，accum_buf[4] 会读包外，且断线会被谎报成
+            // "response too short"。原样带出 async_read_loop 写好的错误位。
+            if (isclose || accum_buf.size() < 4 + pkt_len || accum_buf.size() < 5)
+            {
+                if (!isclose && error_msg.empty())
+                    error_msg = "incomplete response packet";
+                co_return (unsigned int) - 1;
+            }
+
             unsigned char status = accum_buf[4];
             if (status == 0xFF)
             {
@@ -7705,6 +7823,13 @@ RETRY_ASYNC_DML:
                 {
                     last_insert_id_ = iid;
                     result          = affected;
+                    // 同 sync 版：prepared 路也要跟踪事务关键字，否则 async_try_reconnect()
+                    // 的门禁对带参事务全程为 false。
+                    txn_keyword kw = detect_txn_keyword(sql);
+                    if (kw == txn_keyword::begin)
+                        in_transaction_.store(true);
+                    else if (kw == txn_keyword::end)
+                        in_transaction_.store(false);
                 }
             }
             else
@@ -7895,12 +8020,17 @@ RETRY_ASYNC_FETCH:
         param_unsigned   = &e.param_unsigned;
     }
 
-    if (isclose)
-        co_return 0;
-
+    // 同 C 组形状：先清错误位再看 isclose，否则断连时复读上一条语句的旧错误，
+    // 清位后又只剩 ret=0 的静默。
     error_msg.clear();
     error_code      = 0;
     last_insert_id_ = 0;
+    if (isclose)
+    {
+        error_code = 1;
+        error_msg  = "connection closed";
+        co_return 0;
+    }
 
     unsigned int rows = 0;
 
@@ -8050,7 +8180,16 @@ RETRY_ASYNC_FETCH:
                     break;
                 }
                 // column count (length-encoded integer)
-                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0);
+                // pkt_len 是本包 payload 长度: column_count 的多字节前缀不许跨过包尾，收进
+                // _read_varint 判。col_cnt_size==0 即损坏；巨值列数会按邻字节拼出来，既吃内存
+                // 又让 consumed 按错长度推进 → 整条流错位。
+                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0, (int)pkt_len);
+                if (col_cnt_size == 0 || col_cnt > 0xFFFF)
+                {
+                    error_msg  = "malformed resultset column count";
+                    error_code = 10;
+                    co_return rows;
+                }
                 expected_cols                = static_cast<unsigned int>(col_cnt);
                 col_names.reserve(expected_cols);
                 col_types.reserve(expected_cols);
@@ -8472,12 +8611,17 @@ RETRY_ASYNC_FETCH_BIN:
         param_unsigned   = &e.param_unsigned;
     }
 
-    if (isclose)
-        co_return 0;
-
+    // 同 C 组形状：先清错误位再看 isclose，否则断连时复读上一条语句的旧错误，
+    // 清位后又只剩 ret=0 的静默。
     error_msg.clear();
     error_code      = 0;
     last_insert_id_ = 0;
+    if (isclose)
+    {
+        error_code = 1;
+        error_msg  = "connection closed";
+        co_return 0;
+    }
 
     unsigned int rows = 0;
 
@@ -8627,7 +8771,16 @@ RETRY_ASYNC_FETCH_BIN:
                     break;
                 }
                 // column count (length-encoded integer)
-                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0);
+                // pkt_len 是本包 payload 长度: column_count 的多字节前缀不许跨过包尾，收进
+                // _read_varint 判。col_cnt_size==0 即损坏；巨值列数会按邻字节拼出来，既吃内存
+                // 又让 consumed 按错长度推进 → 整条流错位。
+                auto [col_cnt, col_cnt_size] = _read_varint(&accum_buf[consumed + 4], 0, (int)pkt_len);
+                if (col_cnt_size == 0 || col_cnt > 0xFFFF)
+                {
+                    error_msg  = "malformed resultset column count";
+                    error_code = 10;
+                    co_return rows;
+                }
                 expected_cols                = static_cast<unsigned int>(col_cnt);
                 col_names.reserve(expected_cols);
                 col_types.reserve(expected_cols);

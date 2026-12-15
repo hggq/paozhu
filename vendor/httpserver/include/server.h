@@ -88,6 +88,9 @@ namespace http
 
 namespace fs = std::filesystem;
 struct http2_compress_job;
+// 只当 clientlooptasks 的元素类型用，定义见 timeloop_entry.h（那里说明为什么单独成头）。
+// 这里坚持前置声明而不是包那个头：登记表要摸字段的是三个 .cpp，而本头被二十多个 TU 包。
+struct timeloop_entry_t;
 class httpserver
 {
   public:
@@ -449,9 +452,11 @@ class httpserver
     // true ⟺ the global dispatch coroutine is not running; websocket_loop exchanges(false)
     // every second to claim and respawn it.
     std::atomic_bool mqtt_sender_need_spawn = true;
-    std::list<std::pair<std::size_t, std::shared_ptr<httppeer>>> clientlooptasks;
+    // 间隔任务的登记表。条目状态原先摊在 httppeer 上，现在整组搬进 timeloop_entry_t
+    // （见 httppeer.h），去重键 id 也在 entry 里，表就只剩一份 shared_ptr。
+    std::list<std::shared_ptr<timeloop_entry_t>> clientlooptasks;
     // 保护 clientlooptasks：tick 线程（websocket_loop）遍历/erase 与业务线程
-    // （controller/src/serverwatch.cpp 的 frametasks_timeloop 经路由登记）push_back 并发访问，
+    // （httppeer::add_timeloop_task 登记、clear_timeloop_task 等收尾口）并发访问，
     // 无锁会令 std::list 迭代器失效（UB，可崩）。与 mqtt_sessions_mutex 同理。
     std::mutex clientlooptasks_mutex;
     // 间隔任务被跳过的拍数（同一条 peer 还在跑，这一拍不重复投）。跳拍是有意的，
@@ -561,8 +566,8 @@ class httpserver
 };
 httpserver &get_server_app();
 // 这个声明一直没有对应定义（定义在 server.cpp 里是 (keyname, peer) 两参数的，已随旧登记口注释掉），
-// 也无人调用；间隔任务的实际登记口是路由 frametasks_timeloop（注册点在 controller/src/serverwatch.cpp）。
-// 留在这儿只会引人误用。
+// 也无人调用；间隔任务的实际登记口是 httppeer::add_timeloop_task()，它自己往 clientlooptasks 里
+// 建 entry 入表。留在这儿只会引人误用。
 // void add_server_timetask(std::shared_ptr<httppeer>);
 }// namespace http
 #endif

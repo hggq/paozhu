@@ -26,6 +26,9 @@ std::string testaddclienttask(std::shared_ptr<httppeer> peer)
     // 但只有本机/内网来源才真的登记任务（ip_is_local()，与证书下载页同一个闸门）。
     if (ip_is_local(client.client_ip))
     {
+        // 登记口：这一句直接建 timeloop_entry_t 进 clientlooptasks 表——不再等路由链二次登记。
+        // return "@timeloop" 只剩"结束责任链、不出正文"，别为了让上面 client << 的正文吐出来
+        // 把它改成 return ""：改成 "" 只会多吐一页，任务照样入表长跑。
         peer->add_timeloop_task("executeclienttask", 5);//(regfunc,second)
         return "@timeloop";
     }

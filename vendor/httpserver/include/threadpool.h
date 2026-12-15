@@ -50,6 +50,9 @@
 namespace http
 {
 
+// addclient / timetasks_run 的形参与 clienttasks 的元素类型；定义见 timeloop_entry.h。
+struct timeloop_entry_t;
+
 struct threadinfo_t
 {
     unsigned int index = 0;
@@ -81,14 +84,15 @@ class ThreadPool
 
     void threadloop(std::shared_ptr<threadinfo_t>);
     bool addthread(size_t);
-    bool addclient(std::shared_ptr<httppeer>);
+    // 间隔任务的投递口：载荷是登记项而不是裸 peer，任务名与站点快照都在 entry 上（见 timeloop_entry.h）。
+    bool addclient(std::shared_ptr<timeloop_entry_t>);
     bool add_sync_task(std::function<void()> fn);
     // lane B：连接类任务（ws 数据消息）投完就走，调用方不 await。tag 必须是静态字符串常量。
     bool add_conn_task(const char *tag, std::function<void()> fn);
 
     // 整链同步跑的老通路，源文件里 #if 0 备查；链上每一步现在走 add_sync_task。
     // std::string http_clientrun(std::shared_ptr<httppeer>, std::shared_ptr<threadinfo_t> mythread_info);
-    void timetasks_run(std::shared_ptr<httppeer>, std::shared_ptr<threadinfo_t> mythread_info);
+    void timetasks_run(std::shared_ptr<timeloop_entry_t>, std::shared_ptr<threadinfo_t> mythread_info);
     void run_conn_task(conn_task_t &&task, std::shared_ptr<threadinfo_t> mythread_info);
     bool fixthread();
     unsigned int getpoolthreadnum();
@@ -129,7 +133,7 @@ class ThreadPool
     std::atomic<unsigned int> conn_task_dropped{0};
     std::atomic<unsigned int> sync_task_dropped{0};
     unsigned int cpu_threads = 2;
-    std::queue<std::shared_ptr<httppeer>> clienttasks;
+    std::queue<std::shared_ptr<timeloop_entry_t>> clienttasks;
     std::queue<std::function<void()>> sync_tasks;
     std::queue<conn_task_t> conn_tasks;
     std::mutex queue_mutex;

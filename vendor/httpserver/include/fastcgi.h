@@ -114,7 +114,7 @@ class fastcgi
     std::string document_root;
     // FASTCGI_Header header_data;
     // FASTCGI_BeginRequestBody request_body{};
-    int request_id;
+    int request_id = 0;
     bool issock = false;
     //unsigned char method_type = 0;
 

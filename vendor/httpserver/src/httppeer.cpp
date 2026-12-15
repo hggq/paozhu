@@ -47,8 +47,10 @@
 #include "client_session.h"
 #include "viewso_param.h"
 #include "httppeer.h"
+#include "timeloop_entry.h"
 #include "router.h"
 #include "serverconfig.h"
+#include "server.h"
 #include "http2_frame.h"
 #include "http2_huffman.h"
 #include "terminal_color.h"
@@ -216,33 +218,133 @@ void make_404_content(std::shared_ptr<httppeer> peer)
     peer->status(404);
     peer->type("text/html; charset=utf-8");
 }
-void httppeer::clear_timeloop_task() { timeloop_num = 0; }
-unsigned int httppeer::get_timeloop_count() { return timecount_num; }
+void httppeer::clear_timeloop_task()
+{
+    // 先摘认领旗再清间隔：worker 弹出这条时看认领旗，置 0 就连已入队的那一拍也不跑了；
+    // interval 归 0 让下一秒的 tick 把这条从表里擦掉、放开对 peer 的强引用（entry 析构顺带
+    // 放开本连接的 timeloop_pinned）。调度状态在登记项上，按 peer 找回自己那一条。
+    httpserver &app = get_server_app();
+    std::lock_guard<std::mutex> clientlooptasks_lk(app.clientlooptasks_mutex);
+    for (auto &task : app.clientlooptasks)
+    {
+        if (task->peer.get() != this)
+        {
+            continue;
+        }
+        task->armed.store(0);
+        task->interval.store(0);
+    }
+}
+unsigned int httppeer::get_timeloop_count()
+{
+    httpserver &app = get_server_app();
+    std::lock_guard<std::mutex> clientlooptasks_lk(app.clientlooptasks_mutex);
+    for (auto &task : app.clientlooptasks)
+    {
+        if (task->peer.get() == this)
+        {
+            return task->count.load();
+        }
+    }
+    return 0;
+}
 void httppeer::add_timeloop_count(unsigned int a)
 {
-    if (a == 0)
+    httpserver &app = get_server_app();
+    std::lock_guard<std::mutex> clientlooptasks_lk(app.clientlooptasks_mutex);
+    for (auto &task : app.clientlooptasks)
     {
-        timecount_num = 0;
-    }
-    else
-    {
-        timecount_num++;
+        if (task->peer.get() != this)
+        {
+            continue;
+        }
+        // a == 0 表示业务自己收尾：count 归 0 后下一秒的 tick 就把这条摘掉。
+        if (a == 0)
+        {
+            task->count.store(0);
+        }
+        else
+        {
+            task->count.fetch_add(1);
+        }
     }
 }
 unsigned char httppeer::add_timeloop_task(const std::string &path_method, unsigned int count_id)
 {
-    linktype      = 7;
-    timeloop_num  = count_id;
-    timecount_num = 1;
-    // 任务名不再写进 pathinfos：那是解析器每个请求重填的路由段表（见头文件里的说明）
-    timeloop_taskname        = path_method;
+    if (!socket_session)
+    {
+        // 任务的生命周期跟着连接走（tick 靠登记时那条 client_session 判生死），连接都还没绑上就
+        // 没有可以挂的东西：登记不了，也比建出一条永远没人摘的entry。
+        DEBUG_LOG("timeloop enqueue skipped, no socket_session");
+        return 0;
+    }
     std::string temptaskhash = path_method;
     temptaskhash.append(url);
     std::size_t temp_name_id = std::hash<std::string>{}(temptaskhash);
-    std::ostringstream oss;
-    oss << temp_name_id;
-    etag = oss.str();
-    return linktype;
+
+    httpserver &app = get_server_app();
+    // 出锁再放：erase 掉的 entry 要是正好握着最后一份 peer 强引用，析构（deleter 里的
+    // reset_for_reuse + peer_pool 槽锁、协程帧回收）就不能在 clientlooptasks_mutex 里跑。
+    std::vector<std::shared_ptr<timeloop_entry_t>> replaced;
+    bool isintask = false;
+    {
+        std::lock_guard<std::mutex> clientlooptasks_lk(app.clientlooptasks_mutex);
+        // 冲突先判、后动手：别的连接已经握着同一条任务（同 taskname + 同 url）时，这次登记不成立。
+        // 这一步必须排在摘旧 entry 前面——旧写法一边扫一边摘，撞上冲突时旧任务已删、新任务又没入表，
+        // 这条 peer 反而一条任务都不剩，函数还回"已登记"。
+        for (auto &task : app.clientlooptasks)
+        {
+            if (task->id == temp_name_id && task->peer.get() != this)
+            {
+                isintask = true;
+                break;
+            }
+        }
+        if (!isintask)
+        {
+            // 一个 peer 只留一条任务：改登记就整条换掉，跟过去"peer 上只有一组调度字段"的语义一致。
+            // 旧写法在同一条 peer 上二次登记会留下两条 entry 共用一份 peer 字段，早那条于是拿着新任务名
+            // 去查表——这里换成整条替换，不留那种串味。同 id 但握在自己手上也照样换（刷新间隔），
+            // 所以上面只挡别人握着的那条。
+            for (auto iter = app.clientlooptasks.begin(); iter != app.clientlooptasks.end();)
+            {
+                if ((*iter)->peer.get() == this)
+                {
+                    replaced.push_back(*iter);
+                    iter = app.clientlooptasks.erase(iter);
+                }
+                else
+                {
+                    ++iter;
+                }
+            }
+            auto task = std::make_shared<timeloop_entry_t>();
+            task->id = temp_name_id;
+            task->peer = shared_from_this();
+            // 连接快照：tick 判生死用它，不去读 peer->socket_session——那个成员由会话 strand 写。
+            task->sess = socket_session;
+            // 任务名不写进 pathinfos：那是解析器每个请求重填的路由段表（见头文件里的说明）
+            task->taskname = path_method;
+            // 站点快照：池线程查表用这一份，不再读每请求重填的 peer->host_index（见头文件说明）
+            task->slot = host_index;
+            task->interval.store(count_id);
+            task->count.store(1);
+            task->armed.store(1);
+            // 加计数与入表同步：HTTP/2 的 release_peer_to_pool 按这条连接的计数禁池。
+            task->pinned_held = true;
+            socket_session->timeloop_pinned.fetch_add(1, std::memory_order_relaxed);
+            app.clientlooptasks.push_back(task);
+        }
+    }
+    if (isintask)
+    {
+        // 同一条任务已由别的连接登记在跑：本 peer 的旧登记原样保留，没换成新名字就是这次冲突的代价。
+        DEBUG_LOG("timeloop task already registered:%s", path_method.c_str());
+        return 0;
+    }
+    app.websocketcondition.notify_one();
+    DEBUG_LOG("timeloop task queued:%s every:%u", path_method.c_str(), count_id);
+    return 1;
 }
 void httppeer::send(const std::string &a)
 {
@@ -2566,14 +2668,8 @@ void httppeer::clear()
 
     stream_id   = 0;
     status_code = 200;// 复位到默认 200（与声明处一致），keep-alive 下一请求不带上一条的状态
-    // 挂着间隔任务（timeloop_num>0）的 peer，这三个调度字段不属于"本次请求的状态"：
-    // keep-alive 的每一次请求结束都会调这里，无条件清零等于把业务刚登记的间隔任务抹掉，
-    // 下一秒的 tick 就把这条任务从 clientlooptasks 里 erase——登记和执行两头都还在，任务本身留不下来。
-    // 摘掉任务由业务自己调 clear_timeloop_task()（或跑够拍数后 timecount_num 归 0）来做。
-    if (timeloop_num == 0)
-    {
-        timecount_num = 0;
-    }
+    // 间隔任务的调度字段、任务名与站点快照都不在本对象上（见 timeloop_entry_t），
+    // 这一格不需要再为挂着的任务做破例——keep-alive 的逐请求复位本来就碰不到它们。
     request_time = 0;
     //unsigned int time_limit             = 0;
     content_length = 0;
@@ -2629,11 +2725,9 @@ void httppeer::clear()
     sendfilename.clear();
 
     sendfiletype = 0;
-    if (timeloop_num == 0)
-    {
-        // 投递侧按 linktype==7 认领这条任务，清了它就变成"表里有任务、池里没人跑"。
-        linktype = 0;
-    }
+    // linktype 逐请求复位。间隔任务的认领旗在登记项 timeloop_entry_t 上，不在本对象任何字段里，
+    // php/fastcgi 分流改写 linktype 不会碰到任务；过去借 linktype==7 当认领旗的那段已彻底移除。
+    linktype = 0;
     method = 0;
     httpv  = 0;
     // 两个 parser 都只在「段表非空」时给 isfile 赋值（http_parse.cpp:603、http2_parse.cpp:486），
@@ -2692,11 +2786,8 @@ void httppeer::reset_for_reuse()
     client_port = 0;
     server_port = 0;
 
-    // 间隔任务表里那条 shared_ptr 已经放开，调度字段不该跟着对象进下一条连接。
-    timeloop_num.store(0);
-    timecount_num.store(0);
-    timeloop_inflight.store(false);
-    timeloop_taskname.clear();
+    // 间隔任务的状态整组在登记项 timeloop_entry_t 上，本对象上一个成员都没有，
+    // 所以这里没有需要跟着清算的残留——entry 随表析构，peer 只被它强引用着（那正是禁池的原因）。
     linktype = 0;
 
     socket_session = nullptr;

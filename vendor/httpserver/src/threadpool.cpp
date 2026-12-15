@@ -36,6 +36,7 @@
 #include "threadpool.h"
 #include "client_session.h"
 #include "httppeer.h"
+#include "timeloop_entry.h"
 #include "router.h"
 #include "terminal_color.h"
 #include "func.h"
@@ -181,25 +182,28 @@ void ThreadPool::threadloop(std::shared_ptr<threadinfo_t> mythread_info)
 
             // 间隔任务的单飞旗在这里放，不在 timetasks_run() 里放：投递方（每秒拍）只看
             // "这个任务有没有人接手"，接手了就一定会走到这里，跟下面走哪一支、走没走完无关。
-            // 放在被调函数里就得每个出口都记得放，而 check_fastcgi_request()、fastcgi 收尾那些
-            // 按请求写 linktype=0 的地方，正好能把挂了任务的 peer 送进"没人放"的那一支。
+            // 放在被调函数里就得每个出口都记得放，漏一个出口这条任务就永久停在"有人占着"的状态。
             struct inflight_release
             {
-                std::shared_ptr<httppeer> task;
-                ~inflight_release() { task->timeloop_inflight.store(false); }
+                std::shared_ptr<timeloop_entry_t> task;
+                ~inflight_release() { task->inflight.store(false); }
             } flag_guard{task};
 
-            if (task->linktype == 0)
+            if (task->armed.load())
             {
-                // 整链同步跑的业务通路已经停用（见本文件 http_clientrun 处的说明），
-                // 现在链上每一步走 sync_tasks。真收到 linktype==0 就是有人重新投了
-                // 这条已停用的队列，只报不跑，免得任务被静默丢掉。
-                DEBUG_LOG("clienttasks linktype 0 has no consumer any more, dropped url:%s",
-                          task->url.c_str());
-            }
-            else if (task->linktype == 7)
-            {
+                // 间隔任务按登记项上的认领旗认领，不看 linktype：linktype 是 php/fastcgi 的分流字段，
+                // 同一条连接上跑过一记 php 就会把它改掉，任务于是静默停摆。
                 this->timetasks_run(std::move(task), mythread_info);
+            }
+            else
+            {
+                // 没有认领旗就只有两类：整链同步跑的老通路（已停用，见本文件 http_clientrun 处的说明，
+                // 真收到说明有人重新投了这条队列）和"入队之后、弹出之前业务自己 clear_timeloop_task()"。
+                // 两种都只报不跑，免得任务被静默丢掉。标识一律取 entry 自己的字段：这一支的 peer 可能
+                // 正被会话 strand 重填请求态，连 linktype 这一字节都不读。（HEAD 在这儿打的是
+                // task->url.c_str()，撕的是 std::string 的 data()，比读一个字节重得多。）
+                DEBUG_LOG("clienttasks entry without timeloop claim dropped, task:%s id:%zu",
+                          task->taskname.c_str(), task->id);
             }
 
             livethreadcount -= 1;
@@ -330,7 +334,7 @@ ThreadPool::~ThreadPool()
     }
 }
 //
-bool ThreadPool::addclient(std::shared_ptr<httppeer> peer)
+bool ThreadPool::addclient(std::shared_ptr<timeloop_entry_t> task)
 {
     if (isclose_add)
     {
@@ -339,7 +343,7 @@ bool ThreadPool::addclient(std::shared_ptr<httppeer> peer)
     if (!isstop)
     {
         std::unique_lock<std::mutex> lock(queue_mutex);
-        clienttasks.emplace(peer);
+        clienttasks.emplace(task);
         condition.notify_one();
         return true;
     }
@@ -560,18 +564,19 @@ void ThreadPool::run_conn_task(conn_task_t &&task, std::shared_ptr<threadinfo_t>
     mythread_info->busy = false;
     mythread_info->end  = time((time_t *)NULL);
 }
-void ThreadPool::timetasks_run(std::shared_ptr<httppeer> peer, std::shared_ptr<threadinfo_t> mythread_info)
+void ThreadPool::timetasks_run(std::shared_ptr<timeloop_entry_t> task, std::shared_ptr<threadinfo_t> mythread_info)
 {
     // 单飞旗由 worker 在弹出这个任务之后统一放（见本文件取货循环里的 flag_guard），
     // 这里的所有出口（任务名为空的提前 return、两个 catch）都不用管它。
+    auto &peer = task->peer;
     try
     {
         DEBUG_LOG("timetasks_run pool");
-        // 任务名取登记时写下的那一份（peer->timeloop_taskname），不再从 pathinfos 里捞：
+        // 任务名取登记项上那一份，不再从 pathinfos 里捞：
         // pathinfos 是解析器每个请求重填的路由段表，keep-alive 上的下一个请求就把任务名换掉了。
         // 也不再过 get_filename()/str2safepath()——那两步只适用于名字来自 URL 的写法，
         // 而这个名字只由业务代码调 add_timeloop_task() 给出，带斜杠也照原样查表。
-        if (peer->timeloop_taskname.empty())
+        if (task->taskname.empty())
         {
             return;
         }
@@ -579,20 +584,23 @@ void ThreadPool::timetasks_run(std::shared_ptr<httppeer> peer, std::shared_ptr<t
 
         if (static_server_var.show_visitinfo == true)
         {
-            unsigned int offsetnum = 0;
-            if (peer->url.size() > 0)
+            // 诊断槽填任务名，不填 peer->url：本函数在 clientrunpool 线程上跑，这条 peer 属于
+            // 一条还活着的连接，keep-alive 的下一个请求会在会话 strand 上 clear() 重填那个 string——
+            // 两个线程动同一个 std::string 就是撕开 data() 拿到野指针。taskname 在 entry 上，
+            // 登记后请求路径碰不到它，且这一槽本来就是自由文本标识位（见 conn_task_t::tag）。
+            unsigned int offsetnum = task->taskname.size();
+            if (offsetnum > 63)
             {
-                offsetnum = peer->url.size();
-                if (offsetnum > 63)
-                {
-                    offsetnum = 63;
-                }
-                memcpy(mythread_info->url, peer->url.data(), offsetnum);
+                offsetnum = 63;
+            }
+            if (offsetnum > 0)
+            {
+                memcpy(mythread_info->url, task->taskname.data(), offsetnum);
             }
             mythread_info->url[offsetnum] = 0x00;
         }
 
-        get_router().run_timeloop_task(peer, peer->timeloop_taskname);
+        get_router().run_timeloop_task(peer, task->taskname, task->slot);
     }
     catch (std::exception &e)
     {

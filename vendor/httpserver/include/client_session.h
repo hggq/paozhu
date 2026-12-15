@@ -346,6 +346,12 @@ class client_session : public std::enable_shared_from_this<client_session>
     // 普通协议发送环拒绝的帧数；HTTP/2 已改走控制帧链表，不再计入这里。
     std::atomic<unsigned long long> send_ring_overflow_count = 0;
     std::atomic_bool http2_control_write_active = false;
+    // 本连接当前登记中的间隔任务数。非 0 时这条连接的 httppeer 一律不回 HTTP/2 本连接池：
+    // 登记表握着 peer 的强引用，池化的 peer 会被新流抢走复用，任务体于是在另一条请求上跑。
+    // 判据放在连接级而不是 peer 级——一条 h2 连接最多握 33 个 peer（idle 上限 32 + 在用 1），
+    // 放这里等于每连接付 4 字节而不是每流付。落在 http2_control_write_active 之后
+    // send_ring_queue 之前的对齐空洞里，sizeof(client_session) 不变（实测 544 → 544）。
+    std::atomic<unsigned int> timeloop_pinned{0};
     std::unique_ptr<send_ring_cache> send_ring_queue = nullptr;
 
     // 普通环消费者（WebSocket / MQTT / 原生 Socket）的挂起续体：co_client_session_task

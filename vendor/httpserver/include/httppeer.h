@@ -172,14 +172,30 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     void push_last(const std::string &name);// 栈底（先压先出）
     void push_steps(std::initializer_list<const char *> names);
     std::string pop_flow();
+    // 登记间隔任务：建一条 timeloop_entry_t（见 timeloop_entry.h）直接进 httpserver::clientlooptasks 表（拿
+    // clientlooptasks_mutex 按 hash(taskname + url) 去重），并给本连接的 timeloop_pinned 加一。
+    // 返回 1 = 已入表；返回 0 = 没登记上，两种：本连接还没绑 session，或同一条任务已由别的连接握着
+    // （这时本 peer 的旧登记原样保留，不会被摘成"没有任务"）。登记口就在这一句，不再等 handler 返回
+    // "@timeloop" 之后由路由链补一步——那一跳曾要求 peer 跨两次调用携带任务状态，是这组字段长在
+    // peer 上的唯一原因。
+    // "@timeloop" 现在只剩"结束责任链、不出正文"这一层语义。
+    // 任务体之后在业务池线程上跑，拿到的就是这一个 peer：契约是只读快照、只写调度字段
+    // （add_timeloop_count / clear_timeloop_task），别读写请求态——调度字段现在在 entry 上，
+    // 任务名与站点快照同样是登记那一刻的副本，请求路径改不到它们。
+    // 生命周期跟着这条连接：每秒的拍见到登记时那条 client_session 已析构或已 isclose，就把这条
+    // 任务摘掉并放开对 peer 的强引用（否则一条没人清的任务会把整条 client_session 永久 pin 住）。
+    // 要进程级长跑的后台活别借 peer 当载体，直接挂服务端自己的帧循环。
     unsigned char add_timeloop_task(const std::string &, unsigned int);
+    // 下面三个只在任务体里调有意义：按 peer 在 clientlooptasks 里找回自己那条 entry（锁内线性扫，
+    // n = 登记中的任务总数，不在每拍热路径上）。扫不到就是没登记或已被摘，一律按 no-op 处理。
     void clear_timeloop_task();
     unsigned int get_timeloop_count();
     void add_timeloop_count(unsigned int a = 1);
     void clsoesend();
     void clear();
-    // 跨连接复用前的复位。clear() 是同一连接内的逐请求复位，刻意留下间隔任务的调度字段；
-    // 换一条连接时这些残留、以及只被写 true 的伪头校验标记都必须一起清掉。
+    // 跨连接复用前的复位。clear() 是同一连接内的逐请求复位；换一条连接时残留的连接级痕迹、
+    // 以及只被写 true 的伪头校验标记都必须一起清掉。间隔任务的状态不在本对象上（见
+    // timeloop_entry.h），所以这两格都不必再为它做破例处理。
     void reset_for_reuse();
     bool find_host_index();
     // 解析到 Origin 请求头时立即调用（http_parse / http2_parse 头名长度 6 的首字符分支）：
@@ -307,17 +323,11 @@ class httppeer : public std::enable_shared_from_this<httppeer>
     // 仅 HTTP/2 用：站点上传限额在头块阶段就判掉这条请求时，这里存要回的状态码（0 = 不拒）。
     // 非 0 即代表「正文一帧都不收」：读循环按它直接派发状态页，解析器按它丢弃后到的 DATA。
     unsigned int reject_status = 0;
-    // 这两个数由业务线程（执行间隔任务的池线程）写、由 tick 线程在 clientlooptasks 扫描里读，
-    // 两边不在同一把锁下，所以必须是原子的。tick 只读、业务只写自己这条 peer，不要求跨字段一致。
-    std::atomic<unsigned int> timeloop_num{0};
-    std::atomic<unsigned int> timecount_num{0};
-    // 间隔任务的单飞旗：tick 抢到才投递，跑完（所有出口）由池放下。
-    // 没有它，一条比自己的间隔还慢的任务会被两个池线程同时跑，而且越攒越多。
-    std::atomic<bool> timeloop_inflight{false};
-    // 间隔任务要跑的那个 regfun 的名字。它过去借的是 pathinfos[0]，而 pathinfos 是每个请求
-    // 由解析器重填的，keep-alive 上的下一个请求就把任务名换成了新 URL 的段，
-    // 任务名因此活不过下一次请求；这里改成任务自己的一份。
-    std::string timeloop_taskname;
+    // 间隔任务（timetask）的调度字段、任务名与站点快照都不在这里：那条通路是极少数连接才用的，
+    // 而这个对象是按连接、按 HTTP/2 流批量分配的（一条 h2 连接最多同时握 33 个 peer），
+    // 六个成员实测让 sizeof(httppeer) 从 1472 涨到 1520。状态全部搬进登记项 timeloop_entry_t
+    // （见 timeloop_entry.h），"这条连接的 peer 不能回池"那一笔痕迹挪到 client_session::timeloop_pinned，
+    // 每连接 4 字节而不是每流 48 字节。下面的四个 API 签名不变，实现改为按 peer 找回自己的 entry。
     // 池化回收的丢弃旗：HTTP/2 本连接池 release 时若还有在途定时器/fastcgi 回调就置真，
     // acquire_peer 的 deleter 见真只销毁、不回全局池，防止残留状态被新请求继承。
     // reset_for_reuse 会清掉它，对象下一世可正常回池。
@@ -467,6 +477,11 @@ class httppeer : public std::enable_shared_from_this<httppeer>
   private:
     bool h2_send_data_payload(std::string_view data);
 };
+
+// — 间隔任务的登记项 timeloop_entry_t 见 timeloop_entry.h —
+// 它原先是 httppeer 的六个成员，本轮整组搬进表项对象：peer 上不再留任何调度状态，本头也不需要
+// 那个类型的定义。add_timeloop_task() 建它并入 httpserver::clientlooptasks，业务侧只通过下面三个
+// peer 方法间接摸它。
 // — v6 router —
 enum class fn_kind : uint8_t
 {

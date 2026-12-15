@@ -23,6 +23,34 @@
 #include "serverconfig.h"
 namespace http
 {
+namespace
+{
+// FastCGI 记录是流式分帧：8 字节帧头、contentLength 字节帧体、再 paddingLength 字节填充，三段都真实占位。
+// async_read_some 不保证一次读满，少读的部分会被下一轮当成帧头，所以定长读取必须走本函数。
+asio::awaitable<std::size_t> fcgi_read_fully(bool issock, asio::ip::tcp::socket *sock,
+    asio::local::stream_protocol::socket *socklocal, void *dst, std::size_t want, asio::error_code &ec)
+{
+    std::size_t got = 0;
+    while (got < want)
+    {
+        std::size_t n = 0;
+        if (issock)
+        {
+            n = co_await socklocal->async_read_some(asio::buffer(static_cast<char *>(dst) + got, want - got), asio::redirect_error(asio::use_awaitable, ec));
+        }
+        else
+        {
+            n = co_await sock->async_read_some(asio::buffer(static_cast<char *>(dst) + got, want - got), asio::redirect_error(asio::use_awaitable, ec));
+        }
+        if (ec || n == 0)
+        {
+            break;
+        }
+        got += n;
+    }
+    co_return got;
+}
+} // namespace
 void fastcgi::make_Header(FASTCGI_Header &header_temp, int type, int request_id_, int contentLength, int paddingLength)
 {
     header_temp.version = FASTCGI_VERSION;
@@ -87,6 +115,12 @@ asio::awaitable<bool> fastcgi::co_init_http_sock()
 asio::awaitable<void> fastcgi::async_send()
 {
     std::shared_ptr<httppeer> peer = peer_ptr.lock();
+    if (!peer)
+    {
+        // peer 已随连接析构：output 无处可写，send_exit 也没有续体可唤醒，只报错不回写
+        add_error_msg("fastcgi::co_send httppeer empty;\r\n");
+        co_return;
+    }
     if (sock == nullptr && socklocal == nullptr)
     {
         //DEBUG_LOG("co_await co_init_http_sock");
@@ -102,13 +136,6 @@ asio::awaitable<void> fastcgi::async_send()
     //DEBUG_LOG("co_init_http_sock");
     unsigned int ret;
     
-    if (!peer)
-    {
-        add_error_msg("fastcgi::co_send httppeer empty;\r\n");
-        peer->output="fastcgi::co_send httppeer empty;\r\n";
-        co_await send_exit(peer);
-        co_return;
-    }
 
     std::string params_body;
     std::string respbody;
@@ -366,7 +393,7 @@ asio::awaitable<void> fastcgi::async_send()
     FASTCGI_Header respHeader{};
 
     unsigned int contentLen;
-    char paddingBuf[8];
+    char paddingBuf[256]; // paddingLength 是 1 字节字段，上界 255
     bool isbodycontent            = false;
     unsigned char headerend_count = 0;
     respbody.clear();
@@ -375,16 +402,7 @@ asio::awaitable<void> fastcgi::async_send()
     {
         while (true)
         {
-            ret = 0;
-            if (issock)
-            {
-                ret = co_await socklocal->async_read_some(asio::buffer(&respHeader, FASTCGI_HEADER_LENGTH), asio::use_awaitable);
-            }
-            else
-            {
-                ret = co_await sock->async_read_some(asio::buffer(&respHeader, FASTCGI_HEADER_LENGTH), asio::use_awaitable);
-            }
-            if (ret == 0)
+            if (co_await fcgi_read_fully(issock, sock.get(), socklocal.get(), &respHeader, FASTCGI_HEADER_LENGTH, ec) < FASTCGI_HEADER_LENGTH)
             {
                 break;
             }
@@ -393,76 +411,16 @@ asio::awaitable<void> fastcgi::async_send()
                 contentLen = (respHeader.contentLengthB1 << 8) + (respHeader.contentLengthB0);
                 params_body.clear();
                 //DEBUG_LOG("FASTCGI_STDOUT %u", contentLen);
-                if (issock)
-                {
-                    std::string temp_read_some;
-                    temp_read_some.resize(contentLen);
-                    //params_body.reserve(contentLen);
-                    for (unsigned int offset = 0; offset < contentLen;)
-                    {
-                        unsigned int n_read_num = contentLen - offset;
-                        ret                     = co_await socklocal->async_read_some(asio::buffer(&temp_read_some[0], n_read_num), asio::use_awaitable);
-                        temp_read_some.resize(ret);
-                        if (ret == contentLen)
-                        {
-                            params_body = std::move(temp_read_some);
-                            break;
-                        }
-                        if (offset == 0)
-                        {
-                            //may be need read multiple times
-                            params_body.reserve(contentLen);
-                        }
-                        offset = offset + ret;
-                        params_body.append(temp_read_some);
-                        if (offset >= contentLen)
-                        {
-                            break;
-                        }
-                    }
-                }
-                else
-                {
-                    std::string temp_read_some;
-                    temp_read_some.resize(contentLen);
-                    //params_body.reserve(contentLen);
-                    for (unsigned int offset = 0; offset < contentLen;)
-                    {
-                        unsigned int n_read_num = contentLen - offset;
-                        ret                     = co_await sock->async_read_some(asio::buffer(&temp_read_some[0], n_read_num), asio::use_awaitable);
-                        temp_read_some.resize(ret);
-                        if (ret == contentLen)
-                        {
-                            params_body = std::move(temp_read_some);
-                            break;
-                        }
-                        if (offset == 0)
-                        {
-                            //may be need read multiple times
-                            params_body.reserve(contentLen);
-                        }
-                        offset = offset + ret;
-                        params_body.append(temp_read_some);
-                        if (offset >= contentLen)
-                        {
-                            break;
-                        }
-                    }
-                    // params_body.resize(contentLen);
-                    // ret = co_await sock->async_read_some(asio::buffer(&params_body[0], params_body.size()), asio::use_awaitable);
-                    // params_body.resize(ret);
-                }
+                params_body.resize(contentLen);
+                // 读不满只可能是流断了：残段照旧走下面的头/体切分，下一条帧头读取自然收尾
+                std::size_t stdoutgot = co_await fcgi_read_fully(issock, sock.get(), socklocal.get(), params_body.data(), contentLen, ec);
+                params_body.resize(stdoutgot);
 
                 if (respHeader.paddingLength > 0)
                 {
-                    if (issock)
-                    {
-                        ret = co_await socklocal->async_read_some(asio::buffer(paddingBuf, respHeader.paddingLength), asio::use_awaitable);
-                    }
-                    else
-                    {
-                        ret = co_await sock->async_read_some(asio::buffer(paddingBuf, respHeader.paddingLength), asio::use_awaitable);
-                    }
+                    // 填充字节必须整段消费掉：只读 8 字节会把 >8 的部分留在流里，下一轮就当帧头解析。
+                    // 读不满意味着流已断，交给下一轮帧头读取收尾，本条记录已读到的内容不丢。
+                    (void) co_await fcgi_read_fully(issock, sock.get(), socklocal.get(), paddingBuf, respHeader.paddingLength, ec);
                 }
 
                 //if body content
@@ -553,25 +511,13 @@ asio::awaitable<void> fastcgi::async_send()
                 //DEBUG_LOG("FASTCGI_STDERR %u", contentLen);
                 params_body.clear();
                 params_body.resize(contentLen);
-                if (issock)
-                {
-                    ret = co_await socklocal->async_read_some(asio::buffer(&params_body[0], params_body.size()), asio::use_awaitable);
-                }
-                else
-                {
-                    ret = co_await sock->async_read_some(asio::buffer(&params_body[0], params_body.size()), asio::use_awaitable);
-                }
-                params_body.resize(ret);
+                std::size_t errgot = co_await fcgi_read_fully(issock, sock.get(), socklocal.get(), params_body.data(), contentLen, ec);
+                params_body.resize(errgot);
                 if (respHeader.paddingLength > 0)
                 {
-                    if (issock)
-                    {
-                        ret = co_await socklocal->async_read_some(asio::buffer(paddingBuf, respHeader.paddingLength), asio::use_awaitable);
-                    }
-                    else
-                    {
-                        ret = co_await sock->async_read_some(asio::buffer(paddingBuf, respHeader.paddingLength), asio::use_awaitable);
-                    }
+                    // 填充字节必须整段消费掉：只读 8 字节会把 >8 的部分留在流里，下一轮就当帧头解析。
+                    // 读不满意味着流已断，交给下一轮帧头读取收尾，本条记录已读到的内容不丢。
+                    (void) co_await fcgi_read_fully(issock, sock.get(), socklocal.get(), paddingBuf, respHeader.paddingLength, ec);
                 }
                 error_msg.append(params_body);
                 error_msg.append("\r\n");
@@ -579,14 +525,9 @@ asio::awaitable<void> fastcgi::async_send()
             else if (respHeader.type == FASTCGI_END_REQUEST)
             {
                 FASTCGI_EndRequestBody endRequestBody{};
-                if (issock)
-                {
-                    ret = co_await socklocal->async_read_some(asio::buffer(&endRequestBody, sizeof(endRequestBody)), asio::use_awaitable);
-                }
-                else
-                {
-                    ret = co_await sock->async_read_some(asio::buffer(&endRequestBody, sizeof(endRequestBody)), asio::use_awaitable);
-                }
+                // 值当前未被使用，但这段字节真实占位：直接用 async_read_some 在流断时抛 End of file，
+                // 落进下面的 catch 会用最后一条记录体覆盖已 append 的 output，把多条 STDOUT 的大页面截成尾巴一片。
+                (void) co_await fcgi_read_fully(issock, sock.get(), socklocal.get(), &endRequestBody, sizeof(endRequestBody), ec);
                 break;
             }
         }

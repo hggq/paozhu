@@ -265,8 +265,8 @@ namespace http
         reg_raw("", "/github/callback", admin_islogin, nullptr, github_callback, nullptr, 0, 0, 0, ""); // controller/src/github/github_callback.cpp:25
         reg_raw("", "/github/list", admin_islogin, nullptr, github_list, nullptr, 0, 0, 0, ""); // controller/src/github/github_page.cpp:21
         reg_raw("", "/github/quickbind", admin_islogin, nullptr, github_quickbind, nullptr, 0, 0, 0, ""); // controller/src/github/github_quickbind.cpp:21
-        reg_raw("", "/github/sync", nullptr, nullptr, github_sync, nullptr, 0, 0, 0, ""); // controller/src/github/github_sync.cpp:31
-        reg_raw("", "/github/sync/arm", nullptr, nullptr, github_sync_arm, nullptr, 0, 0, 0, ""); // controller/src/github/github_sync.cpp:208
+        reg_raw("", "/github/sync", nullptr, nullptr, github_sync, nullptr, 0, 0, 0, ""); // controller/src/github/github_sync.cpp:34
+        reg_raw("", "/github/sync/arm", nullptr, nullptr, github_sync_arm, nullptr, 0, 0, 0, ""); // controller/src/github/github_sync.cpp:211
         reg_raw("", "/github/unbind", admin_isloginjson, nullptr, github_unbind, nullptr, 0, 0, 0, ""); // controller/src/github/github_unbind.cpp:22
         reg_raw("", "/imageapi/gateway", nullptr, nullptr, imageapi_gateway, nullptr, 0, 0, 0, ""); // controller/src/imageapi.cpp:10
         reg_raw("", "/imageapi/upload", nullptr, nullptr, imageapi_upload, nullptr, 0, 0, 0, ""); // controller/src/imageapi.cpp:104
@@ -277,8 +277,8 @@ namespace http
         reg_raw("", "/oauth/introspect", nullptr, nullptr, oauth_introspect, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_introspect.cpp:46
         reg_raw("", "/oauth/jwks", nullptr, nullptr, oauth_jwks, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_jwks.cpp:17
         reg_raw("", "/oauth/metadata", nullptr, nullptr, oauth_metadata, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_metadata.cpp:21
-        reg_raw("", "/oauth/purge", nullptr, nullptr, oauth_purge, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_purge.cpp:28
-        reg_raw("", "/oauth/purge/arm", nullptr, nullptr, oauth_purge_arm, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_purge.cpp:67
+        reg_raw("", "/oauth/purge", nullptr, nullptr, oauth_purge, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_purge.cpp:29
+        reg_raw("", "/oauth/purge/arm", nullptr, nullptr, oauth_purge_arm, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_purge.cpp:68
         reg_raw("", "/oauth/revoke", nullptr, nullptr, oauth_revoke, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_revoke.cpp:31
         reg_raw("", "/oauth/token", nullptr, nullptr, oauth_token, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_token.cpp:103
         reg_raw("", "/oauth/userinfo", oauth_bearerauth, nullptr, oauth_userinfo, nullptr, 0, 0, 0, ""); // controller/src/oauth/oauth_userinfo.cpp:15
@@ -306,9 +306,8 @@ namespace http
         reg_raw("", "/admin/rbac/sysuser/delete", admin_isloginjson, nullptr, rbac_sysuser_delete, nullptr, 0, 0, 0, ""); // controller/src/rbac/sysuser.cpp:150
         reg_raw("", "/admin/rbac/userrole/list", admin_isloginjson, nullptr, rbac_userrole_list, nullptr, 0, 0, 0, ""); // controller/src/rbac/userrole.cpp:55
         reg_raw("", "/admin/rbac/userrole/save", admin_isloginjson, nullptr, rbac_userrole_save, nullptr, 0, 0, 0, ""); // controller/src/rbac/userrole.cpp:90
-        reg_raw("", "/metrics", nullptr, nullptr, paozhu_metrics, nullptr, 0, 0, 0, ""); // controller/src/serverwatch.cpp:399
-        reg_raw("", "/paozhu_status", nullptr, nullptr, paozhu_metrics_legacy, nullptr, 0, 0, 0, ""); // controller/src/serverwatch.cpp:412
-        reg_raw("", "/frametasks_timeloop", nullptr, nullptr, frametasks_timeloop, nullptr, 0, 0, 0, ""); // controller/src/serverwatch.cpp:708
+        reg_raw("", "/metrics", nullptr, nullptr, paozhu_metrics, nullptr, 0, 0, 0, ""); // controller/src/serverwatch.cpp:400
+        reg_raw("", "/paozhu_status", nullptr, nullptr, paozhu_metrics_legacy, nullptr, 0, 0, 0, ""); // controller/src/serverwatch.cpp:413
         reg_raw("", "/superadmin/rbac/companyperm", superadmin_islogin, nullptr, superadmin_rbac_companyperm, nullptr, 0, 0, 0, ""); // controller/src/superadmin/rbac/companyperm.cpp:26
         reg_raw("", "/superadmin/rbac/companyperm/save", superadmin_isloginjson, nullptr, superadmin_rbac_companyperm_save, nullptr, 0, 0, 0, ""); // controller/src/superadmin/rbac/companyperm.cpp:148
         reg_raw("", "/superadmin/rbac/perm", superadmin_islogin, nullptr, superadmin_rbac_perm_list, nullptr, 0, 0, 0, ""); // controller/src/superadmin/rbac/rbacperm.cpp:14
@@ -440,7 +439,7 @@ namespace http
         reg_raw("", "/testwxpayv3_refund_query", nullptr, nullptr, testwxpayv3_refund_query, nullptr, 0, 0, 0, ""); // controller/src/test_wxpayv3.cpp:1234
         reg_raw("", "/testnotaddclienttaskpre", nullptr, nullptr, testaddclienttaskpre, nullptr, 0, 0, 0, ""); // controller/src/testaddclienttask.cpp:10
         reg_raw("", "/testaddclienttask", testaddclienttaskpre, nullptr, testaddclienttask, nullptr, 0, 0, 0, ""); // controller/src/testaddclienttask.cpp:18
-        reg_raw("", "/executeclienttask", nullptr, nullptr, testexecuteclienttask, nullptr, 0, 0, 0, ""); // controller/src/testaddclienttask.cpp:35
+        reg_raw("", "/executeclienttask", nullptr, nullptr, testexecuteclienttask, nullptr, 0, 0, 0, ""); // controller/src/testaddclienttask.cpp:38
         reg_raw("", "/ccmake", nullptr, nullptr, testcmake, nullptr, 0, 0, 0, ""); // controller/src/testcmake.cpp:8
         reg_raw("", "/ccauto", nullptr, nullptr, testcauto, nullptr, 0, 0, 0, ""); // controller/src/testcmake.cpp:16
         reg_raw("", "/testcommit", nullptr, nullptr, testcommit, nullptr, 0, 0, 0, ""); // controller/src/testcommit.cpp:9
@@ -502,7 +501,7 @@ namespace http
         reg_raw("", "/fx/lane/b", nullptr, nullptr, testfxlaneb, nullptr, 0, 0, 0, ""); // controller/src/testflowstack.cpp:488
         reg_raw("", "/fx/lane/read", nullptr, nullptr, testfxlaneread, nullptr, 0, 0, 0, ""); // controller/src/testflowstack.cpp:522
         reg_raw("", "/fx/loop/slow", nullptr, nullptr, testfxloopslow, nullptr, 0, 0, 0, ""); // controller/src/testflowstack.cpp:642
-        reg_raw("", "/fxlooptick", nullptr, nullptr, testfxlooptick, nullptr, 0, 0, 0, ""); // controller/src/testflowstack.cpp:677
+        reg_raw("", "/fxlooptick", nullptr, nullptr, testfxlooptick, nullptr, 0, 0, 0, ""); // controller/src/testflowstack.cpp:681
         reg_raw("", "/tformpost", nullptr, nullptr, testurlencoded, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:10
         reg_raw("", "/tfilepost", nullptr, nullptr, testformmultipart, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:38
         reg_raw("", "/tjsonpost", nullptr, nullptr, testformjsonpost, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:77
@@ -648,6 +647,8 @@ namespace http
         reg_raw("", "/fx/lane/a", nullptr, nullptr, nullptr, testfxlanea, 0, 0, 0, ""); // controller/src/testflowstack.cpp:573
         reg_raw("", "/fx/lane/rejectonce", nullptr, nullptr, nullptr, testfxlanerejectonce, 0, 0, 0, ""); // controller/src/testflowstack.cpp:621
         reg_raw("", "/hello", nullptr, nullptr, nullptr, testhello, 0, 0, 0, ""); // controller/src/testhello.cpp:5
+        reg_raw("", "/delay", nullptr, nullptr, nullptr, arena_delay, 0, 0, 0, ""); // controller/src/testhello.cpp:22
+        reg_urlpath("", "/delay", {"", "ms"}); // controller/src/testhello.cpp:22
         reg_raw("", "/testiocaffinity", nullptr, nullptr, nullptr, test_ioc_affinity, 0, 0, 0, ""); // controller/src/testiocaffinity.cpp:12
         reg_raw("", "/testcosendmaildo", nullptr, nullptr, nullptr, test_co_sendmaildo, 0, 0, 0, ""); // controller/src/testsendmail.cpp:84
         reg_raw("saas.com", "/testcohandle", nullptr, nullptr, nullptr, saas::test_co_handle, 0, 0, 0, ""); // controller/src/saas.com/test_co_handle.cpp:10

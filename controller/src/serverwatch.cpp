@@ -1,9 +1,10 @@
 // serverwatch.cpp — 服务自检路由，原先由 httpserver::httpwatch_register_builtin_routes() 在
 // httpwatch() 线程里注册，现在走正常的 controller 注解注册口（注册键带 '/'，URL 面可直接命中）。
 //
-// frametasks_timeloop 这一条不只是 URL：router 在链上判到 chain_act::run_timeloop 时是按名字
-// 找它的（router.cpp 的 call_sync_regfun / find_sitecontent）。这个文件被删掉的话间隔任务不再
-// 登记，只留一条 "frametasks_timeloop not registered" 日志。
+// 这里原来还有 frametasks_timeloop 一条：router 判到 chain_act::run_timeloop 时按名字找它，由它把
+// peer 上的调度字段转进 clientlooptasks 表。间隔任务的状态已从 httppeer 整组搬进登记项
+// timeloop_entry_t（见 timeloop_entry.h），登记口也随之收进 httppeer::add_timeloop_task()——建 entry、
+// 去重入表、给本连接计数、唤醒帧循环一次做完，不再需要跨两次调用经由 peer 携带状态，这一条就没用了。
 
 #include <chrono>
 #include <cstdint>
@@ -705,48 +706,5 @@ std::string paozhu_metrics_legacy(std::shared_ptr<httppeer> peer)
     return "";
 }
 
-//@urlpath(null,frametasks_timeloop)
-std::string frametasks_timeloop(std::shared_ptr<httppeer> peer)
-{
-    if (peer->linktype != 7)
-    {
-        DEBUG_LOG("timeloop enqueue skipped, linktype:%u", (unsigned int)peer->linktype);
-        return "";
-    }
-    httpserver &app = get_server_app();
-    if (peer->timeloop_taskname.size() > 0 && peer->etag.size() > 0)
-    {
-        std::string temptaskhash = peer->timeloop_taskname;
-        temptaskhash.append(peer->url);
-        std::size_t temp_name_id = std::hash<std::string>{}(temptaskhash);
-        std::ostringstream oss;
-        oss << temp_name_id;
-        temptaskhash = oss.str();
-        if (temptaskhash == peer->etag)
-        {
-            bool isintask = true;
-            {
-                std::lock_guard<std::mutex> lk(app.clientlooptasks_mutex);
-                for (auto iter = app.clientlooptasks.begin(); iter != app.clientlooptasks.end();)
-                {
-                    if (iter->first == temp_name_id)
-                    {
-                        isintask = false;
-                        break;
-                    }
-                    ++iter;
-                }
-                if (isintask)
-                    app.clientlooptasks.push_back({temp_name_id, peer});
-            }
-            if (isintask)
-            {
-                app.websocketcondition.notify_one();
-                DEBUG_LOG("timeloop task queued:%s every:%u", peer->timeloop_taskname.c_str(), peer->timeloop_num.load());
-            }
-        }
-    }
-    return "";
-}
 
 }// namespace http

@@ -740,8 +740,8 @@ std::string router::resolve(std::shared_ptr<httppeer> peer)
         }
         if (act == chain_act::run_timeloop)
         {
+            // 任务登记已在 httppeer::add_timeloop_task() 里直接进表，这一格只剩"结束责任链、不出正文"。
             sitecontent.clear();
-            call_sync_regfun(peer, "frametasks_timeloop");
             break;
         }
         int next = find_sitecontent(peer, sitecontent);
@@ -972,43 +972,9 @@ asio::awaitable<std::string> router::co_resolve(std::shared_ptr<httppeer> peer, 
         }
         if (act == chain_act::run_timeloop)
         {
+            // 任务登记已在 httppeer::add_timeloop_task() 里直接进表，这一格只剩"结束责任链、不出正文"，
+            // 与上面同步链那一支同款；协程链因此也不再需要为它单开一段 sync/coro 双路处置。
             sitecontent.clear();
-            int loop_idx = find_sitecontent(peer, "frametasks_timeloop");
-            if (loop_idx < 0)
-            {
-                DEBUG_LOG("frametasks_timeloop not registered");
-                break;
-            }
-            auto const &loop_h = _handlers[loop_idx];
-            if (loop_h.reg_kind == fn_kind::sync && loop_h.regfun)
-            {
-                auto step = co_await co_pool_run_step(loop_h.regfun, peer, asio::use_awaitable);
-                if (step.eptr)
-                    fail_500(peer, exception_text(step.eptr));
-                else if (step.rejected)
-                    fail_503(peer);
-            }
-            else if (loop_h.reg_kind == fn_kind::coro && loop_h.co_regfun)
-            {
-                // 本函数就是协程帧，协程条目就地 await，和主 handler 步同一套处置
-                // we already are a coroutine frame: await the coro entry in place, same handling as the main step
-                try
-                {
-                    co_await loop_h.co_regfun(peer);
-                }
-                catch (const std::exception &e)
-                {
-                    fail_500(peer, e.what());
-                }
-                catch (...)
-                {
-                    fail_500(peer, "unknown exception");
-                }
-            }
-            else
-            {
-                DEBUG_LOG("frametasks_timeloop registered without a callable regfun");
-            }
             break;
         }
         int next = find_sitecontent(peer, sitecontent);
@@ -1041,9 +1007,19 @@ asio::awaitable<std::string> router::co_resolve(std::shared_ptr<httppeer> peer, 
 }
 
 // — 间隔任务：按任务名精确执行 sync regfun，不跑 pre、不回落 404/home —
-void router::run_timeloop_task(std::shared_ptr<httppeer> &peer, const std::string &taskname)
+void router::run_timeloop_task(std::shared_ptr<httppeer> &peer, const std::string &taskname,
+                               unsigned int slot)
 {
-    int idx = find_sitecontent(peer, taskname);
+    // 查表用登记那一刻的站点快照，不走 find_sitecontent：那条经 peer_slot() 读 peer->host_index，
+    // 而 host_index 是每个请求在会话 strand 上重填的字段（clear() 归 0、find_host_index() 重写），
+    // 池线程这一读可能拿到下一个请求的站点，于是拿别的站点的 slot 找这个名字，任务静默查不到。
+    // host_slot() 越界回落 + 全局 slot 0 的兜底都还在 find_name_in_slots 里，与请求期同一套查法。
+    if (taskname.empty())
+    {
+        return;
+    }
+    std::string matched;
+    int idx = find_name_in_slots(host_slot(slot), taskname, matched);
     if (idx < 0)
     {
         DEBUG_LOG("timeloop task not registered:%s", taskname.c_str());

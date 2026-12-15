@@ -1,8 +1,11 @@
 // 定时那一拍：捞到期账号 → 刷令牌 → 翻页写仓库 → 只在自然翻完时做软删对比。
 //
 // 形状照 controller/src/oauth/oauth_purge.cpp：一条任务本体 + 一条把它登记下去的开关，
-// 开关那条必须 return "@timeloop"——peer->add_timeloop_task() 只改这条 peer 的调度字段，
-// 真正进 clientlooptasks 表的是路由链上的 frametasks_timeloop。少了那个哨兵，任务表里没有这一条。
+// 登记口：peer->add_timeloop_task() 直接建 timeloop_entry_t 进 clientlooptasks 表——不再走
+// 旧版"先改 peer 字段、等 frametasks_timeloop 二次登记"的两步通路。
+// return "@timeloop" 只剩"结束责任链、本次不出正文"这一层语义，登记时机已前移到 add_timeloop_task 那一句。
+// 注意：别为了"让正文吐出来"把它改成 return ""——任务已经入表了，改成 "" 只会多吐一页正文，
+// 但任务照样长跑。
 //
 // 三条纪律：
 // 1 先推 next_sync_time 再打 GitHub。这一轮中途崩了，下一轮不会又捞到同一批，把一次失败变成反复重试。

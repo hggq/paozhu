@@ -6,10 +6,11 @@
 // 过期行的删除门槛取"这一行自己的 expires_at 早于 now - CONST_OAUTH_PURGE_KEEP"，而不是"已撤销就删"——
 // revoked 的 refresh 行是重放检测的证据，提前删掉就再也认不出"同一枚码被换了第二次"。
 //
-// 登记口只有这一处，且必须 return "@timeloop"：peer->add_timeloop_task() 只改这条 peer 的调度字段，
-// 真正进 clientlooptasks 表的是路由链上的 frametasks_timeloop（router.cpp 判到
-// chain_act::run_timeloop 才按名字调它）。少了那个 "@timeloop"，任务表里没有这一条，
-// 日志里也不会报错——只是永远不会跑。先例 controller/src/testaddclienttask.cpp:29。
+// 登记口：peer->add_timeloop_task() 直接建 timeloop_entry_t 进 clientlooptasks 表——不再走
+// 旧版"先改 peer 字段、等 frametasks_timeloop 二次登记"的两步通路。
+// return "@timeloop" 只剩"结束责任链、本次不出正文"这一层语义，登记时机已前移到 add_timeloop_task 那一句。
+// 注意：别为了"让正文吐出来"把它改成 return ""——任务已经入表了，改成 "" 只会多吐一页正文，
+// 但任务照样长跑。先例 controller/src/testaddclienttask.cpp:29。
 
 #include <string>
 
