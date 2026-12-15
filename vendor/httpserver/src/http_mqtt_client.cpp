@@ -199,9 +199,14 @@ void mqtt_client::reset()
     async_run_task_fun = nullptr;
 
     close_connect();
-    sock.reset();
-    sslsock.reset();
-    ssl_context.reset();
+    {
+        // 与写侧、close_connect 的 teardown 同一把锁：sock/sslsock 槽的写者都在这把锁后。
+        // 调用前提仍是 pump 已停（reset 用于回收复用前，连接必经 close_connect）。
+        std::lock_guard<std::mutex> lk(write_mu_);
+        sock.reset();
+        sslsock.reset();
+        ssl_context.reset();
+    }
 }
 
 void mqtt_client::set_host(std::string_view name) { host = name; }
@@ -328,12 +333,19 @@ asio::awaitable<bool> mqtt_client::async_mqtt_connect(unsigned int time_out_num)
 
     auto self = shared_from_this();
 
-    // 发 CONNECT（同步写 + write_mu_，与 dispatch_ 的 ACK 写串行）
+    // 发 CONNECT（同步写 + write_mu_，与 dispatch_ 的 ACK 写串行；锁内重查 sock，理由同 async_publish）
     auto pkt = make_client_connect_(config);
     asio::error_code wec;
     {
         std::lock_guard<std::mutex> lk(write_mu_);
-        asio::write(*sock, asio::buffer(pkt), wec);
+        if (!sock)
+        {
+            wec = asio::error::not_connected;
+        }
+        else
+        {
+            asio::write(*sock, asio::buffer(pkt), wec);
+        }
     }
     if (wec)
     {
@@ -423,8 +435,17 @@ asio::awaitable<bool> mqtt_client::async_publish(std::string_view topic, std::st
     auto pkt     = make_publish(topic, payload, qos, pid, retain, nullptr);
     asio::error_code wec;
     {
+        // 锁内重查 sock：上面的 !sock 快检与本锁之间，strand 上的 close_connect
+        // 可能已经把 socket 摘掉（teardown 同持 write_mu_，见 close_connect）。
         std::lock_guard<std::mutex> lk(write_mu_);
-        asio::write(*sock, asio::buffer(pkt), wec);
+        if (!sock)
+        {
+            wec = asio::error::not_connected;
+        }
+        else
+        {
+            asio::write(*sock, asio::buffer(pkt), wec);
+        }
     }
     if (wec)
     {
@@ -498,8 +519,16 @@ asio::awaitable<bool> mqtt_client::async_subscribe(std::string_view filter, uint
     auto pkt = make_client_subscribe_(pid, filter, qos, no_local, retain_as_published, retain_handling);
     asio::error_code wec;
     {
+        // 锁内重查 sock，理由同 async_publish
         std::lock_guard<std::mutex> lk(write_mu_);
-        asio::write(*sock, asio::buffer(pkt), wec);
+        if (!sock)
+        {
+            wec = asio::error::not_connected;
+        }
+        else
+        {
+            asio::write(*sock, asio::buffer(pkt), wec);
+        }
     }
     if (wec)
     {
@@ -563,8 +592,16 @@ asio::awaitable<bool> mqtt_client::async_unsubscribe(std::string_view filter)
     auto pkt = make_client_unsubscribe_(pid, filter);
     asio::error_code wec;
     {
+        // 锁内重查 sock，理由同 async_publish
         std::lock_guard<std::mutex> lk(write_mu_);
-        asio::write(*sock, asio::buffer(pkt), wec);
+        if (!sock)
+        {
+            wec = asio::error::not_connected;
+        }
+        else
+        {
+            asio::write(*sock, asio::buffer(pkt), wec);
+        }
     }
     if (wec)
     {
@@ -627,28 +664,37 @@ asio::awaitable<bool> mqtt_client::async_unsubscribe(std::string_view filter)
 
 asio::awaitable<void> mqtt_client::async_pingreq()
 {
-    if (!sock)
-        co_return;
     auto pkt = make_client_pingreq_();
+    asio::error_code wec;
     {
+        // 锁内重查 sock：调用方在别的线程上，检查与写之间 strand 可能已拆链
         std::lock_guard<std::mutex> lk(write_mu_);
-        asio::error_code wec;
-        asio::write(*sock, asio::buffer(pkt), wec);
+        if (sock)
+        {
+            asio::write(*sock, asio::buffer(pkt), wec);
+        }
     }
+    co_return;
 }
 
 asio::awaitable<void> mqtt_client::async_disconnect(mqtt_reason rc)
 {
     run_loop_alive_ = false;
     connected_      = false;
-    if (sock)
+    bool had_sock = false;
     {
-        auto pkt = make_disconnect(rc);
+        // 锁内重查 sock 再发 DISCONNECT；teardown 统一交给 close_connect（同持 write_mu_）
+        std::lock_guard<std::mutex> lk(write_mu_);
+        if (sock)
         {
-            std::lock_guard<std::mutex> lk(write_mu_);
+            auto           pkt = make_disconnect(rc);
             asio::error_code wec;
             asio::write(*sock, asio::buffer(pkt), wec);
+            had_sock = true;
         }
+    }
+    if (had_sock)
+    {
         close_connect();
     }
     auto self = shared_from_this();
@@ -679,6 +725,11 @@ void mqtt_client::close_connect()
             return;
         }
     }
+    // 写侧（async_publish/subscribe/... 与 pump 的尽力发出）都持 write_mu_ 解引用 *sock；
+    // 这里拆 socket 必须走同一把锁，否则 reset() 可能落在另一线程 asio::write 的中间——
+    // 解引用空槽是崩溃，析构正在被写的 socket 是 UAF。写侧只在同步 write 期间持锁，
+    // 不跨 co_await，锁内也不会反过来等 strand，无死锁环。
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (sock)
     {
         std::error_code e;
@@ -747,7 +798,10 @@ asio::awaitable<void> mqtt_client::async_run_loop()
                 asio::error_code ignore;
                 {
                     std::lock_guard<std::mutex> lk(write_mu_);
-                    asio::write(*sock, asio::buffer(dp), ignore);// 尽力发出再断
+                    if (sock)
+                    {
+                        asio::write(*sock, asio::buffer(dp), ignore);// 尽力发出再断
+                    }
                 }
                 iserror   = true;
                 error_msg = (st == mqtt_frame_state::malformed) ? "broker sent malformed frame" : "broker frame exceeds maximum_packet_size";

@@ -71,29 +71,47 @@ client_context::~client_context()
         time_out_loop_th.join();
     }
 }
+// 生产端与 taskloop 消费端共用 queue_mutex：std::queue 的 emplace 不是原子的，
+// 消费端在锁内 wait/取队，生产端不加锁直接 push 就是队列并发写（UB）。
+// notify 放锁外：持锁唤醒只会让刚被唤起的消费线程立刻卡在锁上，白白多一次上下文切换。
 void client_context::add_http_task(std::shared_ptr<client> temp_task)
 {
-    clienttasks.emplace(temp_task);
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex);
+        clienttasks.emplace(temp_task);
+    }
     condition.notify_one();
 }
 void client_context::add_fastcgi_task(std::shared_ptr<fastcgi> temp_task)
 {
-    cgitasks.emplace(temp_task);
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex);
+        cgitasks.emplace(temp_task);
+    }
     condition.notify_one();
 }
 void client_context::add_websocket_task(std::shared_ptr<websocket_client> temp_task)
 {
-    websocket_clienttasks.emplace(temp_task);
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex);
+        websocket_clienttasks.emplace(temp_task);
+    }
     condition.notify_one();
 }
 void client_context::add_socket_task(std::shared_ptr<socket_client> temp_task)
 {
-    socket_clienttasks.emplace(temp_task);
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex);
+        socket_clienttasks.emplace(temp_task);
+    }
     condition.notify_one();
 }
 void client_context::add_mqtt_task(std::shared_ptr<mqtt_client> temp_task)
 {
-    mqtt_clienttasks.emplace(temp_task);
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex);
+        mqtt_clienttasks.emplace(temp_task);
+    }
     condition.notify_one();
 }
 namespace

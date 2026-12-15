@@ -235,6 +235,8 @@ class mqtt_client : public std::enable_shared_from_this<mqtt_client>
     // 出站写串行化：dispatch_（strand_ 线程）回 ACK 与高层协程操作（ioc 线程）
     // 都可能写同一个 sock，统一在 write_mu_ 内做同步 asio::write，杜绝并发
     // async_write 导致的发送缓冲交错 / Asio 未定义行为。
+    // sock 的 teardown（close_connect / reset）也走这把锁：写者进锁后 sock 要么仍有效、
+    // 要么已被摘空，锁内判空即可杜绝"拿空 sock 写 / 边写边被 reset"的 UAF 竞态。
     std::mutex write_mu_;
 
     // client → broker 报文构造（static，不抢公共接口）

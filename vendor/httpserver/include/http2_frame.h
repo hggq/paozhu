@@ -142,7 +142,10 @@ struct http2_data_t
 };
 
 // header code
-extern std::map<std::string, unsigned char> http2_header_codes_table;
+// 进程级只读表：初始化后不再写入（httppeer::set_header 用 find() 只读查找）。
+// 若声明成非 const，任何 operator[] 查找都会隐式插入，多线程并发写同一个 std::map
+// 既是数据竞争又让表无界增长。const 让这类写在编译期就编不过。
+extern const std::map<std::string, unsigned char> http2_header_codes_table;
 
 #define HTTP2_CODE_authority 1
 #define HTTP2_CODE_GET 2

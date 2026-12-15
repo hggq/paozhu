@@ -707,6 +707,11 @@ void http2parse::headers_parse(const HTTP2_HEADER_FRAME_T &header_block_obj, std
         // 的 POST 也会一直等一个永远不会来的 DATA 而静默挂死。
         if (header_block_obj.flags.END_STREAM)
         {
+            // content-type 头回调可能已为本流建过收集条目（body 方法判定在先）：
+            // 空 body 的 POST 没有后续 DATA 会收掉它，而提前到达的杂散 DATA 会因
+            // "条目已存在"走 body 收集路径，绕过 data 帧处 isfinish 的 STREAM_CLOSED
+            // 守卫（h2spec 6.1.2），同一 stream_id 回两份响应。就地撤掉。
+            http_post_data.erase(header_stream_id);
             steam_httppeer->isfinish = true;
             stream_list.emplace(header_stream_id);
             return;
@@ -2333,19 +2338,33 @@ void http2parse::getcontenttype([[maybe_unused]] const std::string &header_name,
     // charset / boundary 之外的后续参数段必须跳过，否则会二次调用 callposttype，
     // 把已判定的 multipart/json 覆盖成 raw。
     bool media_type_done = false;
-    auto iter            = http_post_data.find(steam_httppeer->stream_id);
-    if (iter == http_post_data.end())
+    // 建条目闸门：只有"本流确实要收 body"才值得持一份 peer 强引用收集条目。
+    // :method 是伪头，RFC 9113 §8.1 要求伪头全部先于普通头，乱序的头块在
+    // header_field_process 的 40025 检查就整条流作废——所以这里读到的 method 已可信。
+    // 非 body 方法（GET/HEAD/DELETE 一类）带 content-type 只把 media type 落进
+    // peer->content_type/posttype（与 h1 同口径），不再建条目：过去的无条件 insert
+    // 让每个这样的流白白挂着一份强引用直到流回收，且 POST+HEADERS(END_STREAM) 的
+    // 空 body 流也会因此留下条目，让后到的杂散 DATA 走"条目已存在"的收集路径，
+    // 绕过 5720 的 STREAM_CLOSED 守卫（h2spec 6.1.2）。
+    auto iter              = http_post_data.find(steam_httppeer->stream_id);
+    bool have_entry        = (iter != http_post_data.end());
+    HTTP2_POST_DATA_T scratch;
+    if (!have_entry && is_body_method(steam_httppeer->method))
     {
         HTTP2_POST_DATA_T temp_p;
         temp_p.peer      = steam_httppeer;
         temp_p.stream_id = steam_httppeer->stream_id;
         http_post_data.insert_or_assign(steam_httppeer->stream_id, std::move(temp_p));
-        iter = http_post_data.find(steam_httppeer->stream_id);
-        if (iter == http_post_data.end())
+        iter       = http_post_data.find(steam_httppeer->stream_id);
+        have_entry = (iter != http_post_data.end());
+        if (!have_entry)
         {
             return;
         }
     }
+    // 无条目路径借一份即用即弃的收集结构走同一状态机：callposttype 写的 peer 侧字段
+    // （content_type/posttype）不受影响，charset/boundary 落在随函数析构的匿名结构上。
+    HTTP2_POST_DATA_T &pd = have_entry ? iter->second : scratch;
 
     for (; i < linesize; i++)
     {
@@ -2360,18 +2379,18 @@ void http2parse::getcontenttype([[maybe_unused]] const std::string &header_name,
                 // post_data_process 的 case 5/default 走 raw 落盘路径，正文不会被丢掉。
                 if (!media_type_done)
                 {
-                    callposttype(buffer_value, steam_httppeer, iter->second);
+                    callposttype(buffer_value, steam_httppeer, pd);
                     media_type_done = true;
                 }
             }
             else if (statetemp == 1)
             {
-                iter->second.chartset = buffer_value;
-                statetemp             = 0;
+                pd.chartset = buffer_value;
+                statetemp   = 0;
             }
             else if (statetemp == 2)
             {
-                if (!http2_boundary_normalize(iter->second.boundary, buffer_value))
+                if (!http2_boundary_normalize(pd.boundary, buffer_value))
                 {
                     error = 40099;
                     return;
@@ -2406,7 +2425,7 @@ void http2parse::getcontenttype([[maybe_unused]] const std::string &header_name,
     // Content-Type 扫描结束；boundary 参数声明了但值为空也视为非法
     if (statetemp == 2)
     {
-        if (!http2_boundary_normalize(iter->second.boundary, buffer_value))
+        if (!http2_boundary_normalize(pd.boundary, buffer_value))
         {
             error = 40099;
             return;
@@ -2416,13 +2435,13 @@ void http2parse::getcontenttype([[maybe_unused]] const std::string &header_name,
     {
         if (statetemp == 1)
         {
-            iter->second.chartset = buffer_value;
+            pd.chartset = buffer_value;
         }
         else if (!media_type_done)
         {
             // 整段没有分号（如 "application/json"）时才在这里识别 media type；
             // 已经识别过的尾部是未知参数段，直接忽略。
-            callposttype(buffer_value, steam_httppeer, iter->second);
+            callposttype(buffer_value, steam_httppeer, pd);
         }
     }
 }
@@ -5732,6 +5751,9 @@ void http2parse::readpostdata(const HTTP2_PACK_DATA_T &temp_pack_data)
         temp_p.peer = iter->second;
 
         temp_p.stream_id = temp_pack_data.stream_id;
+        // 头段已判定的 media type 同步进条目：body 收集（post_data_process）看的是
+        // pd.posttype，而条目现在只在真正收 body 时才建，不再由头解析预置。
+        temp_p.posttype = iter->second->posttype;
         http_post_data.insert_or_assign(temp_pack_data.stream_id, std::move(temp_p));
         post_iter = http_post_data.find(temp_pack_data.stream_id);
         if (post_iter == http_post_data.end())
@@ -6149,6 +6171,11 @@ http2parse::~http2parse()
     // 每个 post lambda 都按值捕获 shared_ptr<http2parse>，把引用计数撑到 lambda 跑完。
     // 所以能进到这里的 idle peer 都已经过 release_peer_to_pool → reset_for_reuse，
     // socket_session/issend/isclose 全清了，不会吊着连接。
+    // 先清在途流的 peer 强引用，再还池：http_data / http_post_data 持着 shared_ptr 时，
+    // idle 归还 deleter 看到的不是最后一个持有者，回池路径整体空转，peer 被吊到
+    // 成员析构才销毁。正常收尾（cleanup_stream）已把两张表摘空，这里只兜半途夭折的流。
+    http_post_data.clear();
+    http_data.clear();
     peer_pool.idle.clear();
 }
 

@@ -14,7 +14,7 @@
 
 namespace http
 {
-std::map<std::string, unsigned char> http2_header_codes_table = {
+const std::map<std::string, unsigned char> http2_header_codes_table = {
     {"empty", 0},
     {"authority", 1},
     {"GET", 2},

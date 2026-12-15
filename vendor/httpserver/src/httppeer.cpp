@@ -1355,9 +1355,12 @@ void httppeer::set_header(const std::string &a, const std::string &v)
     {
         std::string temp = safe_a;
         std::transform(temp.begin(), temp.end(), temp.begin(), ::tolower);
-        if (http2_header_codes_table[temp] > 0)
+        // 只读查找：operator[] 对不存在的头名会隐式插入 {name, 0}——表无界增长，
+        // 且多条连接线程并发插入同一个 std::map 是数据竞争。表本身已改 const（http2_frame.h）。
+        auto code_it = http2_header_codes_table.find(temp);
+        if (code_it != http2_header_codes_table.end() && code_it->second > 0)
         {
-            http2_send_header[http2_header_codes_table[temp]] = safe_v;
+            http2_send_header[code_it->second] = safe_v;
         }
         else
         {
