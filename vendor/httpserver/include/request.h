@@ -55,6 +55,9 @@ struct obj_t;
 
 std::string to_json_internal(const obj_val &val, unsigned int level);
 std::string to_json_uncode_internal(const obj_val &val, unsigned int level);
+// 零临时串版本：直接 append 进 out，递归全程无中间 std::string 分配
+void append_to_json(std::string &out, const obj_val &val, unsigned int level);
+void append_to_json_uncode(std::string &out, const obj_val &val, unsigned int level);
 
 struct obj_val
 {
@@ -76,6 +79,8 @@ struct obj_val
 
     friend std::string http::to_json_internal(const obj_val &val, unsigned int level);
     friend std::string http::to_json_uncode_internal(const obj_val &val, unsigned int level);
+    friend void http::append_to_json(std::string &out, const obj_val &val, unsigned int level);
+    friend void http::append_to_json_uncode(std::string &out, const obj_val &val, unsigned int level);
     friend void from_json_internal(const std::string &json_str, obj_val &val, unsigned int &offset, unsigned int level);
 
   public:
@@ -289,6 +294,9 @@ struct obj_val
     void from_json(const std::string &json_str);
     std::string to_json() const;
     std::string to_json_uncode() const;
+    // 零临时串版本：直接 append 进 out，handler 传 peer->output 可省掉最终 move
+    void to_json(std::string &out) const;
+    void to_json_uncode(std::string &out) const;
 
     std::vector<std::pair<std::string, obj_val>> &as_object();
     std::vector<obj_val> &as_array();

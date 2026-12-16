@@ -2474,6 +2474,10 @@ std::string obj_val::to_json() const
 {
     return to_json_internal(*this, 0);
 }
+void obj_val::to_json(std::string &out) const
+{
+    append_to_json(out, *this, 0);
+}
 
 // 把 src 按 JSON 字符串语法写进 out(含两侧引号), 非 ASCII 的 UTF-8 序列转成 \uXXXX
 static void append_json_escaped(std::string &result, std::string_view src)
@@ -2814,169 +2818,187 @@ static inline void append_json_int(std::string &out, T value)
         out.append(buf, static_cast<std::size_t>(ptr - buf));
 }
 
-std::string to_json_internal(const obj_val &val, unsigned int level)
+// ───────────────────────────────────────────────────────────────
+// 零临时串 append 版：直接写进 out，递归全程不 new std::string
+// ───────────────────────────────────────────────────────────────
+void append_to_json(std::string &out, const obj_val &val, unsigned int level)
 {
     if (level > JSON_MAX_DEPTH)
         throw json_parse_error("JSON nested depth exceeded during serialization");
-    
+
     switch (val._val_type)
     {
     case obj_type::NIL:
-        return "null";
+        out += "null";
+        break;
     case obj_type::BOOL:
-        return val.lval ? "true" : "false";
+        out += val.lval ? "true" : "false";
+        break;
     case obj_type::STRING:
-    {
-        std::string result;
-        append_json_escaped(result, val.str_);
-        return result;
-    }
+        append_json_escaped(out, val.str_);
+        break;
     case obj_type::INT:
     case obj_type::LONG:
-    {
-        std::string result;
-        append_json_int(result, val.lval);
-        return result;
-    }
+        append_json_int(out, val.lval);
+        break;
     case obj_type::UINT:
     case obj_type::ULONG:
-    {
-        std::string result;
-        append_json_int(result, val.uval);
-        return result;
-    }
+        append_json_int(out, val.uval);
+        break;
     case obj_type::DOUBLE:
     {
-        // JSON 没有 NaN/Inf 字面量, 与 NIL 一样输出 null, 避免整条响应抛异常
         if (!std::isfinite(val.dval))
-            return "null";
+        {
+            out += "null";
+            break;
+        }
         char buffer[64];
         auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), val.dval);
-        std::string result(buffer, ptr);
-        if (result.find('.') == std::string::npos && result.find('e') == std::string::npos)
-            result += ".0";
-        return result;
+        if (ec == std::errc{})
+        {
+            out.append(buffer, static_cast<std::size_t>(ptr - buffer));
+            bool need_dot = true;
+            for (auto p = buffer; p < ptr; ++p)
+                if (*p == '.' || *p == 'e' || *p == 'E') { need_dot = false; break; }
+            if (need_dot)
+                out += ".0";
+        }
+        break;
     }
     case obj_type::OBJECT:
     {
-        std::string result = "{";
-        result.reserve(result.size() + 2 + val.obj->_data.size() * 16);
+        out += '{';
         bool first = true;
         for (const auto &pair : val.obj->_data)
         {
-            if (!first)
-                result += ",";
+            if (!first) out += ',';
             first = false;
-            append_json_escaped(result, pair.first);
-            result.push_back(':');
-            result += to_json_internal(pair.second, level + 1);
+            append_json_escaped(out, pair.first);
+            out += ':';
+            append_to_json(out, pair.second, level + 1);
         }
-        result += "}";
-        return result;
+        out += '}';
+        break;
     }
     case obj_type::ARRAY:
     {
-        std::string result = "[";
-        result.reserve(result.size() + 2 + val.array_val->_data.size() * 8);
+        out += '[';
         bool first = true;
         for (const auto &item : val.array_val->_data)
         {
-            if (!first)
-                result += ",";
+            if (!first) out += ',';
             first = false;
-            result += to_json_internal(item, level + 1);
+            append_to_json(out, item, level + 1);
         }
-        result += "]";
-        return result;
+        out += ']';
+        break;
     }
     default:
-        return "null";
+        out += "null";
+        break;
     }
+}
+
+void append_to_json_uncode(std::string &out, const obj_val &val, unsigned int level)
+{
+    if (level > JSON_MAX_DEPTH)
+        throw json_parse_error("JSON nested depth exceeded during serialization");
+
+    switch (val._val_type)
+    {
+    case obj_type::NIL:
+        out += "null";
+        break;
+    case obj_type::BOOL:
+        out += val.lval ? "true" : "false";
+        break;
+    case obj_type::STRING:
+        append_json_raw(out, val.str_);
+        break;
+    case obj_type::INT:
+    case obj_type::LONG:
+        append_json_int(out, val.lval);
+        break;
+    case obj_type::UINT:
+    case obj_type::ULONG:
+        append_json_int(out, val.uval);
+        break;
+    case obj_type::DOUBLE:
+    {
+        if (!std::isfinite(val.dval))
+        {
+            out += "null";
+            break;
+        }
+        char buffer[64];
+        auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), val.dval);
+        if (ec == std::errc{})
+        {
+            out.append(buffer, static_cast<std::size_t>(ptr - buffer));
+            bool need_dot = true;
+            for (auto p = buffer; p < ptr; ++p)
+                if (*p == '.' || *p == 'e' || *p == 'E') { need_dot = false; break; }
+            if (need_dot)
+                out += ".0";
+        }
+        break;
+    }
+    case obj_type::OBJECT:
+    {
+        out += '{';
+        bool first = true;
+        for (const auto &pair : val.obj->_data)
+        {
+            if (!first) out += ',';
+            first = false;
+            append_json_raw(out, pair.first);
+            out += ':';
+            append_to_json_uncode(out, pair.second, level + 1);
+        }
+        out += '}';
+        break;
+    }
+    case obj_type::ARRAY:
+    {
+        out += '[';
+        bool first = true;
+        for (const auto &item : val.array_val->_data)
+        {
+            if (!first) out += ',';
+            first = false;
+            append_to_json_uncode(out, item, level + 1);
+        }
+        out += ']';
+        break;
+    }
+    default:
+        out += "null";
+        break;
+    }
+}
+
+// 原有 return-by-value 版本保留作兼容，内部调 append 版
+std::string to_json_internal(const obj_val &val, unsigned int level)
+{
+    std::string out;
+    append_to_json(out, val, level);
+    return out;
+}
+
+std::string to_json_uncode_internal(const obj_val &val, unsigned int level)
+{
+    std::string out;
+    append_to_json_uncode(out, val, level);
+    return out;
 }
 
 std::string obj_val::to_json_uncode() const
 {
     return to_json_uncode_internal(*this, 0);
 }
-
-std::string to_json_uncode_internal(const obj_val &val, unsigned int level)
+void obj_val::to_json_uncode(std::string &out) const
 {
-    if (level > JSON_MAX_DEPTH)
-        throw json_parse_error("JSON nested depth exceeded during serialization");
-
-    switch (val._val_type)
-    {
-    case obj_type::NIL:
-        return "null";
-    case obj_type::BOOL:
-        return val.lval ? "true" : "false";
-    case obj_type::STRING:
-    {
-        std::string result;
-        append_json_raw(result, val.str_);
-        return result;
-    }
-    case obj_type::INT:
-    case obj_type::LONG:
-    {
-        std::string result;
-        append_json_int(result, val.lval);
-        return result;
-    }
-    case obj_type::UINT:
-    case obj_type::ULONG:
-    {
-        std::string result;
-        append_json_int(result, val.uval);
-        return result;
-    }
-    case obj_type::DOUBLE:
-    {
-        // JSON 没有 NaN/Inf 字面量, 与 NIL 一样输出 null, 避免整条响应抛异常
-        if (!std::isfinite(val.dval))
-            return "null";
-        char buffer[64];
-        auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), val.dval);
-        std::string result(buffer, ptr);
-        if (result.find('.') == std::string::npos && result.find('e') == std::string::npos)
-            result += ".0";
-        return result;
-    }
-    case obj_type::OBJECT:
-    {
-        std::string result = "{";
-        result.reserve(result.size() + 2 + val.obj->_data.size() * 16);
-        bool first = true;
-        for (const auto &pair : val.obj->_data)
-        {
-            if (!first)
-                result += ",";
-            first = false;
-            append_json_raw(result, pair.first);
-            result.push_back(':');
-            result += to_json_uncode_internal(pair.second, level + 1);
-        }
-        result += "}";
-        return result;
-    }
-    case obj_type::ARRAY:
-    {
-        std::string result = "[";
-        result.reserve(result.size() + 2 + val.array_val->_data.size() * 8);
-        bool first = true;
-        for (const auto &item : val.array_val->_data)
-        {
-            if (!first)
-                result += ",";
-            first = false;
-            result += to_json_uncode_internal(item, level + 1);
-        }
-        result += "]";
-        return result;
-    }
-    default:
-        return "null";
-    }
+    append_to_json_uncode(out, *this, 0);
 }
 
 obj_val &obj_val::operator=(const std::vector<float> &v)
