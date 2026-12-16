@@ -2306,6 +2306,13 @@ static bool json_number_looks_valid(std::string_view s)
         return false;   // 前导 '+' / '.' / 字母
     if (s.back() == '.')
         return false;   // 尾点 "1."
+    // 扫一遍: '.' 后直接跟 'e'/'E' → "2.e3" / "2.e-3" / "2.e+3"，JSON 禁止
+    // Scan for ".e" / ".E" token — JSON requires at least one digit after '.'
+    for (std::size_t j = i; j + 1 < s.size(); j++)
+    {
+        if (s[j] == '.' && (s[j + 1] == 'e' || s[j + 1] == 'E'))
+            return false;
+    }
     return true;
 }
 
