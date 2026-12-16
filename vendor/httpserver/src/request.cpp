@@ -2457,6 +2457,11 @@ void obj_val::from_json(const std::string &json_str)
         throw json_parse_error("JSON size exceeds maximum allowed");
     clear();
     unsigned int offset = 0;
+    // 先跳过 leading whitespace；如果跳过之后已经到末尾 → 纯空白非法 JSON
+    while (offset < json_str.size() && (json_str[offset] == ' ' || json_str[offset] == '\t' || json_str[offset] == '\r' || json_str[offset] == '\n'))
+        offset++;
+    if (offset >= json_str.size())
+        throw json_parse_error("Empty or whitespace-only JSON");
     from_json_internal(json_str, *this, offset, 0);
     while (offset < json_str.size() && (json_str[offset] == ' ' || json_str[offset] == '\t' || json_str[offset] == '\r' || json_str[offset] == '\n'))
         offset++;
