@@ -305,6 +305,9 @@ class httppeer : public std::enable_shared_from_this<httppeer>
 
     unsigned char posttype   = 0;
     unsigned char compress   = 0;
+    // 语义化访问器：posttype=3 代表 Content-Type: application/json
+    // 替代直接写 peer->posttype == 3 的魔数比较
+    bool is_postjson() const { return posttype == 3; }
     unsigned int host_index  = 0;
     unsigned int stream_id   = 0;
     // 默认 200：业务未显式 status() 时即按 200 回，clear() 也复位到 200。

@@ -4221,45 +4221,8 @@ void httpparse::append_post_body(const unsigned char *data, unsigned int len, bo
         }
         if (is_final)
         {
-            try
-            {
-                peer->json.from_json(peer->rawcontent);
-            }
-            catch (...)
-            {
-                // 畸形 / 超长 JSON 会抛 json_parse_error；必须就地消化，
-                // 否则异常沿协程栈上抛会丢弃甚至崩溃该连接处理协程（DoS 向量）。
-                // 复用 40081（JSON 体积错误）作为解析失败的统一出口，已由
-                // server 侧 http1_send_bad_request 映射为 400 响应。
-                // 例外：无 CT 的嗅探只是启发式，猜错不是协议错误——rawcontent
-                // 已是完整原始 body，按 raw 分支口径收尾交还给业务。
-                if (!json_sniffed)
-                {
-                    error = 40081;
-                    return;
-                }
-                json_sniffed = false;
-                posttype     = 5;
-                peer->json.clear();
-                if (peer->rawcontent.size() > CONST_HTTP_RAW_POST_SIZE)
-                {
-                    read_rawfile_formdata(std::string_view());
-                    if (error > 0)
-                    {
-                        return;
-                    }
-                }
-                if (uprawfile)
-                {
-                    uprawfile.reset();
-                }
-                peer->files["rawcontent"].set_object();
-                peer->files["rawcontent"]["size"] =
-                    raw_spilled ? (request_chunked ? chunk_total : http_content_length)
-                                : peer->rawcontent.size();
-                peer->isfinish = true;
-                return;
-            }
+            // Framework 不再自动 parse json——handler 自己从 raw content 做。
+            // Framework no longer auto-parses json; handler parses from raw body.
             peer->isfinish = true;
         }
         break;

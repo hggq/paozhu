@@ -5618,33 +5618,8 @@ void http2parse::post_data_process(HTTP2_POST_DATA_T &temp_post_data, unsigned c
             temp_post_data.cur_length += temp_post_data.content.size();
             if (islast_pack)
             {
-                try
-                {
-                    temp_post_data.peer->json.from_json(temp_post_data.peer->rawcontent);
-                }
-                catch (...)
-                {
-                    // 畸形 / 超长 JSON 会抛 json_parse_error；必须就地消化，
-                    // 否则异常沿协程栈上抛会丢弃甚至崩溃该流处理协程（同 HTTP/1 的 DoS 向量）。
-                    // 复用 40170（HTTP/2 侧 JSON 体积错误）作为解析失败的统一出口。
-                    // 出口只到这一条流：正文是不是合法 JSON 是这条流自己的事，
-                    // 不是连接级协议违例，不能 GOAWAY 带走同连接上其它在途流。
-                    // RST 用 PROTOCOL_ERROR(0x1)：正文不是合法 JSON 属于这条流的报文错误。
-                    if (!temp_post_data.json_sniffed)
-                    {
-                        set_stream_error(40170, temp_post_data.stream_id, 0x1);
-                        return;
-                    }
-                    // 无 CT 的嗅探只是启发式，猜错不 RST 流：rawcontent 已是完整原始
-                    // body，按 case 5 内存分支口径收尾交还业务。cur_length 已在入口
-                    // 逐段记满本段，这里不再补加；size 直接取 rawcontent.size()。
-                    temp_post_data.json_sniffed = false;
-                    temp_post_data.posttype     = 5;
-                    temp_post_data.peer->json.clear();
-                    temp_post_data.peer->files["rawcontent"].set_object();
-                    temp_post_data.peer->files["rawcontent"]["size"] =
-                        temp_post_data.peer->rawcontent.size();
-                }
+                // Framework 不再自动 parse json——handler 自己从 raw content 做。
+                // Framework no longer auto-parses json; handler parses from raw body.
             }
             break;
         case 4:
