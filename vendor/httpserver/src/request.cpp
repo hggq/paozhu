@@ -2324,26 +2324,26 @@ void from_json_internal(const std::string &json_str, obj_val &val, unsigned int 
             throw json_parse_error("JSON string value too long");
         val.set_type(obj_type::STRING);
     }
-    else if (json_str[offset] == 't' && offset + 3 < json_str.size() && json_str.substr(offset, 4) == "true")
+    else if (offset + 4 <= json_str.size() && json_str[offset] == 't' && json_str[offset+1] == 'r' && json_str[offset+2] == 'u' && json_str[offset+3] == 'e')
     {
         val.lval = 1;
         val.set_type(obj_type::BOOL);
         offset += 4;
     }
-    else if (json_str[offset] == 'f' && offset + 4 < json_str.size() && json_str.substr(offset, 5) == "false")
+    else if (offset + 5 <= json_str.size() && json_str[offset] == 'f' && json_str[offset+1] == 'a' && json_str[offset+2] == 'l' && json_str[offset+3] == 's' && json_str[offset+4] == 'e')
     {
         val.lval = 0;
         val.set_type(obj_type::BOOL);
         offset += 5;
     }
-    else if (json_str[offset] == 'n' && offset + 3 < json_str.size() && json_str.substr(offset, 4) == "null")
+    else if (offset + 4 <= json_str.size() && json_str[offset] == 'n' && json_str[offset+1] == 'u' && json_str[offset+2] == 'l' && json_str[offset+3] == 'l')
     {
         val.set_type(obj_type::NIL);
         offset += 4;
     }
     else
     {
-        std::string num_str;
+        unsigned int num_start = offset;
         bool has_dot = false;
         bool has_e = false;
         while (offset < json_str.size() && (json_str[offset] == '-' || json_str[offset] == '+' ||
@@ -2354,26 +2354,23 @@ void from_json_internal(const std::string &json_str, obj_val &val, unsigned int 
                 has_dot = true;
             if (json_str[offset] == 'e' || json_str[offset] == 'E')
                 has_e = true;
-            num_str.push_back(json_str[offset]);
             offset++;
         }
-        
-        if (num_str.empty())
+        std::size_t num_len = offset - num_start;
+
+        if (num_len == 0)
             throw json_parse_error("Unexpected character in JSON");
-        
-        if (num_str.size() > 200)
+
+        if (num_len > 200)
             throw json_parse_error("JSON number too long");
 
-        // 用 std::from_chars 转换并校验完整消费: 它不依赖 locale、round-trip 精确,
-        // 且返回 ptr 指向未消费位置——必须 ptr == end 才算整串消费, 否则 "1.2.3" 之类
-        // 会被部分消费而静默接受. 前导 '+' / 多处 '.' / 裸 'e' / "-0." 等由 ec 或 ptr 捕获.
-        // 唯一 from_chars 按 C++ 字面量语法放过、但 JSON 拒绝的两类("1." 尾点 / "01" 前导零)
-        // 由上面的 json_number_looks_valid 前置拦截.
-        if (!json_number_looks_valid(num_str))
+        // 直接在原 buffer 上校验 + 转换, 零临时串分配
+        std::string_view num_sv(json_str.data() + num_start, num_len);
+        if (!json_number_looks_valid(num_sv))
             throw json_parse_error("Invalid JSON number");
 
-        const char *nb = num_str.data();
-        const char *ne = nb + num_str.size();
+        const char *nb = json_str.data() + num_start;
+        const char *ne = nb + num_len;
         if (has_dot || has_e)
         {
             double d;
