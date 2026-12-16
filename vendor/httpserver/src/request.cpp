@@ -2194,6 +2194,14 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
         if (json_val[offset] == ',')
         {
             offset++;
+            // peek 逗号后非空字符是 '}' → 对象尾逗号，JSON 禁止
+            // Trailing comma in object: peek next non-ws char, reject '}'
+            while (offset < json_val.size() && (json_val[offset] == ' ' || json_val[offset] == '\t' || json_val[offset] == '\r' || json_val[offset] == '\n'))
+                offset++;
+            if (offset >= json_val.size())
+                throw json_parse_error("Unexpected end of JSON");
+            if (json_val[offset] == '}')
+                throw json_parse_error("Trailing comma in object");
             continue;
         }
         if (json_val[offset] == '}')
@@ -2237,6 +2245,14 @@ static int JSON_ARRAY(const std::string &json_val, obj_array &obj, unsigned int 
         if (json_val[offset] == ',')
         {
             offset++;
+            // peek 逗号后非空字符是 ']' → 数组尾逗号，JSON 禁止
+            // Trailing comma in array: peek next non-ws char, reject ']'
+            while (offset < json_val.size() && (json_val[offset] == ' ' || json_val[offset] == '\t' || json_val[offset] == '\r' || json_val[offset] == '\n'))
+                offset++;
+            if (offset >= json_val.size())
+                throw json_parse_error("Unexpected end of JSON");
+            if (json_val[offset] == ']')
+                throw json_parse_error("Trailing comma in array");
             continue;
         }
         if (json_val[offset] == ']')
@@ -2267,11 +2283,24 @@ static bool json_number_looks_valid(std::string_view s)
     }
     if (s[i] == '0')
     {
-        // 单独的 "0"(或 "-0"): OK; 后接 '.'/'e'/'E' 也 OK(0.5 / 0e1); 其它("01"/"0x")拒绝
+        // 单独的 "0"(或 "-0"): OK; 后接 'e'/'E' 也 OK(0e1);
+        // "0." 要求 '.' 后至少一位数字("0.5" OK, "0.e1" / "0." 拒绝); 其它("01"/"0x")拒绝
         if (s.size() == i + 1)
             return true;
         char n = s[i + 1];
-        return n == '.' || n == 'e' || n == 'E';
+        if (n == 'e' || n == 'E')
+            return true;
+        if (n == '.')
+        {
+            // 0. 之后必须跟 digit (再跟 e/E 也 OK): "0.5" / "0.5e1" 合法, "0.e1" / "0." 非法
+            if (i + 2 >= s.size())
+                return false;   // "0." 裸尾点
+            char d = s[i + 2];
+            if (d < '0' || d > '9')
+                return false;   // "0.e1" / "0.e"
+            return true;
+        }
+        return false;   // "01" / "0x" 等
     }
     if (s[i] < '1' || s[i] > '9')
         return false;   // 前导 '+' / '.' / 字母
@@ -2344,7 +2373,7 @@ void from_json_internal(const std::string &json_str, obj_val &val, unsigned int 
         if (num_str.empty())
             throw json_parse_error("Unexpected character in JSON");
         
-        if (num_str.size() > 30)
+        if (num_str.size() > 200)
             throw json_parse_error("JSON number too long");
 
         // 用 std::from_chars 转换并校验完整消费: 它不依赖 locale、round-trip 精确,
