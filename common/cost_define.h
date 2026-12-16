@@ -75,6 +75,16 @@
 // entry ≈ 200 bytes. 1024 ≈ 200KB, enough for normal forms.
 #define CONST_HTTP_POST_FORM_COUNT_MAX 1024
 
+// POST 解析层的「进入条目」硬上限（滑动窗口 20 分钟）。
+// http_parse.h / http2_parse.h 结构体上的 post_field_count + begin_postfield_time。
+// 20 分钟内累计进入 post_form_to_postfield 次数超 CONST_HTTP_POST_FIELD_COUNT_PARSE 就断；
+// 超过窗口没有到达阈值，计数和起点时间一起归零，避免误伤长时间但稀疏的 HTTP/2 连接。
+// Sliding-window: cumulative post_form_to_postfield entries within this window that exceed
+// CONST_HTTP_POST_FIELD_COUNT_PARSE trigger disconnect. If the window elapses without hitting
+// the cap, both counter and timestamp reset — avoids penalizing long-lived but sparse HTTP/2 connections.
+#define CONST_HTTP_POST_FIELD_COUNT_PARSE 8192
+#define CONST_HTTP_POST_FIELD_WINDOW_SEC 1200
+
 // HTTP multipart part 数上限。
 // 防止 multipart-flood：part 内部字段写 peer->post/peer->files，总 entry 数需要控制。
 // 64 个 part 够正常上传（每 part 一个文件 + 几个 form 字段），超了大概率是 flood。
@@ -204,17 +214,27 @@
 // limit is answered in full. Compile-time constant, no server.conf key.
 #define CONST_HTTP1_KEEPALIVE_MAX_REQUESTS 2048
 #define PEER_POOL_MAX_SIZE 8192
+
 // ---- HTTP/2 单连接资源上限（http2_parse.cpp）----
 // 对外承诺的单连接并发流上限（SETTINGS_MAX_CONCURRENT_STREAMS）。
 // 超限时对触发上限的那条流回 RST_STREAM(REFUSED_STREAM)，连接保留。
 // Advertised per-connection concurrent stream limit. Exceeding it resets only the offending stream with REFUSED_STREAM.
 #define CONST_HTTP2_MAX_CONCURRENT_STREAMS 100
 
-// 单连接上「未完成头部块」+「已建流但 body 未结束」的流数量上限。
+// 单连接上「已建流但 body 未结束」的流数量硬上限。
 // server.cpp 的 steam_count 只统计「已派发」的流，客户端只发 HEADERS 不开 END_STREAM
 // 时永远不会触发，因此这里必须再卡一道，否则 http_data/http_post_data 可被撑爆。
-// HTTP/2 per-connection resource caps (http2_parse.cpp). Guards against clients that send HEADERS without END_STREAM — server.cpp's stream_count only tracks dispatched streams and never fires for this case.
+// Hard cap for "live" streams (dispatched, body not finished). server.cpp's stream_count
+// only tracks dispatched streams and never fires when client sends HEADERS without END_STREAM.
 #define CONST_HTTP2_MAX_STREAMS 2048
+
+// 单连接上「未完成头部块」挂起数硬上限（HEADERS 到了但没 END_HEADERS，开始 CONTINUATION 堆积）。
+// http2_header_recvs 每条目 ~4KB，2048 × 4KB = 8MB per-connection 太激进；
+// 正常请求不可能有超过几百个并发挂起头块，512 是保守安全值。
+// Hard cap for pending (not-yet-END_HEADERS) header blocks per connection. Each entry in
+// http2_header_recvs holds ~4 KB; 2048 × that = 8 MB is too aggressive. Normal traffic
+// never exceeds a few hundred concurrent pending blocks; 512 is conservative and safe.
+#define CONST_HTTP2_PENDING_HEADER_BLOCKS 512
 
 // HTTP/2 的 host / :authority 最大长度（与 HTTP/1 的 host 口径一致）。
 // 超过这个长度一律拒绝，避免超长值进入 header_host_process 的逐字符循环。

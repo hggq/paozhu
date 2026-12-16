@@ -2113,7 +2113,11 @@ void from_json_internal(const std::string &json_str, obj_val &val, unsigned int 
 
 static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offset, unsigned int level)
 {
-    if (level > JSON_MAX_DEPTH)
+    // 收紧: level > → level >=。level=JSON_MAX_DEPTH 时就挡，最深 JSON_MAX_DEPTH-1 层。
+    // Previously "level > JSON_MAX_DEPTH" allowed level=JSON_MAX_DEPTH through; off-by-one
+    // let 100K-nesting bombs allocate 128 levels before throwing. Tightened to >= so
+    // JSON_MAX_DEPTH-1 is the deepest allowed.
+    if (level >= JSON_MAX_DEPTH)
         throw json_parse_error("JSON nested depth exceeded");
     // 重复键取最后一个值(与 JS/Python/Go 一致), 成员位置停在首次出现处
     // 键存成 std::string: 成员数组扩容会搬动元素, string_view 指向的旧缓冲会失效
@@ -2204,7 +2208,10 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
 
 static int JSON_ARRAY(const std::string &json_val, obj_array &obj, unsigned int &offset, unsigned int level)
 {
-    if (level > JSON_MAX_DEPTH)
+    // 收紧: level > → level >=。同上 JSON_OBJ，在 entry 就挡，不让多余一层分配内存。
+    // Tightened from "level > JSON_MAX_DEPTH" to "level >= JSON_MAX_DEPTH" — same reasoning
+    // as JSON_OBJ: catch at entry so the nested new obj_array never runs.
+    if (level >= JSON_MAX_DEPTH)
         throw json_parse_error("JSON nested depth exceeded");
     offset++;
     while (offset < json_val.size())

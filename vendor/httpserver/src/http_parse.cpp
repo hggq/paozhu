@@ -2155,14 +2155,26 @@ void httpparse::read_http_header_block(const unsigned char *buffer, unsigned int
 
 void httpparse::post_form_to_postfield(std::string_view form_post_name, std::string_view form_post_value)
 {
-    // form 字段数闸门：form-urlencoded 和 multipart 普通字段都走这里。
-    // peer->post.size() 即总 entry 数，超过 CONST_HTTP_POST_FORM_COUNT_MAX 立即断连。
-    // Form field count cap. form-urlencoded and multipart regular fields both route here.
-    // peer->post.size() is the total entry count; over CONST_HTTP_POST_FORM_COUNT_MAX → disconnect.
-    if (peer->post.size() >= CONST_HTTP_POST_FORM_COUNT_MAX)
+    // 滑窗: 每次只 ++count（纯整数零开销），超过阈值才调 time(nullptr) 对比窗口。
+    // 窗口内撞到 8192 → error 40107；窗口早过了 → 归零重来，不误伤稀疏长连接。
+    // 深层 foo[a][b][c]=val 让 peer->post.size() 完全绕过，所以放 parse 类上精确计数。
+    // Increment count every call (pure integer, zero syscall). Only when the threshold is
+    // crossed do we call time() to check the window: inside → error; elapsed → reset and retry.
+    // Nested foo[a][b][c]=val fully bypass peer->post.size(), so the counter lives on the
+    // parse struct for precise accounting.
+    if (begin_postfield_time == 0)
+        begin_postfield_time = time(nullptr);
+    if (++post_field_count > CONST_HTTP_POST_FIELD_COUNT_PARSE)
     {
-        error = 40107;
-        return;
+        time_t now = time(nullptr);
+        if ((now - begin_postfield_time) <= CONST_HTTP_POST_FIELD_WINDOW_SEC)
+        {
+            error = 40107;
+            return;
+        }
+        // 窗口过期，归零重来
+        post_field_count = 1;
+        begin_postfield_time = now;
     }
 
     bool isgroup = true;
@@ -4321,6 +4333,14 @@ void httpparse::read_http_chunked_block(const unsigned char *buffer, unsigned in
                     error = 40229;
                     break;
                 }
+                // chunk-count cap against tiny-chunk-flood; normal requests never reach 10000.
+                // Defends CVE-2026-5440-era multi-chunk CPU exhaustion.
+                if (chunk_count >= 10000)
+                {
+                    error = 40234;
+                    break;
+                }
+                ++chunk_count;
                 ++p;
                 chunk_state = 1;
                 break;
@@ -4708,6 +4728,9 @@ void httpparse::clear()
     chunk_line_bytes      = 0;
     chunk_trailer_bytes   = 0;
     chunk_trailer_line    = 0;
+    chunk_count           = 0;
+    post_field_count      = 0;
+    begin_postfield_time  = 0;
     chunk_in_ext          = false;
     chunk_size_has_digit  = false;
     chunked_payload_closed = false;

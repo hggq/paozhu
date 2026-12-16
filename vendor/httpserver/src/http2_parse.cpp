@@ -240,7 +240,7 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
             for (auto &wit : http_data_weak)
                 if (wit.second.lock())
                     live_streams++;
-            if (live_streams >= CONST_HTTP2_MAX_STREAMS || http2_header_recvs.size() >= CONST_HTTP2_MAX_STREAMS)
+            if (live_streams >= CONST_HTTP2_MAX_STREAMS || http2_header_recvs.size() >= CONST_HTTP2_PENDING_HEADER_BLOCKS)
             {
                 // 「body 未结束的流」和「头部块未结束的流」都必须计数
                 error = 40010;
@@ -321,6 +321,14 @@ void http2parse::readheaders(const HTTP2_PACK_DATA_T &temp_pack_data)
         if (iter->second.flags.END_HEADERS > 0)
         {
             error = 40008;
+            return;
+        }
+        // pending header-block cap on the CONTINUATION path too: an attacker can hold
+        // HEADERS without END_HEADERS and keep pumping CONTINUATION forever, so we must
+        // cap the total pending count on every frame, not just the initial HEADERS.
+        if (http2_header_recvs.size() >= CONST_HTTP2_PENDING_HEADER_BLOCKS)
+        {
+            error = 40010;
             return;
         }
         iter->second.content.append(temp_pack_data.payload);
@@ -3733,6 +3741,29 @@ void http2parse::readrawfileformdata(HTTP2_POST_DATA_T &temp_post_data, unsigned
 
 void http2parse::post_form_to_postfield(std::string_view form_post_name, std::string_view form_post_value, std::shared_ptr<httppeer> steam_httppeer)
 {
+    // 连接级滑窗: 每次 ++count（纯整数零开销），超过阈值才调 time(nullptr) 对比窗口。
+    // http2parse per-connection，多 stream 共享计数器；窗口内撞到 8192 → GOAWAY(40207)；
+    // 窗口早过了 → 归零重来，不误伤长时间但稀疏的长连接。peer->post.size() 是 obj_val
+    // 顶层 key 数，foo[a][b][c]=val 深层嵌套完全绕过。
+    // Per-connection sliding-window: count++ every call (pure integer), only call time()
+    // when threshold is crossed. http2parse is per-connection so all streams share it;
+    // inside window → GOAWAY; elapsed → reset and retry. peer->post.size() counts only
+    // top-level obj_val keys, nested foo[a][b][c]=val fully bypasses it.
+    if (begin_postfield_time == 0)
+        begin_postfield_time = time(nullptr);
+    if (++post_field_count > CONST_HTTP_POST_FIELD_COUNT_PARSE)
+    {
+        time_t now = time(nullptr);
+        if ((now - begin_postfield_time) <= CONST_HTTP_POST_FIELD_WINDOW_SEC)
+        {
+            error = 40207;
+            return;
+        }
+        // 窗口过期，归零重来
+        post_field_count = 1;
+        begin_postfield_time = now;
+    }
+
     bool isgroup = true;
     if (form_post_name.length() > 72)
     {

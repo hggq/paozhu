@@ -15,6 +15,7 @@
 
 #include <iostream>
 #include <cstdio>
+#include <ctime>
 #include <stdexcept>
 #include <string>
 #include <sstream>
@@ -160,6 +161,9 @@ class httpparse
     unsigned int chunk_line_bytes        = 0;
     unsigned int chunk_trailer_bytes     = 0;
     unsigned int chunk_trailer_line      = 0;
+    unsigned int chunk_count             = 0; // chunk-count counter against tiny-chunk-flood
+    unsigned int post_field_count        = 0; // post-form entries parsed, hashdos defense
+    time_t begin_postfield_time          = 0; // sliding-window start; 0 = not yet started
     bool chunk_in_ext                    = false;
     bool chunk_size_has_digit            = false;
     bool chunked_payload_closed          = false;

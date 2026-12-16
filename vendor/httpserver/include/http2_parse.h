@@ -13,6 +13,7 @@
 #include <string>
 #include <sstream>
 #include <algorithm>
+#include <ctime>
 #include <sstream>
 #include <map>
 #include <list>
@@ -203,6 +204,7 @@ struct HTTP2_POST_DATA_T
     unsigned char mach_pos        = 0;
     unsigned int stream_id        = 0;
     unsigned int field_offset     = 0;
+    unsigned int post_field_count = 0; // per-stream post-form entries parsed, hashdos defense
     unsigned long long exp_length = 0;//需要的长度
     unsigned long long cur_length = 0;//当前长度
     std::string_view content;
@@ -376,6 +378,18 @@ class http2parse
     // 正在解的头块是 trailers（RFC 9113 §8.1）：header_process 据此拒绝伪头字段并把字段值丢弃。
     // 只在 readheaders 解某一块期间为真，不跨帧、不跨连接。
     bool h2_trailer_block = false;
+
+    // 整个连接累计进入 post_form_to_postfield 的次数；超 CONST_HTTP_POST_FIELD_COUNT_PARSE(8192) 断连接。
+    // peer->post 是 obj_val 嵌套容器，peer->post.size() 只统计顶层 key，深层 foo[a][b][c]=val 绕过；
+    // 这个计数器在解析层精确统计所有进入条目，防 hashdos 嵌套键放大攻击。
+    // Connection-wide post_form_to_postfield entry counter. Hard cap at
+    // CONST_HTTP_POST_FIELD_COUNT_PARSE. peer->post.size() counts only top-level obj_val keys;
+    // nested foo[a][b][c]=val bypass it entirely. This counter at parse time is the precise
+    // defense against hashdos-style nested-key amplification.
+    unsigned int post_field_count = 0;
+    // 滑动窗口起点: 20 分钟内累计到 8192 触发 GOAWAY；窗口过了还没到阈值就归零重来。
+    // 0 表示计数器还没启动过，第一次进入 post_form_to_postfield 时设为当前时间。
+    time_t begin_postfield_time = 0;
 
     unsigned int steam_count = 0;
     unsigned int isfinsish   = 0;

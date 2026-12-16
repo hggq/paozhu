@@ -20,7 +20,10 @@ namespace http
 #define SORT_ASC 0
 #define SORT_DESC 1
 
-constexpr size_t JSON_MAX_DEPTH = 128;
+// Down from 128 → 64. Normal JSON (handlers, ORM, session) never needs that deep nesting.
+// Combined with the >= fix in JSON_OBJ/JSON_ARRAY, deepest allowed level is 63, giving a
+// generous safe margin while cutting attacker memory allocation at throw time in half.
+constexpr size_t JSON_MAX_DEPTH = 64;
 constexpr size_t JSON_MAX_STRING_LENGTH = 1024 * 1024;
 constexpr size_t JSON_MAX_ARRAY_ELEMENTS = 65536;
 constexpr size_t JSON_MAX_OBJECT_MEMBERS = 65536;

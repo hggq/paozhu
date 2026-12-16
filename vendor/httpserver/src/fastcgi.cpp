@@ -486,6 +486,7 @@ asio::awaitable<void> fastcgi::async_send()
                                 if (j < params_body.size() && params_body[j] == '\r')
                                 {
                                     headerend_count += 1;
+                                    ret += 1;
                                     j = ret + 1;
                                     respbody.push_back(params_body[ret]);
                                 }
