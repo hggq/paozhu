@@ -1981,129 +1981,93 @@ static unsigned int hex4(const std::string &s, unsigned int pos)
     return static_cast<unsigned int>((h[0] << 12) | (h[1] << 8) | (h[2] << 4) | h[3]);
 }
 
-// 核心版本: 直接写进 out, 零 return-by-value 临时串
+// 核心版本: 一遍扫描边走边处理, 直接写进 out
+// 维护 seg_start: 当前连续无 escape 段的起点; 遇到 escape 先 append 再处理, 遇到 " 闭合 append 最后一段
 static void JSON_STRING_to_out(const std::string &jsonstr, unsigned int &offset, std::string &out)
 {
-    // 两阶段: 先扫一遍找第一个 '\\' 或 '"' 的位置, 决定走快路径还是慢路径
     unsigned int j = offset;
     if (jsonstr[j] == 0x22)
         j++;
-    unsigned int start = j;
-    bool has_escape = false;
+    unsigned int seg_start = j;
 
-    // 快速扫描阶段: 同时校验 control char + 定位闭合引号/escape
-    for (; j < jsonstr.length(); j++)
-    {
-        if ((unsigned char)jsonstr[j] < 0x20)
-            throw json_parse_error("Unescaped control character in JSON string");
-        if (jsonstr[j] == 0x5c)  // '\\' — 有 escape, 走慢路径
-        {
-            has_escape = true;
-            break;
-        }
-        if (jsonstr[j] == 0x22)  // '"' — 闭合, 无 escape, 走快路径
-            break;
-    }
-
-    if (j >= jsonstr.length())
-        throw json_parse_error("Unterminated JSON string");
-
-    // 预估最终长度 —— 避免后续慢路径 realloc
-    out.reserve(out.size() + (j - start));
-
-    if (!has_escape)
-    {
-        // ── 快路径: 无 escape, 直接整块追加, 一次 memcpy 搞定 ──
-        out.append(jsonstr, start, j - start);
-        offset = j + 1;
-        return;
-    }
-
-    // ── 慢路径: 有 escape, 先把已扫的无 escape 部分拷进来 ──
-    out.append(jsonstr, start, j - start);
-
-    // j 现在停在第一个 '\\' 上, 处理 escape 后继续扫下一段
     while (j < jsonstr.length())
     {
-        // ── 当前 escape 处理 ──
-        if ((j + 1) >= jsonstr.length())
-            throw json_parse_error("Truncated escape in JSON string");
-
-        switch (jsonstr[j + 1])
+        unsigned char c = static_cast<unsigned char>(jsonstr[j]);
+        if (c < 0x20)
+            throw json_parse_error("Unescaped control character in JSON string");
+        if (c == 0x5c)  // '\\' — escape 开始
         {
-        case 0x22:  out += '"';  j += 1; break;
-        case 0x5c:  out += '\\'; j += 1; break;
-        case 0x2f:  out += '/';  j += 1; break;
-        case 0x62:  out += '\b'; j += 1; break;
-        case 0x66:  out += '\f'; j += 1; break;
-        case 0x6e:  out += '\n'; j += 1; break;
-        case 0x72:  out += '\r'; j += 1; break;
-        case 0x74:  out += '\t'; j += 1; break;
-        case 'u':
-        {
-            if ((j + 6) >= jsonstr.length())
-                throw json_parse_error("Truncated \\u escape in JSON string");
-            unsigned int cp = hex4(jsonstr, j + 2);
-            if (cp >= 0xD800 && cp <= 0xDBFF && (j + 12) < jsonstr.length() &&
-                jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u')
+            // 先把前面的无 escape 段整块追加
+            if (j > seg_start)
+                out.append(jsonstr, seg_start, j - seg_start);
+            // ── 处理 escape ──
+            if ((j + 1) >= jsonstr.length())
+                throw json_parse_error("Truncated escape in JSON string");
+            unsigned char ec = static_cast<unsigned char>(jsonstr[j + 1]);
+            switch (ec)
             {
-                unsigned int low = hex4(jsonstr, j + 8);
-                if (low >= 0xDC00 && low <= 0xDFFF)
+            case 0x22:  out += '"';  j += 2; break;
+            case 0x5c:  out += '\\'; j += 2; break;
+            case 0x2f:  out += '/';  j += 2; break;
+            case 0x62:  out += '\b'; j += 2; break;
+            case 0x66:  out += '\f'; j += 2; break;
+            case 0x6e:  out += '\n'; j += 2; break;
+            case 0x72:  out += '\r'; j += 2; break;
+            case 0x74:  out += '\t'; j += 2; break;
+            case 'u':
+            {
+                if ((j + 6) >= jsonstr.length())
+                    throw json_parse_error("Truncated \\u escape in JSON string");
+                unsigned int cp = hex4(jsonstr, j + 2);
+                if (cp >= 0xD800 && cp <= 0xDBFF && (j + 12) < jsonstr.length() &&
+                    jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u')
                 {
-                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
-                    out += static_cast<char>(0xF0 | (cp >> 18));
-                    out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                    unsigned int low = hex4(jsonstr, j + 8);
+                    if (low >= 0xDC00 && low <= 0xDFFF)
+                    {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        out += static_cast<char>(0xF0 | (cp >> 18));
+                        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                        out += static_cast<char>(0x80 | (cp & 0x3F));
+                        j += 12;
+                        seg_start = j;
+                        continue;
+                    }
+                }
+                if (cp >= 0xD800 && cp <= 0xDFFF)
+                    out += "\xEF\xBF\xBD";
+                else if (cp < 0x80)
+                    out += static_cast<char>(cp);
+                else if (cp < 0x800)
+                {
+                    out += static_cast<char>(0xC0 | (cp >> 6));
+                    out += static_cast<char>(0x80 | (cp & 0x3F));
+                }
+                else
+                {
+                    out += static_cast<char>(0xE0 | (cp >> 12));
                     out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
                     out += static_cast<char>(0x80 | (cp & 0x3F));
-                    j += 11;
-                    break;
                 }
+                j += 6;
             }
-            if (cp >= 0xD800 && cp <= 0xDFFF)
-            {
-                out += "\xEF\xBF\xBD";
-            }
-            else if (cp < 0x80)
-                out += static_cast<char>(cp);
-            else if (cp < 0x800)
-            {
-                out += static_cast<char>(0xC0 | (cp >> 6));
-                out += static_cast<char>(0x80 | (cp & 0x3F));
-            }
-            else
-            {
-                out += static_cast<char>(0xE0 | (cp >> 12));
-                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-                out += static_cast<char>(0x80 | (cp & 0x3F));
-            }
-            j += 5;
-        }
-            break;
-        default:
-            throw json_parse_error("Invalid JSON escape sequence");
-        }
-        j++;  // 跳过 escape 后面处理的字符, 移到下一个位置
-
-        // ── 继续扫下一段: 找下一个 '\\' 或 '"', 中间整块 append ──
-        unsigned int seg_start = j;
-        for (; j < jsonstr.length(); j++)
-        {
-            if ((unsigned char)jsonstr[j] < 0x20)
-                throw json_parse_error("Unescaped control character in JSON string");
-            if (jsonstr[j] == 0x5c)  // 下一个 escape
-            {
-                out.append(jsonstr, seg_start, j - seg_start);
                 break;
+            default:
+                throw json_parse_error("Invalid JSON escape sequence");
             }
-            if (jsonstr[j] == 0x22)  // 闭合引号
-            {
-                out.append(jsonstr, seg_start, j - seg_start);
-                offset = j + 1;
-                return;
-            }
+            seg_start = j;
+            continue;
         }
+        if (c == 0x22)  // '"' — 闭合
+        {
+            if (j > seg_start)
+                out.append(jsonstr, seg_start, j - seg_start);
+            offset = j + 1;
+            return;
+        }
+        j++;
     }
-
     throw json_parse_error("Unterminated string in JSON");
 }
 

@@ -243,6 +243,8 @@ struct obj_val
     bool is_ulong() const { return _val_type == obj_type::ULONG; }
     bool is_integer() const { return _val_type == obj_type::INT || _val_type == obj_type::UINT || _val_type == obj_type::LONG || _val_type == obj_type::ULONG; }
     bool is_double() const { return _val_type == obj_type::DOUBLE; }
+    // -0.0 / 0.0 判断: 直接读 dval, 不走 to_double() 的拷贝
+    bool is_double_zero() const { return _val_type == obj_type::DOUBLE && dval == 0.0; }
     bool is_number() const { return is_integer() || is_double(); }
     bool is_string() const { return _val_type == obj_type::STRING; }
     bool is_array() const { return _val_type == obj_type::ARRAY; }
