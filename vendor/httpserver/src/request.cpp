@@ -2095,6 +2095,10 @@ static std::string JSON_STRING(const std::string &jsonstr, unsigned int &offset)
         }
         else
         {
+            // 未 escape 的 control char (U+0000 ~ U+001F): JSON 要求必须 escape
+            // Unescaped control characters are forbidden in JSON strings
+            if ((unsigned char)jsonstr[j] < 0x20)
+                throw json_parse_error("Unescaped control character in JSON string");
             result += jsonstr[j];
         }
     }
