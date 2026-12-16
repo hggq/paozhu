@@ -2117,19 +2117,10 @@ void from_json_internal(const std::string &json_str, obj_val &val, unsigned int 
 
 static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offset, unsigned int level)
 {
-    // 收紧: level > → level >=。level=JSON_MAX_DEPTH 时就挡，最深 JSON_MAX_DEPTH-1 层。
-    // Previously "level > JSON_MAX_DEPTH" allowed level=JSON_MAX_DEPTH through; off-by-one
-    // let 100K-nesting bombs allocate 128 levels before throwing. Tightened to >= so
-    // JSON_MAX_DEPTH-1 is the deepest allowed.
     if (level >= JSON_MAX_DEPTH)
         throw json_parse_error("JSON nested depth exceeded");
     // 重复键取最后一个值(与 JS/Python/Go 一致), 成员位置停在首次出现处
-    // 键存成 std::string: 成员数组扩容会搬动元素, string_view 指向的旧缓冲会失效
-    // 查重索引等成员多了才建: 建表要一次桶分配加每键一个节点, 常见对象只有几个键,
-    // 逐个建表的分配比线性比较更贵; 到阈值后补建索引, 成员接近上限时仍是 O(1) 查重
-    constexpr std::size_t dedup_index_min = 32;
-    std::unordered_map<std::string, std::size_t> seen;
-    bool has_index = false;
+    // 成员数 ≤ JSON_MAX_OBJECT_MEMBERS 时线性扫描即可, 小对象(<32 key)哈希表索引分配比比较更贵
     offset++;
     while (offset < json_val.size())
     {
@@ -2154,41 +2145,27 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
         offset++;
         obj_val val;
         from_json_internal(json_val, val, offset, level + 1);
+
+        // ── 线性查重: 重复键取最后一个值, 成员位置停在首次出现处 ──
         std::size_t dup_pos = obj._data.size();
-        if (has_index)
+        for (std::size_t i = 0; i < obj._data.size(); i++)
         {
-            auto seen_it = seen.find(key);
-            if (seen_it != seen.end())
-                dup_pos = seen_it->second;
-        }
-        else
-        {
-            for (std::size_t i = 0; i < obj._data.size(); i++)
+            if (obj._data[i].first == key)
             {
-                if (obj._data[i].first == key)
-                {
-                    dup_pos = i;
-                    break;
-                }
+                dup_pos = i;
+                break;
             }
         }
         if (dup_pos == obj._data.size())
         {
+            // 新键
             if (obj._data.size() >= JSON_MAX_OBJECT_MEMBERS)
                 throw json_parse_error("JSON object has too many members");
-            obj._data.emplace_back(key, std::move(val));
-            if (has_index)
-                seen.emplace(std::move(key), obj._data.size() - 1);
-            else if (obj._data.size() == dedup_index_min)
-            {
-                // 补建索引时键只能拷贝(成员还在用); 这个代价每个大对象只付一次
-                has_index = true;
-                for (std::size_t i = 0; i < obj._data.size(); i++)
-                    seen.emplace(obj._data[i].first, i);
-            }
+            obj._data.emplace_back(std::move(key), std::move(val));
         }
         else
         {
+            // 重复键, 覆盖旧值
             obj._data[dup_pos].second = std::move(val);
         }
         while (offset < json_val.size() && (json_val[offset] == ' ' || json_val[offset] == '\t' || json_val[offset] == '\r' || json_val[offset] == '\n'))
