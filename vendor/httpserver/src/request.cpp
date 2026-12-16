@@ -2697,57 +2697,46 @@ static void append_json_escaped(std::string &result, std::string_view src)
 }
 
 // 把 src 按 JSON 字符串语法写进 out(含两侧引号), 保留 UTF-8 原文
+// 一遍扫描: 维护 seg_start, 遇到需转义字符先 append 前面的无转义段再写转义
 static void append_json_raw(std::string &result, std::string_view src)
 {
-    // 快路径：无引号/反斜杠/斜杠/控制字符时整段写（高字节本来就原样输出）。
-    bool plain = true;
-    for (unsigned char ch : src)
-    {
-        if (ch < 0x20 || ch == 0x22 || ch == 0x5c || ch == 0x2f)
-        {
-            plain = false;
-            break;
-        }
-    }
-    if (plain)
-    {
-        result.reserve(result.size() + src.size() + 2);
-        result.push_back(0x22);
-        result.append(src);
-        result.push_back(0x22);
-        return;
-    }
-
     result.push_back(0x22);
-    for (char ch : src)
+    std::size_t seg_start = 0;
+    for (std::size_t i = 0; i < src.size(); i++)
     {
-        unsigned char c = static_cast<unsigned char>(ch);
-        switch (c)
+        unsigned char c = static_cast<unsigned char>(src[i]);
+        if (c == 0x22 || c == 0x5c || c == 0x2f || c < 0x20)
         {
-        case '"': result += "\\\""; break;
-        case '\\': result += "\\\\"; break;
-        case '/': result += "\\/"; break;
-        case '\b': result += "\\b"; break;
-        case '\f': result += "\\f"; break;
-        case '\n': result += "\\n"; break;
-        case '\r': result += "\\r"; break;
-        case '\t': result += "\\t"; break;
-        default:
-            if (c < 0x20)
+            // 先 append 前面的无转义段
+            if (i > seg_start)
+                result.append(src.data() + seg_start, i - seg_start);
+            // 写转义序列
+            switch (c)
             {
-                // JSON 字符串中 0x00-0x1F 控制字符必须转义为 \u00XX
+            case '"':  result += "\\\""; seg_start = i + 1; continue;
+            case '\\': result += "\\\\"; seg_start = i + 1; continue;
+            case '/':  result += "\\/";  seg_start = i + 1; continue;
+            case '\b': result += "\\b";  seg_start = i + 1; continue;
+            case '\f': result += "\\f";  seg_start = i + 1; continue;
+            case '\n': result += "\\n";  seg_start = i + 1; continue;
+            case '\r': result += "\\r";  seg_start = i + 1; continue;
+            case '\t': result += "\\t";  seg_start = i + 1; continue;
+            default:   // 0x00-0x1F 控制字符 → \u00XX
+            {
                 static constexpr char hex_[] = "0123456789abcdef";
                 result += "\\u00";
                 result.push_back(hex_[(c >> 4) & 0x0F]);
                 result.push_back(hex_[c & 0x0F]);
+                seg_start = i + 1;
+                continue;
             }
-            else
-            {
-                result.push_back(ch);
             }
-            break;
         }
+        // 普通字符让 i++ 往前走, 不 append
     }
+    // append 最后一段无转义段 (plain 全普通字符时 seg_start=0, 这里一次 append 写完)
+    if (src.size() > seg_start)
+        result.append(src.data() + seg_start, src.size() - seg_start);
     result.push_back(0x22);
 }
 
