@@ -2083,9 +2083,9 @@ static std::string JSON_STRING(const std::string &jsonstr, unsigned int &offset)
             }
             break;
             default:
-                result += jsonstr[j];
-                result += jsonstr[j + 1];
-                j += 1;
+                // 非法 escape: JSON 只允许 \" \\ \/ \b \f \n \r \t \uXXXX
+                // \x / \0 / \<原始tab> / 其它任意 \X 一律 reject
+                throw json_parse_error("Invalid JSON escape sequence");
             }
         }
         else if (jsonstr[j] == 0x22)
