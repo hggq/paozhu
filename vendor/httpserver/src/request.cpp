@@ -1981,134 +1981,138 @@ static unsigned int hex4(const std::string &s, unsigned int pos)
     return static_cast<unsigned int>((h[0] << 12) | (h[1] << 8) | (h[2] << 4) | h[3]);
 }
 
-static std::string JSON_STRING(const std::string &jsonstr, unsigned int &offset)
+// 核心版本: 直接写进 out, 零 return-by-value 临时串
+static void JSON_STRING_to_out(const std::string &jsonstr, unsigned int &offset, std::string &out)
 {
-    std::string result;
+    // 两阶段: 先扫一遍找第一个 '\\' 或 '"' 的位置, 决定走快路径还是慢路径
     unsigned int j = offset;
-    bool closed = false;
-    
     if (jsonstr[j] == 0x22)
-    {
         j++;
-    }
-    
+    unsigned int start = j;
+    bool has_escape = false;
+
+    // 快速扫描阶段: 同时校验 control char + 定位闭合引号/escape
     for (; j < jsonstr.length(); j++)
     {
-        if (jsonstr[j] == 0x5c)
+        if ((unsigned char)jsonstr[j] < 0x20)
+            throw json_parse_error("Unescaped control character in JSON string");
+        if (jsonstr[j] == 0x5c)  // '\\' — 有 escape, 走慢路径
         {
-            if ((j + 1) >= jsonstr.length())
-            {
-                offset = jsonstr.length();
-                return "";
-            }
-            
-            switch (jsonstr[j + 1])
-            {
-            case 0x22:
-                result += 0x22;
-                j += 1;
-                break;
-            case 0x5c:
-                result += 0x5c;
-                j += 1;
-                break;
-            case 0x2f:
-                result += 0x2f;
-                j += 1;
-                break;
-            case 0x62:
-                result += 0x08;
-                j += 1;
-                break;
-            case 0x66:
-                result += 0x0c;
-                j += 1;
-                break;
-            case 0x6e:
-                result += 0x0a;
-                j += 1;
-                break;
-            case 0x72:
-                result += 0x0d;
-                j += 1;
-                break;
-            case 0x74:
-                result += 0x09;
-                j += 1;
-                break;
-            case 'u':
-            {
-                if ((j + 6) >= jsonstr.length())
-                    throw json_parse_error("Truncated \\u escape in JSON string");
-
-                unsigned int temp = hex4(jsonstr, j + 2);
-
-                // 代理对合成一个码点; 落单的代理项编不成合法 UTF-8, 写 U+FFFD 顶上
-                if (temp >= 0xD800 && temp <= 0xDBFF && (j + 12) < jsonstr.length() &&
-                    jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u')
-                {
-                    unsigned int low = hex4(jsonstr, j + 8);
-                    if (low >= 0xDC00 && low <= 0xDFFF)
-                    {
-                        temp = 0x10000 + ((temp - 0xD800) << 10) + (low - 0xDC00);
-                        result += static_cast<char>(0xF0 | (temp >> 18));
-                        result += static_cast<char>(0x80 | ((temp >> 12) & 0x3F));
-                        result += static_cast<char>(0x80 | ((temp >> 6) & 0x3F));
-                        result += static_cast<char>(0x80 | (temp & 0x3F));
-                        j += 11;
-                        break;
-                    }
-                }
-
-                if (temp >= 0xD800 && temp <= 0xDFFF)
-                {
-                    result += "\xEF\xBF\xBD";
-                }
-                else if (temp < 0x80)
-                {
-                    result += static_cast<char>(temp);
-                }
-                else if (temp < 0x800)
-                {
-                    result += static_cast<char>(0xC0 | (temp >> 6));
-                    result += static_cast<char>(0x80 | (temp & 0x3F));
-                }
-                else
-                {
-                    result += static_cast<char>(0xE0 | (temp >> 12));
-                    result += static_cast<char>(0x80 | ((temp >> 6) & 0x3F));
-                    result += static_cast<char>(0x80 | (temp & 0x3F));
-                }
-                j += 5;
-            }
-            break;
-            default:
-                // 非法 escape: JSON 只允许 \" \\ \/ \b \f \n \r \t \uXXXX
-                // \x / \0 / \<原始tab> / 其它任意 \X 一律 reject
-                throw json_parse_error("Invalid JSON escape sequence");
-            }
-        }
-        else if (jsonstr[j] == 0x22)
-        {
-            closed = true;
+            has_escape = true;
             break;
         }
-        else
+        if (jsonstr[j] == 0x22)  // '"' — 闭合, 无 escape, 走快路径
+            break;
+    }
+
+    if (j >= jsonstr.length())
+        throw json_parse_error("Unterminated JSON string");
+
+    // 预估最终长度 —— 避免后续慢路径 realloc
+    out.reserve(out.size() + (j - start));
+
+    if (!has_escape)
+    {
+        // ── 快路径: 无 escape, 直接整块追加, 一次 memcpy 搞定 ──
+        out.append(jsonstr, start, j - start);
+        offset = j + 1;
+        return;
+    }
+
+    // ── 慢路径: 有 escape, 先把已扫的无 escape 部分拷进来 ──
+    out.append(jsonstr, start, j - start);
+
+    // j 现在停在第一个 '\\' 上, 处理 escape 后继续扫下一段
+    while (j < jsonstr.length())
+    {
+        // ── 当前 escape 处理 ──
+        if ((j + 1) >= jsonstr.length())
+            throw json_parse_error("Truncated escape in JSON string");
+
+        switch (jsonstr[j + 1])
         {
-            // 未 escape 的 control char (U+0000 ~ U+001F): JSON 要求必须 escape
-            // Unescaped control characters are forbidden in JSON strings
+        case 0x22:  out += '"';  j += 1; break;
+        case 0x5c:  out += '\\'; j += 1; break;
+        case 0x2f:  out += '/';  j += 1; break;
+        case 0x62:  out += '\b'; j += 1; break;
+        case 0x66:  out += '\f'; j += 1; break;
+        case 0x6e:  out += '\n'; j += 1; break;
+        case 0x72:  out += '\r'; j += 1; break;
+        case 0x74:  out += '\t'; j += 1; break;
+        case 'u':
+        {
+            if ((j + 6) >= jsonstr.length())
+                throw json_parse_error("Truncated \\u escape in JSON string");
+            unsigned int cp = hex4(jsonstr, j + 2);
+            if (cp >= 0xD800 && cp <= 0xDBFF && (j + 12) < jsonstr.length() &&
+                jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u')
+            {
+                unsigned int low = hex4(jsonstr, j + 8);
+                if (low >= 0xDC00 && low <= 0xDFFF)
+                {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    out += static_cast<char>(0xF0 | (cp >> 18));
+                    out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                    out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                    out += static_cast<char>(0x80 | (cp & 0x3F));
+                    j += 11;
+                    break;
+                }
+            }
+            if (cp >= 0xD800 && cp <= 0xDFFF)
+            {
+                out += "\xEF\xBF\xBD";
+            }
+            else if (cp < 0x80)
+                out += static_cast<char>(cp);
+            else if (cp < 0x800)
+            {
+                out += static_cast<char>(0xC0 | (cp >> 6));
+                out += static_cast<char>(0x80 | (cp & 0x3F));
+            }
+            else
+            {
+                out += static_cast<char>(0xE0 | (cp >> 12));
+                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                out += static_cast<char>(0x80 | (cp & 0x3F));
+            }
+            j += 5;
+        }
+            break;
+        default:
+            throw json_parse_error("Invalid JSON escape sequence");
+        }
+        j++;  // 跳过 escape 后面处理的字符, 移到下一个位置
+
+        // ── 继续扫下一段: 找下一个 '\\' 或 '"', 中间整块 append ──
+        unsigned int seg_start = j;
+        for (; j < jsonstr.length(); j++)
+        {
             if ((unsigned char)jsonstr[j] < 0x20)
                 throw json_parse_error("Unescaped control character in JSON string");
-            result += jsonstr[j];
+            if (jsonstr[j] == 0x5c)  // 下一个 escape
+            {
+                out.append(jsonstr, seg_start, j - seg_start);
+                break;
+            }
+            if (jsonstr[j] == 0x22)  // 闭合引号
+            {
+                out.append(jsonstr, seg_start, j - seg_start);
+                offset = j + 1;
+                return;
+            }
         }
     }
 
-    // 字符串必须以 " 收尾, 否则后面的字节会被当成 JSON 结构继续解析
-    if (!closed)
-        throw json_parse_error("Unterminated string in JSON");
+    throw json_parse_error("Unterminated string in JSON");
+}
 
-    offset = j + 1;
-    return result;
+// 兼容包装: return-by-value 版本
+static std::string JSON_STRING(const std::string &jsonstr, unsigned int &offset)
+{
+    std::string out;
+    JSON_STRING_to_out(jsonstr, offset, out);
+    return out;
 }
 
 static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offset, unsigned int level);
@@ -2135,7 +2139,8 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
         }
         if (json_val[offset] != '"')
             throw json_parse_error("Expected string key in object");
-        std::string key = JSON_STRING(json_val, offset);
+        std::string key;
+        JSON_STRING_to_out(json_val, offset, key);
         if (key.size() > JSON_MAX_STRING_LENGTH)
             throw json_parse_error("JSON key too long");
         while (offset < json_val.size() && (json_val[offset] == ' ' || json_val[offset] == '\t' || json_val[offset] == '\r' || json_val[offset] == '\n'))
@@ -2319,7 +2324,7 @@ void from_json_internal(const std::string &json_str, obj_val &val, unsigned int 
     }
     else if (json_str[offset] == '"')
     {
-        val.str_ = JSON_STRING(json_str, offset);
+        JSON_STRING_to_out(json_str, offset, val.str_);
         if (val.str_.size() > JSON_MAX_STRING_LENGTH)
             throw json_parse_error("JSON string value too long");
         val.set_type(obj_type::STRING);
