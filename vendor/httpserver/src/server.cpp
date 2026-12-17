@@ -1031,12 +1031,12 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                 std::string out;
                 if (src_raw)
                 {
-                    if (compress(src_raw->data(), src_raw->size(), out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
+                    if (compress(src_raw->data(), src_raw->size(), out, PAOZHU_GZIP_STATIC_LEVEL) != Z_OK || out.empty())
                         return std::string();
                 }
                 else
                 {
-                    if (compress_file(fp, file_size, out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
+                    if (compress_file(fp, file_size, out, PAOZHU_GZIP_STATIC_LEVEL) != Z_OK || out.empty())
                         return std::string();
                 }
                 return out; });
@@ -1088,7 +1088,7 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                             if (!brotli_encode(*src_raw, out) || out.empty())
                                 return std::string();
                         }
-                        else if (compress(src_raw->data(), src_raw->size(), out, Z_DEFAULT_COMPRESSION) != Z_OK || out.empty())
+                        else if (compress(src_raw->data(), src_raw->size(), out, PAOZHU_GZIP_STATIC_LEVEL) != Z_OK || out.empty())
                         {
                             return std::string();
                         }
@@ -1609,7 +1609,7 @@ void httpserver::http2_compress_output(std::shared_ptr<httppeer> &peer, std::str
                     if (compress(peer->output.data(),
                                  peer->output.size(),
                                  out_content,
-                                 Z_DEFAULT_COMPRESSION) == Z_OK)
+                                 PAOZHU_GZIP_DYNAMIC_LEVEL) == Z_OK)
                     {
                         peer->compress = 1;
                     }
@@ -2833,7 +2833,7 @@ asio::awaitable<void> httpserver::http1_fastcgi(std::shared_ptr<httppeer> peer)
             if (peer->output.size() > 100)
             {
                 std::string tempcompress;
-                if (compress(peer->output.data(), peer->output.size(), tempcompress, Z_DEFAULT_COMPRESSION) == Z_OK)
+                if (compress(peer->output.data(), peer->output.size(), tempcompress, PAOZHU_GZIP_DYNAMIC_LEVEL) == Z_OK)
                 {
                     // peer->output   = tempcompress;
                     peer->compress = 1;
@@ -2990,7 +2990,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                 peer->compress = 2;
                             }
                         }
-                        else if (peer->state.gzip && compress(peer->output.data(), peer->output.size(), tempcompress, Z_DEFAULT_COMPRESSION) == Z_OK)
+                        else if (peer->state.gzip && compress(peer->output.data(), peer->output.size(), tempcompress, PAOZHU_GZIP_DYNAMIC_LEVEL) == Z_OK)
                         {
                             // peer->output   = tempcompress;
                             peer->compress = 1;
@@ -3090,7 +3090,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                 peer->compress = 2;
                             }
                         }
-                        else if (peer->state.gzip && compress(peer->output.data(), peer->output.size(), tempcompress, Z_DEFAULT_COMPRESSION) == Z_OK)
+                        else if (peer->state.gzip && compress(peer->output.data(), peer->output.size(), tempcompress, PAOZHU_GZIP_DYNAMIC_LEVEL) == Z_OK)
                         {
                             // peer->output   = tempcompress;
                             peer->compress = 1;

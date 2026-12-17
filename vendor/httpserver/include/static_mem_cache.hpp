@@ -825,9 +825,11 @@ inline std::size_t try_compressed(const std::string &dir)
             {
                 uLongf dest_size = compressBound(raw.size());
                 gz_body.resize(dest_size);
-                // ::compress: zlib 全局作用域，避开项目 gzip.h 里的同名 helper。
-                if (::compress(reinterpret_cast<Bytef *>(gz_body.data()), &dest_size,
-                               reinterpret_cast<const Bytef *>(raw.data()), raw.size()) != Z_OK)
+                // ::compress2: zlib 全局作用域，避开项目 gzip.h 里的同名 helper；
+                // 预压缩离线一次性执行，入口直接取最高档 9，落盘体积最小。
+                if (::compress2(reinterpret_cast<Bytef *>(gz_body.data()), &dest_size,
+                                reinterpret_cast<const Bytef *>(raw.data()),
+                                static_cast<uLong>(raw.size()), 9) != Z_OK)
                     gz_body.clear();
                 else
                     gz_body.resize(dest_size);
@@ -850,7 +852,8 @@ inline std::size_t try_compressed(const std::string &dir)
                     br_body = std::move(sib_raw);
             }
             if (br_body.empty())
-                brotli_encode(raw, br_body);
+                // 预压缩入口固定最高档 11（brotli_encode 缺省参数跟随跑分档，这里不随）
+                brotli_encode(raw, br_body, 11);
             if (!br_body.empty())
                 static_mem_cache_write_compressed(abs_path, st, br_body, true);
         }

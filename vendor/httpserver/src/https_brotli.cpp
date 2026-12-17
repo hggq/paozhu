@@ -16,8 +16,8 @@ namespace http
 #define PAOZHU_BROTLI_DYNAMIC_LGWIN 20
 #endif
 
-        // 每请求生成、无法缓存的动态响应用低延迟档；静态资源继续走
-        // brotli_encode() / brotli_encode_file() 的库默认 quality 11，
+        // 每请求生成、无法缓存的动态响应用低延迟档；静态资源走
+        // brotli_encode() / brotli_encode_file() 的静态档（PAOZHU_BROTLI_STATIC_QUALITY），
         // 一次压缩长期复用，压缩率比单请求延迟更重要。
         BrotliEncoderState *create_dynamic_encoder()
         {
@@ -160,6 +160,9 @@ namespace http
         auto instance = BrotliEncoderCreateInstance(nullptr, nullptr, nullptr);
         if (!instance)
             return false;
+
+        // 静态档不再依赖库默认，显式吃 cost_define.h 的宏（与 brotli_encode 缺省参数同源）。
+        BrotliEncoderSetParameter(instance, BROTLI_PARAM_QUALITY, static_cast<uint32_t>(PAOZHU_BROTLI_STATIC_QUALITY));
 
         long long remaining = file_size;
         BrotliEncoderOperation op = BROTLI_OPERATION_PROCESS;

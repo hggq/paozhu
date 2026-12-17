@@ -596,4 +596,24 @@ constexpr bool http2_wu_stream_id_ok(unsigned long long sid, unsigned long long 
 #define PAOZHU_BROTLI_DYNAMIC_LGWIN 20
 #endif
 
+// 动态（每请求）gzip 档：与 br 动态档统一取最快档（zlib Z_BEST_SPEED=1），
+// 每请求重压的通路延迟主导、压缩率次要。原硬编码 Z_DEFAULT_COMPRESSION=6 自此改 1。
+// Dynamic per-request gzip: fastest level, aligned with the dynamic brotli tier.
+#ifndef PAOZHU_GZIP_DYNAMIC_LEVEL
+#define PAOZHU_GZIP_DYNAMIC_LEVEL 1 // zlib Z_BEST_SPEED
+#endif
+
+// 静态资源预压缩档（L2 落盘 / 进程内双压）。本套 cost_define.h 面向跑分构建：
+// 与动态通路统一取最快档（br quality 1，gzip Z_BEST_SPEED=1），
+// 首压/预热 CPU 最低；代价是落盘体积偏大、传输字节变多。
+// 若要压缩率优先的部署档，改回 11 / 6 或 -D 覆盖。
+// Benchmark build: static tier set to fastest as well; switch back to 11/6
+// (or -D override) for ratio-first deployments.
+#ifndef PAOZHU_BROTLI_STATIC_QUALITY
+#define PAOZHU_BROTLI_STATIC_QUALITY 1
+#endif
+#ifndef PAOZHU_GZIP_STATIC_LEVEL
+#define PAOZHU_GZIP_STATIC_LEVEL 1 // 跑分档；部署档可 -D 回 6/11
+#endif
+
 #endif
