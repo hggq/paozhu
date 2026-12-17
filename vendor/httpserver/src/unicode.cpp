@@ -874,12 +874,29 @@ std::string jsonstring_to_utf8(const char *jsonstr, unsigned int str_length, uns
                 }
                 if (cp >= 0xD800 && cp <= 0xDBFF)
                 {
-                    unsigned int low = 0;
-                    if (j + 12 <= str_length && jsonstr[j + 6] == 0x5C && jsonstr[j + 7] == 'u' &&
-                        hex4(j + 8, low) && low >= 0xDC00 && low <= 0xDFFF)
+                    // 高位代理必须整段消费: 紧跟 \uXXXX 时无论低位合法与否都吃掉这 12 字符,
+                    // 否则第二个转义被独立解码, \uD83D\uFFFF 这类会拼出非法 UTF-8(ef bf bf)
+                    if (j + 6 < str_length && jsonstr[j + 6] == 0x5C && jsonstr[j + 7] == 'u')
                     {
-                        append_utf8(0x10000U + ((cp - 0xD800U) << 10) + (low - 0xDC00U));
-                        j += 11;
+                        unsigned int low = 0;
+                        if (j + 12 > str_length || !hex4(j + 8, low))
+                        {
+                            // 低位不完整/非 hex: 只消费高位, 交由既有截断/非法分支处理
+                            append_utf8(0xFFFD);
+                            j += 5;
+                        }
+                        else if (low >= 0xDC00 && low <= 0xDFFF)
+                        {
+                            append_utf8(0x10000U + ((cp - 0xD800U) << 10) + (low - 0xDC00U));
+                            j += 11;
+                        }
+                        else
+                        {
+                            // 合法 hex 但非低位代理: 两个转义各出一个 U+FFFD
+                            append_utf8(0xFFFD);
+                            append_utf8(0xFFFD);
+                            j += 11;
+                        }
                     }
                     else
                     {
@@ -1003,20 +1020,34 @@ std::string json_str_to_utf8(std::string_view jsonstr)
             case 'u':
             {
                 unsigned int cp = 0;
+                // switch 前已 flush 过 [seg_start, j)，此处只回退，不能再补一段
                 if (!hex4(j + 2, cp))
-                {
-                    if (j > seg_start)
-                        str.append(jsonstr.data() + seg_start, j - seg_start);
                     return str;
-                }
                 if (cp >= 0xD800 && cp <= 0xDBFF)
                 {
-                    unsigned int low = 0;
-                    if (j + 12 <= str_length && jsonstr[j + 6] == 0x5C && jsonstr[j + 7] == 'u' &&
-                        hex4(j + 8, low) && low >= 0xDC00 && low <= 0xDFFF)
+                    // 高位代理必须整段消费: 紧跟 \uXXXX 时无论低位合法与否都吃掉这 12 字符,
+                    // 否则第二个转义被独立解码, \uD83D\uFFFF 这类会拼出非法 UTF-8(ef bf bf)
+                    if (j + 6 < str_length && jsonstr[j + 6] == 0x5C && jsonstr[j + 7] == 'u')
                     {
-                        append_utf8(0x10000U + ((cp - 0xD800U) << 10) + (low - 0xDC00U));
-                        j += 11;
+                        unsigned int low = 0;
+                        if (j + 12 > str_length || !hex4(j + 8, low))
+                        {
+                            // 低位不完整/非 hex: 只消费高位, 交由既有截断/非法分支处理
+                            append_utf8(0xFFFD);
+                            j += 5;
+                        }
+                        else if (low >= 0xDC00 && low <= 0xDFFF)
+                        {
+                            append_utf8(0x10000U + ((cp - 0xD800U) << 10) + (low - 0xDC00U));
+                            j += 11;
+                        }
+                        else
+                        {
+                            // 合法 hex 但非低位代理: 两个转义各出一个 U+FFFD
+                            append_utf8(0xFFFD);
+                            append_utf8(0xFFFD);
+                            j += 11;
+                        }
                     }
                     else
                     {

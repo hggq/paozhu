@@ -2019,21 +2019,37 @@ static void JSON_STRING_to_out(const std::string &jsonstr, unsigned int &offset,
                 if ((j + 6) >= jsonstr.length())
                     throw json_parse_error("Truncated \\u escape in JSON string");
                 unsigned int cp = hex4(jsonstr, j + 2);
-                if (cp >= 0xD800 && cp <= 0xDBFF && (j + 12) < jsonstr.length() &&
-                    jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u')
+                if (cp >= 0xD800 && cp <= 0xDBFF)
                 {
-                    unsigned int low = hex4(jsonstr, j + 8);
-                    if (low >= 0xDC00 && low <= 0xDFFF)
+                    // 高位代理必须整段消费: 紧跟 \uXXXX 时无论低位合法与否都吃掉这 12 字节,
+                    // 否则下一个转义会被独立解码, 拼出 U+FFFD + U+FFFF 这类不一致结果
+                    if (j + 6 < jsonstr.length() && jsonstr[j + 6] == 0x5c && jsonstr[j + 7] == 'u')
                     {
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
-                        out += static_cast<char>(0xF0 | (cp >> 18));
-                        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-                        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-                        out += static_cast<char>(0x80 | (cp & 0x3F));
+                        // hex4 越界读需自行兜住: 完整低位转义要求 j+12 <= length
+                        if ((j + 12) >= jsonstr.length())
+                            throw json_parse_error("Truncated \\u escape in JSON string");
+                        unsigned int low = hex4(jsonstr, j + 8);
+                        if (low >= 0xDC00 && low <= 0xDFFF)
+                        {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                            out += static_cast<char>(0xF0 | (cp >> 18));
+                            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                            out += static_cast<char>(0x80 | (cp & 0x3F));
+                            j += 12;
+                            seg_start = j;
+                            continue;
+                        }
+                        // 高位 + 合法但非低位代理: 两个转义各出一个 U+FFFD(与 high+high 同型)
+                        out += "\xEF\xBF\xBD\xEF\xBF\xBD";
                         j += 12;
                         seg_start = j;
                         continue;
                     }
+                    out += "\xEF\xBF\xBD";
+                    j += 6;
+                    seg_start = j;
+                    continue;
                 }
                 if (cp >= 0xD800 && cp <= 0xDFFF)
                     out += "\xEF\xBF\xBD";
