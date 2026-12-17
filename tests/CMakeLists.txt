@@ -225,6 +225,31 @@ foreach(test_src IN LISTS test_cpp_files)
     target_sources(${test_name} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/jwt.cpp")
   endif()
 
+  # jsonreflect 转义块回归：把 techempower 的生成体连同 func.cpp/datetime.cpp 编进测试目标
+  # （str_casecmp 在 func.cpp；utf8_to_jsonstring / json_string_trim 所在的 unicode.cpp
+  # 已在 paozhu_test_orm（PGCONN_SRCS）里，不能再编一遍，否则 15 个符号重复）；
+  # libs/types/*.h 用 -I libs 解析，json_reflect_headers.h 在 common/。
+  # The escape-block regression adds the generated techempower reflect body plus func.cpp/
+  # datetime.cpp; unicode.cpp already ships in paozhu_test_orm and must not be compiled twice.
+  if(test_name MATCHES "jsonreflect_escape")
+    target_include_directories(${test_name} PRIVATE
+      "${CMAKE_SOURCE_DIR}/libs"
+      "${CMAKE_SOURCE_DIR}/common"
+    )
+    target_sources(${test_name} PRIVATE
+      "${CMAKE_SOURCE_DIR}/libs/types/techempower_json_jsonreflect.cpp"
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/func.cpp"
+      "${CMAKE_SOURCE_DIR}/vendor/httpserver/src/datetime.cpp"
+    )
+    target_compile_options(${test_name} PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+      target_link_options(${test_name} PRIVATE -Wl,-dead_strip)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_link_options(${test_name} PRIVATE -Wl,--gc-sections)
+    endif()
+    set_tests_properties(${test_name} PROPERTIES LABELS "unit;json")
+  endif()
+
   if(test_name STREQUAL "test_db_decode")
     if(APPLE OR CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       target_compile_options(${test_name} PRIVATE -ffunction-sections -fdata-sections)

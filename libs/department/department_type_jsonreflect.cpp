@@ -84,46 +84,43 @@ else
     const char *_esc_p = _esc_v.data();
     const char *_esc_e = _esc_p + _esc_v.size();
     const char *_esc_s = _esc_p;
-    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    for (;;)
     {
-        unsigned long long _esc_w;
-        std::memcpy(&_esc_w, _esc_p, 8);
-        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
-        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
-        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
-        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
-        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
-        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
-            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
-            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
-        if (_esc_h != 0ULL)
+        while ((std::size_t)(_esc_e - _esc_p) >= 8)
         {
-            break;
+            unsigned long long _esc_w;
+            std::memcpy(&_esc_w, _esc_p, 8);
+            const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+            const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+            unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+            unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+            unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+            unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+                | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+                | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+            if (_esc_h != 0ULL) { break; }
+            _esc_p += 8;
         }
-        _esc_p += 8;
-    }
-    for (; _esc_p != _esc_e; ++_esc_p)
-    {
+        while (_esc_p != _esc_e && jr_esc_tab.t[(unsigned char)*_esc_p] == 0) { ++_esc_p; }
+        if (_esc_p == _esc_e) { break; }
+        _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
         unsigned char _esc_c = (unsigned char)(*_esc_p);
-        if (jr_esc_tab.t[_esc_c] != 0)
+        if (_esc_c == 0x22) { _out += "\\\""; }
+        else if (_esc_c == 0x5C) { _out += "\\\\"; }
+        else if (_esc_c == 0x08) { _out += "\\b"; }
+        else if (_esc_c == 0x0C) { _out += "\\f"; }
+        else if (_esc_c == 0x0A) { _out += "\\n"; }
+        else if (_esc_c == 0x0D) { _out += "\\r"; }
+        else if (_esc_c == 0x09) { _out += "\\t"; }
+        else
         {
-            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
-            if (_esc_c == 0x22) { _out += "\\\""; }
-            else if (_esc_c == 0x5C) { _out += "\\\\"; }
-            else if (_esc_c == 0x08) { _out += "\\b"; }
-            else if (_esc_c == 0x0C) { _out += "\\f"; }
-            else if (_esc_c == 0x0A) { _out += "\\n"; }
-            else if (_esc_c == 0x0D) { _out += "\\r"; }
-            else if (_esc_c == 0x09) { _out += "\\t"; }
-            else
-            {
-                static const char _esc_hex[17] = "0123456789abcdef";
-                _out += "\\u00";
-                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
-                _out.push_back(_esc_hex[_esc_c & 0x0F]);
-            }
-            _esc_s = _esc_p + 1;
+            static const char _esc_hex[17] = "0123456789abcdef";
+            _out += "\\u00";
+            _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+            _out.push_back(_esc_hex[_esc_c & 0x0F]);
         }
+        ++_esc_p;
+        _esc_s = _esc_p;
     }
     _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
 }
@@ -138,46 +135,43 @@ else
     const char *_esc_p = _esc_v.data();
     const char *_esc_e = _esc_p + _esc_v.size();
     const char *_esc_s = _esc_p;
-    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    for (;;)
     {
-        unsigned long long _esc_w;
-        std::memcpy(&_esc_w, _esc_p, 8);
-        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
-        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
-        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
-        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
-        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
-        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
-            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
-            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
-        if (_esc_h != 0ULL)
+        while ((std::size_t)(_esc_e - _esc_p) >= 8)
         {
-            break;
+            unsigned long long _esc_w;
+            std::memcpy(&_esc_w, _esc_p, 8);
+            const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+            const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+            unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+            unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+            unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+            unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+                | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+                | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+            if (_esc_h != 0ULL) { break; }
+            _esc_p += 8;
         }
-        _esc_p += 8;
-    }
-    for (; _esc_p != _esc_e; ++_esc_p)
-    {
+        while (_esc_p != _esc_e && jr_esc_tab.t[(unsigned char)*_esc_p] == 0) { ++_esc_p; }
+        if (_esc_p == _esc_e) { break; }
+        _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
         unsigned char _esc_c = (unsigned char)(*_esc_p);
-        if (jr_esc_tab.t[_esc_c] != 0)
+        if (_esc_c == 0x22) { _out += "\\\""; }
+        else if (_esc_c == 0x5C) { _out += "\\\\"; }
+        else if (_esc_c == 0x08) { _out += "\\b"; }
+        else if (_esc_c == 0x0C) { _out += "\\f"; }
+        else if (_esc_c == 0x0A) { _out += "\\n"; }
+        else if (_esc_c == 0x0D) { _out += "\\r"; }
+        else if (_esc_c == 0x09) { _out += "\\t"; }
+        else
         {
-            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
-            if (_esc_c == 0x22) { _out += "\\\""; }
-            else if (_esc_c == 0x5C) { _out += "\\\\"; }
-            else if (_esc_c == 0x08) { _out += "\\b"; }
-            else if (_esc_c == 0x0C) { _out += "\\f"; }
-            else if (_esc_c == 0x0A) { _out += "\\n"; }
-            else if (_esc_c == 0x0D) { _out += "\\r"; }
-            else if (_esc_c == 0x09) { _out += "\\t"; }
-            else
-            {
-                static const char _esc_hex[17] = "0123456789abcdef";
-                _out += "\\u00";
-                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
-                _out.push_back(_esc_hex[_esc_c & 0x0F]);
-            }
-            _esc_s = _esc_p + 1;
+            static const char _esc_hex[17] = "0123456789abcdef";
+            _out += "\\u00";
+            _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+            _out.push_back(_esc_hex[_esc_c & 0x0F]);
         }
+        ++_esc_p;
+        _esc_s = _esc_p;
     }
     _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
 }
@@ -685,46 +679,43 @@ else
     const char *_esc_p = _esc_v.data();
     const char *_esc_e = _esc_p + _esc_v.size();
     const char *_esc_s = _esc_p;
-    while ((std::size_t)(_esc_e - _esc_p) >= 8)
+    for (;;)
     {
-        unsigned long long _esc_w;
-        std::memcpy(&_esc_w, _esc_p, 8);
-        const unsigned long long _esc_r01 = 0x0101010101010101ULL;
-        const unsigned long long _esc_r80 = 0x8080808080808080ULL;
-        unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
-        unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
-        unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
-        unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
-            | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
-            | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
-        if (_esc_h != 0ULL)
+        while ((std::size_t)(_esc_e - _esc_p) >= 8)
         {
-            break;
+            unsigned long long _esc_w;
+            std::memcpy(&_esc_w, _esc_p, 8);
+            const unsigned long long _esc_r01 = 0x0101010101010101ULL;
+            const unsigned long long _esc_r80 = 0x8080808080808080ULL;
+            unsigned long long _esc_t = _esc_w & 0xE0E0E0E0E0E0E0E0ULL;
+            unsigned long long _esc_q = _esc_w ^ 0x2222222222222222ULL;
+            unsigned long long _esc_b = _esc_w ^ 0x5C5C5C5C5C5C5C5CULL;
+            unsigned long long _esc_h = ((_esc_t - _esc_r01) & ~_esc_t & _esc_r80)
+                | ((_esc_q - _esc_r01) & ~_esc_q & _esc_r80)
+                | ((_esc_b - _esc_r01) & ~_esc_b & _esc_r80);
+            if (_esc_h != 0ULL) { break; }
+            _esc_p += 8;
         }
-        _esc_p += 8;
-    }
-    for (; _esc_p != _esc_e; ++_esc_p)
-    {
+        while (_esc_p != _esc_e && jr_esc_tab.t[(unsigned char)*_esc_p] == 0) { ++_esc_p; }
+        if (_esc_p == _esc_e) { break; }
+        _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
         unsigned char _esc_c = (unsigned char)(*_esc_p);
-        if (jr_esc_tab.t[_esc_c] != 0)
+        if (_esc_c == 0x22) { _out += "\\\""; }
+        else if (_esc_c == 0x5C) { _out += "\\\\"; }
+        else if (_esc_c == 0x08) { _out += "\\b"; }
+        else if (_esc_c == 0x0C) { _out += "\\f"; }
+        else if (_esc_c == 0x0A) { _out += "\\n"; }
+        else if (_esc_c == 0x0D) { _out += "\\r"; }
+        else if (_esc_c == 0x09) { _out += "\\t"; }
+        else
         {
-            _out.append(_esc_s, (std::size_t)(_esc_p - _esc_s));
-            if (_esc_c == 0x22) { _out += "\\\""; }
-            else if (_esc_c == 0x5C) { _out += "\\\\"; }
-            else if (_esc_c == 0x08) { _out += "\\b"; }
-            else if (_esc_c == 0x0C) { _out += "\\f"; }
-            else if (_esc_c == 0x0A) { _out += "\\n"; }
-            else if (_esc_c == 0x0D) { _out += "\\r"; }
-            else if (_esc_c == 0x09) { _out += "\\t"; }
-            else
-            {
-                static const char _esc_hex[17] = "0123456789abcdef";
-                _out += "\\u00";
-                _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
-                _out.push_back(_esc_hex[_esc_c & 0x0F]);
-            }
-            _esc_s = _esc_p + 1;
+            static const char _esc_hex[17] = "0123456789abcdef";
+            _out += "\\u00";
+            _out.push_back(_esc_hex[(_esc_c >> 4) & 0x0F]);
+            _out.push_back(_esc_hex[_esc_c & 0x0F]);
         }
+        ++_esc_p;
+        _esc_s = _esc_p;
     }
     _out.append(_esc_s, (std::size_t)(_esc_e - _esc_s));
 }

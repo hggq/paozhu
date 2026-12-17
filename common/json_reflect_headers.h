@@ -146,6 +146,48 @@ inline void json_encode_view(std::string &_out, const std::vector<arena_item_t> 
 }
 
 
+void json_encode(std::string &_out, const arena_item_out_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const arena_item_out_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_item_out_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_item_out_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_item_out_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_item_out_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(arena_item_out_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_item_out_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_item_out_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
+void json_encode(std::string &_out, const arena_response_out_t &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const arena_response_out_t &json_reflectobj, bool escape_json = true);
+
+
+void json_encode(std::string &_out, const std::vector<arena_response_out_t> &json_reflectobj, bool escape_json = true);
+
+
+std::string json_encode(const std::vector<arena_response_out_t> &json_reflectobj, bool escape_json = true);
+
+unsigned int json_decode(arena_response_out_t &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+unsigned int json_decode(std::vector<arena_response_out_t> &json_reflectobj,const std::string &_json_data,unsigned int _offset=0);
+
+void set_val(arena_response_out_t &json_setobj, std::string_view _cname, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void set_val(arena_response_out_t &json_setobj, unsigned int _cidx, const unsigned char *_cbuf, std::size_t _clen, [[maybe_unused]] unsigned char _ctype);
+
+void row_fill(arena_response_out_t &json_setobj, const std::vector<orm::col_value_variant> &json_values, unsigned int _jrobase);
+
 void json_encode(std::string &_out, const arena_response_t &json_reflectobj, bool escape_json = true);
 
 

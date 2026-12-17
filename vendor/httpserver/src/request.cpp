@@ -2071,14 +2071,6 @@ static void JSON_STRING_to_out(const std::string &jsonstr, unsigned int &offset,
     throw json_parse_error("Unterminated string in JSON");
 }
 
-// 兼容包装: return-by-value 版本
-static std::string JSON_STRING(const std::string &jsonstr, unsigned int &offset)
-{
-    std::string out;
-    JSON_STRING_to_out(jsonstr, offset, out);
-    return out;
-}
-
 static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offset, unsigned int level);
 static int JSON_ARRAY(const std::string &json_val, obj_array &obj, unsigned int &offset, unsigned int level);
 void from_json_internal(const std::string &json_str, obj_val &val, unsigned int &offset, unsigned int level);
