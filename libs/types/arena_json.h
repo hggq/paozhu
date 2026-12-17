@@ -62,14 +62,6 @@ struct arena_response_t
     int count = 0;
 };
 
-// Zero-copy response wrapper: holds a pointer to the immutable dataset vector
-// plus a per-request slice size. Encode callback (CALC) fills the per-item
-// computed field (e.g. total = price * quantity * multiplier) without copying.
-struct arena_response_view_t
-{
-    const std::vector<arena_item_t> *items = nullptr;
-    unsigned int count = 0;
-};
 
 // async-db item — same shape as arena_item_t but WITHOUT total.
 // async-db has no multiplier so its schema never carried the field.
