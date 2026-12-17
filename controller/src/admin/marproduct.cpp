@@ -367,8 +367,16 @@ std::string admin_editproduct(std::shared_ptr<httppeer> peer)
     client.val["proimglist"].set_array();
     client.val["profilelist"].set_array();
 
-    client.val["proimglist"].from_json(pro.data.listimg);
-    client.val["profilelist"].from_json(pro.data.attatchfiles);
+    // 空列 = 没配图/没附件，正常形态而非坏 JSON：from_json 对空输入抛
+    // json_parse_error，本文件无 try/catch，裸调用会被 router 转成 fail_500。
+    if (pro.data.listimg.size() > 0)
+    {
+        client.val["proimglist"].from_json(pro.data.listimg);
+    }
+    if (pro.data.attatchfiles.size() > 0)
+    {
+        client.val["profilelist"].from_json(pro.data.attatchfiles);
+    }
 
     client.val["topicid"]    = pro.data.topicid;
     client.val["categoryid"] = pro.data.smallid;
@@ -577,7 +585,10 @@ std::string admin_marproductattach(std::shared_ptr<httppeer> peer)
             tempa["pid"]   = item.pid;
             tempa["cname"] = categorykv[item.smallid];
             tempa["profilelist"].clear();
-            tempa["profilelist"].from_json(item.attatchfiles);
+            if (item.attatchfiles.size() > 0)
+            {
+                tempa["profilelist"].from_json(item.attatchfiles);
+            }
 
             client.val["alist"].push(tempa);
         }

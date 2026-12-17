@@ -845,6 +845,8 @@ std::string jsonstring_to_utf8(const char *jsonstr, unsigned int str_length, uns
         {
             if ((j + 1) >= str_length)
             {
+                if (j > seg_start)
+                    str.append(jsonstr + seg_start, j - seg_start);
                 offset_length += j;
                 return str;
             }
@@ -980,7 +982,11 @@ std::string json_str_to_utf8(std::string_view jsonstr)
         if (jsonstr[j] == 0x5c)
         {
             if ((j + 1) >= str_length)
+            {
+                if (j > seg_start)
+                    str.append(jsonstr.data() + seg_start, j - seg_start);
                 return str;
+            }
             if (j > seg_start)
                 str.append(jsonstr.data() + seg_start, j - seg_start);
 
@@ -998,7 +1004,11 @@ std::string json_str_to_utf8(std::string_view jsonstr)
             {
                 unsigned int cp = 0;
                 if (!hex4(j + 2, cp))
+                {
+                    if (j > seg_start)
+                        str.append(jsonstr.data() + seg_start, j - seg_start);
                     return str;
+                }
                 if (cp >= 0xD800 && cp <= 0xDBFF)
                 {
                     unsigned int low = 0;

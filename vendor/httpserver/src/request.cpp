@@ -2080,7 +2080,8 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
     if (level >= JSON_MAX_DEPTH)
         throw json_parse_error("JSON nested depth exceeded");
     // 重复键取最后一个值(与 JS/Python/Go 一致), 成员位置停在首次出现处
-    // 成员数 ≤ JSON_MAX_OBJECT_MEMBERS 时线性扫描即可, 小对象(<32 key)哈希表索引分配比比较更贵
+    // 查重纯线性 + 零额外对象: 常见对象只有几个键, 任何每对象分配(含空哈希表节点池)
+    // 都比几次比较贵。平方面由 JSON_MAX_OBJECT_MEMBERS 封顶: 单对象查重成本 ≤ cap²/2。
     offset++;
     while (offset < json_val.size())
     {
@@ -2107,7 +2108,6 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
         obj_val val;
         from_json_internal(json_val, val, offset, level + 1);
 
-        // ── 线性查重: 重复键取最后一个值, 成员位置停在首次出现处 ──
         std::size_t dup_pos = obj._data.size();
         for (std::size_t i = 0; i < obj._data.size(); i++)
         {
@@ -2119,7 +2119,6 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
         }
         if (dup_pos == obj._data.size())
         {
-            // 新键
             if (obj._data.size() >= JSON_MAX_OBJECT_MEMBERS)
                 throw json_parse_error("JSON object has too many members");
             obj._data.emplace_back(std::move(key), std::move(val));

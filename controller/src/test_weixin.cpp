@@ -454,8 +454,25 @@ std::string test_xcxgetphone(std::shared_ptr<httppeer> peer)
 {
     httppeer &client = peer->get_peer();
 
-    std::string code   = client.json["code"].to_string();
-    std::string openid = client.json["openid"].to_string();
+    // wx.request 默认发 application/json；框架不再自动 parse，这里自解析，
+    // 失败/非 JSON 落回 form 口径（下方 client.post 分支）。
+    obj_val body;
+    if (client.is_postjson())
+    {
+        try
+        {
+            body.from_json(client.rawcontent);
+        }
+        catch (const std::exception &)
+        {
+            client.val["error_msg"] = "请求体不是合法JSON";
+            client.out_json();
+            return "";
+        }
+    }
+
+    std::string code   = body["code"].to_string();
+    std::string openid = body["openid"].to_string();
     if (code.size() == 0)
     {
         code   = client.post["code"].to_string();

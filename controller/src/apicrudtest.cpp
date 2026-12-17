@@ -18,12 +18,18 @@ std::string pxapidepartmentsaddpost(std::shared_ptr<httppeer> peer)
     {
         auto deps = orm::cms::Department();
 
-        deps.setParentid(client.json["parentid"].to_int());
-        deps.setName(client.json["title"].to_string());
+        obj_val body;
+        if (client.is_postjson())
+        {
+            body.from_json(client.rawcontent);
+        }
 
-        deps.setBianzhiNum(client.json["bianzhi_num"].to_int());
-        deps.setMemo(client.json["desc"].to_string());
-        deps.setIsopen(client.json["isopen"].to_int());
+        deps.setParentid(body["parentid"].to_int());
+        deps.setName(body["title"].to_string());
+
+        deps.setBianzhiNum(body["bianzhi_num"].to_int());
+        deps.setMemo(body["desc"].to_string());
+        deps.setIsopen(body["isopen"].to_int());
 
         auto [effect_num, lastdepid] = deps.save();
         lastdepid                    = static_cast<unsigned long long>(deps.getPK());
@@ -60,14 +66,20 @@ std::string pxapidepartmentseditpost(std::shared_ptr<httppeer> peer)
     {
         auto deps = orm::cms::Department();
 
-        deps.setParentid(client.json["parentid"].to_int());
-        deps.setName(client.json["title"].to_string());
+        obj_val body;
+        if (client.is_postjson())
+        {
+            body.from_json(client.rawcontent);
+        }
 
-        deps.setBianzhiNum(client.json["bianzhi_num"].to_int());
-        deps.setMemo(client.json["desc"].to_string());
-        deps.setIsopen(client.json["isopen"].to_int());
+        deps.setParentid(body["parentid"].to_int());
+        deps.setName(body["title"].to_string());
 
-        unsigned long long lastdepid = static_cast<unsigned long long>(client.json["value"].to_int());
+        deps.setBianzhiNum(body["bianzhi_num"].to_int());
+        deps.setMemo(body["desc"].to_string());
+        deps.setIsopen(body["isopen"].to_int());
+
+        unsigned long long lastdepid = static_cast<unsigned long long>(body["value"].to_int());
         if (lastdepid > 0)
         {
             deps.setPK(lastdepid);

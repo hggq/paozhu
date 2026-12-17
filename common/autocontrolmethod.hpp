@@ -223,14 +223,14 @@ namespace http
         reg_raw("", "/admin/editproductpost", admin_islogin, nullptr, admin_editproductpost, nullptr, 256, 0, 0, "修改产品保存"); // controller/src/admin/marproduct.cpp:180
         reg_raw("", "/admin/getcategorytopproduct", admin_islogin, nullptr, admin_getcategorytopproduct, nullptr, 0, 0, 0, "取同级分类"); // controller/src/admin/marproduct.cpp:280
         reg_raw("", "/admin/editproduct", admin_islogin, nullptr, admin_editproduct, nullptr, 512, 0, 0, "修改产品表单"); // controller/src/admin/marproduct.cpp:342
-        reg_raw("", "/admin/listproduct", admin_islogin, nullptr, admin_listproduct, nullptr, 0, 0, 0, "产品列表"); // controller/src/admin/marproduct.cpp:431
-        reg_raw("", "/admin/marproductattach", admin_islogin, nullptr, admin_marproductattach, nullptr, 0, 0, 0, "产品附件查看"); // controller/src/admin/marproduct.cpp:511
-        reg_raw("", "/admin/deleteproduct", admin_islogin, nullptr, admin_deleteproduct, nullptr, 0, 0, 0, "删除产品跳转"); // controller/src/admin/marproduct.cpp:589
-        reg_raw("", "/admin/deleteproductajax", admin_islogin, nullptr, admin_deleteproductajax, nullptr, 0, 0, 0, "删除产品AJAX"); // controller/src/admin/marproduct.cpp:607
-        reg_raw("", "/admin/updateproducthome", admin_islogin, nullptr, admin_updateproducthome, nullptr, 0, 0, 0, "产品首页开关"); // controller/src/admin/marproduct.cpp:626
-        reg_raw("", "/admin/updateproductstore", admin_islogin, nullptr, admin_updateproductstore, nullptr, 0, 0, 0, "产品精品开关"); // controller/src/admin/marproduct.cpp:647
-        reg_raw("", "/admin/updateproductview", admin_islogin, nullptr, admin_updateproductview, nullptr, 0, 0, 0, "产品展示开关"); // controller/src/admin/marproduct.cpp:667
-        reg_raw("", "/admin/updateproductsort", admin_islogin, nullptr, admin_updateproductsort, nullptr, 0, 0, 0, "产品排序值"); // controller/src/admin/marproduct.cpp:687
+        reg_raw("", "/admin/listproduct", admin_islogin, nullptr, admin_listproduct, nullptr, 0, 0, 0, "产品列表"); // controller/src/admin/marproduct.cpp:439
+        reg_raw("", "/admin/marproductattach", admin_islogin, nullptr, admin_marproductattach, nullptr, 0, 0, 0, "产品附件查看"); // controller/src/admin/marproduct.cpp:519
+        reg_raw("", "/admin/deleteproduct", admin_islogin, nullptr, admin_deleteproduct, nullptr, 0, 0, 0, "删除产品跳转"); // controller/src/admin/marproduct.cpp:600
+        reg_raw("", "/admin/deleteproductajax", admin_islogin, nullptr, admin_deleteproductajax, nullptr, 0, 0, 0, "删除产品AJAX"); // controller/src/admin/marproduct.cpp:618
+        reg_raw("", "/admin/updateproducthome", admin_islogin, nullptr, admin_updateproducthome, nullptr, 0, 0, 0, "产品首页开关"); // controller/src/admin/marproduct.cpp:637
+        reg_raw("", "/admin/updateproductstore", admin_islogin, nullptr, admin_updateproductstore, nullptr, 0, 0, 0, "产品精品开关"); // controller/src/admin/marproduct.cpp:658
+        reg_raw("", "/admin/updateproductview", admin_islogin, nullptr, admin_updateproductview, nullptr, 0, 0, 0, "产品展示开关"); // controller/src/admin/marproduct.cpp:678
+        reg_raw("", "/admin/updateproductsort", admin_islogin, nullptr, admin_updateproductsort, nullptr, 0, 0, 0, "产品排序值"); // controller/src/admin/marproduct.cpp:698
         reg_raw("", "/admin/menu", nullptr, nullptr, admin_menu, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:12
         reg_raw("", "/admin/vuetest", nullptr, nullptr, admin_vuetest, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:21
         reg_raw("", "/admin/dashboard", nullptr, nullptr, admin_dashboard, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:30
@@ -257,9 +257,9 @@ namespace http
         reg_raw("", "/admin/edittopicsideblockpick", admin_isloginjson, nullptr, admin_edittopicsideblockpick, nullptr, 0, 0, 0, ""); // controller/src/admin/topics.cpp:728
         reg_raw("", "/admin/edittopicsideblockpost", admin_isloginjson, nullptr, admin_edittopicsideblockpost, nullptr, 0, 0, 0, ""); // controller/src/admin/topics.cpp:796
         reg_raw("", "/api/departments/addpost", nullptr, nullptr, pxapidepartmentsaddpost, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:12
-        reg_raw("", "/api/departments/editpost", nullptr, nullptr, pxapidepartmentseditpost, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:54
-        reg_raw("", "/api/departments/list", nullptr, nullptr, pxapidepartmentslist, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:106
-        reg_raw("", "/api/departments/deletedep", nullptr, nullptr, pxapipagesdepartlist, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:149
+        reg_raw("", "/api/departments/editpost", nullptr, nullptr, pxapidepartmentseditpost, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:60
+        reg_raw("", "/api/departments/list", nullptr, nullptr, pxapidepartmentslist, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:118
+        reg_raw("", "/api/departments/deletedep", nullptr, nullptr, pxapipagesdepartlist, nullptr, 0, 0, 0, ""); // controller/src/apicrudtest.cpp:161
         reg_raw("", "/api/dev/hostcors", nullptr, nullptr, api_dev_hostcors, nullptr, 0, 0, 0, ""); // controller/src/devcors.cpp:11
         reg_raw("", "/github/bind", admin_islogin, nullptr, github_bind, nullptr, 0, 0, 0, ""); // controller/src/github/github_bind.cpp:26
         reg_raw("", "/github/callback", admin_islogin, nullptr, github_callback, nullptr, 0, 0, 0, ""); // controller/src/github/github_callback.cpp:25
@@ -410,11 +410,11 @@ namespace http
         reg_raw("", "/testweixinpay", nullptr, nullptr, test_weixinpay, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:236
         reg_raw("", "/testweixinnative", nullptr, nullptr, test_weixin_native, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:291
         reg_raw("", "/xcxgetphone", nullptr, nullptr, test_xcxgetphone, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:452
-        reg_raw("", "/testweixin_order_new", nullptr, nullptr, test_weixin_order_new, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:614
-        reg_raw("", "/testweixin_order_list", nullptr, nullptr, test_weixin_order_list, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:699
-        reg_raw("", "/testweixin_order_detail", nullptr, nullptr, test_weixin_order_detail, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:707
-        reg_raw("", "/testweixin_refund", nullptr, nullptr, test_weixin_refund, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:731
-        reg_raw("", "/testweixin_refund_query", nullptr, nullptr, test_weixin_refund_query, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:798
+        reg_raw("", "/testweixin_order_new", nullptr, nullptr, test_weixin_order_new, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:631
+        reg_raw("", "/testweixin_order_list", nullptr, nullptr, test_weixin_order_list, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:716
+        reg_raw("", "/testweixin_order_detail", nullptr, nullptr, test_weixin_order_detail, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:724
+        reg_raw("", "/testweixin_refund", nullptr, nullptr, test_weixin_refund, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:748
+        reg_raw("", "/testweixin_refund_query", nullptr, nullptr, test_weixin_refund_query, nullptr, 0, 0, 0, ""); // controller/src/test_weixin.cpp:815
         reg_raw("", "/testwxpaynative", nullptr, nullptr, test_wxpay_native, nullptr, 0, 0, 0, ""); // controller/src/test_wxpay.cpp:242
         reg_raw("", "/testwxpayjsapi", nullptr, nullptr, test_wxpay_jsapi, nullptr, 0, 0, 0, ""); // controller/src/test_wxpay.cpp:339
         reg_raw("", "/testwxpayapp", nullptr, nullptr, test_wxpay_app, nullptr, 0, 0, 0, ""); // controller/src/test_wxpay.cpp:417
@@ -505,8 +505,8 @@ namespace http
         reg_raw("", "/tformpost", nullptr, nullptr, testurlencoded, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:10
         reg_raw("", "/tfilepost", nullptr, nullptr, testformmultipart, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:38
         reg_raw("", "/tjsonpost", nullptr, nullptr, testformjsonpost, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:77
-        reg_raw("", "/txmlupload", nullptr, nullptr, testformxmlpost, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:104
-        reg_raw("", "/addpostfile", nullptr, nullptr, testuploadpostfile, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:125
+        reg_raw("", "/txmlupload", nullptr, nullptr, testformxmlpost, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:109
+        reg_raw("", "/addpostfile", nullptr, nullptr, testuploadpostfile, nullptr, 0, 0, 0, ""); // controller/src/testformpost.cpp:130
         reg_raw("", "/hellobusy", nullptr, nullptr, testhellobusy, nullptr, 0, 0, 0, ""); // controller/src/testhello.cpp:12
         reg_raw("", "/testhttpclient1", nullptr, nullptr, testhttpclient_get_body, nullptr, 0, 0, 0, ""); // controller/src/testhttpclient.cpp:7
         reg_raw("", "/testhttpclient3", nullptr, nullptr, testhttpclient_get_timebody, nullptr, 0, 0, 0, ""); // controller/src/testhttpclient.cpp:22

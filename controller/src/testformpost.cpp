@@ -82,9 +82,14 @@ std::string testformjsonpost(std::shared_ptr<httppeer> peer)
 
     try
     {
+        obj_val body;
+        if (client.is_postjson())
+        {
+            body.from_json(client.rawcontent);
+        }
         client << "<p>--------------</p>";
-        client << "<p>firstName:" << client.json["firstName"] << "</p>";
-        client << "<p>lastName:" << client.json["lastName"] << "</p>";
+        client << "<p>firstName:" << body["firstName"] << "</p>";
+        client << "<p>lastName:" << body["lastName"] << "</p>";
 
         client << "<p>--------------</p>";
         client << "<p>rawcontent:" << client.rawcontent << "</p>";

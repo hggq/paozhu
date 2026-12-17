@@ -26,7 +26,10 @@ namespace http
 constexpr size_t JSON_MAX_DEPTH = 64;
 constexpr size_t JSON_MAX_STRING_LENGTH = 1024 * 1024;
 constexpr size_t JSON_MAX_ARRAY_ELEMENTS = 65536;
-constexpr size_t JSON_MAX_OBJECT_MEMBERS = 65536;
+// 查重是纯线性扫描, 单对象成本 = n(n+1)/2 次键比较, 上限直接封顶平方面:
+// 4096 → ≤8.4M 次比较/对象。合法面核对过: webpdf cw_uni (子集字体 ≤2k 码位)、
+// API 对象、session、ORM 反射都够; 65536 那种"很多 key 的 object"不是合法业务形态。
+constexpr size_t JSON_MAX_OBJECT_MEMBERS = 4096;
 constexpr size_t JSON_MAX_SIZE = 10 * 1024 * 1024;
 
 class json_parse_error : public std::runtime_error

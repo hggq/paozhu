@@ -737,7 +737,16 @@ FontInfo webpdf::_loadjsonfont(const std::string& path) {
     FontInfo font;
     std::string json_str = _read_file(path);
     http::obj_val obj;
-    obj.from_json(json_str);
+    // 文件缺失/为空/损坏都会抛 json_parse_error，这里兜住返回空 FontInfo，
+    // 不让一枚坏度量文件沿注册链上抛打断整个 PDF 生成。
+    try
+    {
+        obj.from_json(json_str);
+    }
+    catch (const std::exception&)
+    {
+        return font;
+    }
 
     font.type = obj["type"].to_string();
     font.name = obj["name"].to_string();
