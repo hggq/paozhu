@@ -1375,46 +1375,26 @@ std::string to_hexstring(unsigned long long soucr)
 
 std::string stringunicode_to_utf8(std::string &source)
 {
+    // 严格 hex 校验：与 jsonstring_to_utf8 的 hex4 一致
+    auto hex1 = [](unsigned char h) -> int {
+        if (h >= '0' && h <= '9') return h - '0';
+        if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+        if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+        return -1;
+    };
+
     unsigned int pos   = 0;
-    unsigned char c[2] = {0x00};
     unsigned char zi   = 0;
     std::string obj;
-    for (; pos < source.size(); pos++)
+    obj.reserve(source.size() / 2);
+
+    for (; pos + 1 < source.size(); pos += 2)
     {
-        if (pos >= source.size())
-            break;
-        zi = (unsigned char)source[pos];
-        pos += 1;
-        if (zi > 0x60)
-        {
-            c[1] = zi - 'a' + 10;
-        }
-        else if (zi > 0x40)
-        {
-            c[1] = zi - 'A' + 10;
-        }
-        else
-        {
-            c[1] = zi - '0';
-        }
-        if (pos >= source.size())
-            break;
-        zi = (unsigned char)source[pos];
-
-        if (zi > 0x60)
-        {
-            c[0] = zi - 'a' + 10;
-        }
-        else if (zi > 0x40)
-        {
-            c[0] = zi - 'A' + 10;
-        }
-        else
-        {
-            c[0] = zi - '0';
-        }
-
-        zi = c[1] << 4 | c[0];
+        int hi = hex1((unsigned char)source[pos]);
+        int lo = hex1((unsigned char)source[pos + 1]);
+        if (hi < 0 || lo < 0)
+            continue;  // 非法 hex 跳过
+        zi = (unsigned char)((hi << 4) | lo);
         obj.push_back(zi);
     }
     return unicode_to_utf8(obj);
