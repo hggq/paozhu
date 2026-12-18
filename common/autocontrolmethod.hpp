@@ -203,34 +203,34 @@ namespace http
         reg_raw("", "/admin/updatebrandsort", admin_isloginjson, nullptr, admin_updatebrandsort, nullptr, 0, 0, 0, ""); // controller/src/admin/marbrand.cpp:134
         reg_raw("", "/admin/marhome", admin_islogin, nullptr, admin_marhome, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:10
         reg_raw("", "/admin/edithomeblockpic", admin_islogin, nullptr, admin_edithomeblockpic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:38
-        reg_raw("", "/admin/updatehomeblocksort", admin_islogin, nullptr, admin_updatehomeblocksort, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:65
-        reg_raw("", "/admin/addhomepic", admin_islogin, nullptr, admin_addhomepic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:88
-        reg_raw("", "/admin/addhometext", admin_islogin, nullptr, admin_addhometext, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:95
-        reg_raw("", "/admin/addhometopic", admin_islogin, nullptr, admin_addhometopic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:101
-        reg_raw("", "/admin/addhomecontent", admin_islogin, nullptr, admin_addhomecontent, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:124
-        reg_raw("", "/admin/edithomeblockcontent", admin_islogin, nullptr, admin_edithomeblockcontent, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:147
-        reg_raw("", "/admin/edithomeblocktopic", admin_islogin, nullptr, admin_edithomeblocktopic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:197
-        reg_raw("", "/admin/edithomeblockpost", admin_islogin, nullptr, admin_edithomeblockpost, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:246
-        reg_raw("", "/admin/addhomeblockpost", admin_islogin, nullptr, admin_addhomeblockpost, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:295
-        reg_raw("", "/admin/addhomehot", admin_islogin, nullptr, admin_addhomehot, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:347
-        reg_raw("", "/admin/edithomeblockhot", admin_islogin, nullptr, admin_edithomeblockhot, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:370
-        reg_raw("", "/admin/edithomeblocktext", admin_islogin, nullptr, admin_edithomeblocktext, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:420
-        reg_raw("", "/admin/deletehomeblock", admin_islogin, nullptr, admin_deletehomeblock, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:440
-        reg_raw("", "/admin/homedesign", admin_islogin, nullptr, admin_homedesign, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:464
-        reg_raw("", "/admin/edithomeblockmulit", admin_islogin, nullptr, admin_edithomeblockmulit, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:470
+        reg_raw("", "/admin/updatehomeblocksort", admin_islogin, nullptr, admin_updatehomeblocksort, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:66
+        reg_raw("", "/admin/addhomepic", admin_islogin, nullptr, admin_addhomepic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:89
+        reg_raw("", "/admin/addhometext", admin_islogin, nullptr, admin_addhometext, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:96
+        reg_raw("", "/admin/addhometopic", admin_islogin, nullptr, admin_addhometopic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:102
+        reg_raw("", "/admin/addhomecontent", admin_islogin, nullptr, admin_addhomecontent, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:125
+        reg_raw("", "/admin/edithomeblockcontent", admin_islogin, nullptr, admin_edithomeblockcontent, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:148
+        reg_raw("", "/admin/edithomeblocktopic", admin_islogin, nullptr, admin_edithomeblocktopic, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:198
+        reg_raw("", "/admin/edithomeblockpost", admin_islogin, nullptr, admin_edithomeblockpost, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:247
+        reg_raw("", "/admin/addhomeblockpost", admin_islogin, nullptr, admin_addhomeblockpost, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:296
+        reg_raw("", "/admin/addhomehot", admin_islogin, nullptr, admin_addhomehot, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:348
+        reg_raw("", "/admin/edithomeblockhot", admin_islogin, nullptr, admin_edithomeblockhot, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:371
+        reg_raw("", "/admin/edithomeblocktext", admin_islogin, nullptr, admin_edithomeblocktext, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:421
+        reg_raw("", "/admin/deletehomeblock", admin_islogin, nullptr, admin_deletehomeblock, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:441
+        reg_raw("", "/admin/homedesign", admin_islogin, nullptr, admin_homedesign, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:465
+        reg_raw("", "/admin/edithomeblockmulit", admin_islogin, nullptr, admin_edithomeblockmulit, nullptr, 0, 0, 0, ""); // controller/src/admin/marhome.cpp:471
         reg_raw("", "/admin/addproduct", admin_islogin, nullptr, admin_addproduct, nullptr, 64, 0, 0, "新增产品表单"); // controller/src/admin/marproduct.cpp:14
         reg_raw("", "/admin/addproductpost", admin_islogin, nullptr, admin_addproductpost, nullptr, 128, 0, 0, "新增产品保存"); // controller/src/admin/marproduct.cpp:79
         reg_raw("", "/admin/editproductpost", admin_islogin, nullptr, admin_editproductpost, nullptr, 256, 0, 0, "修改产品保存"); // controller/src/admin/marproduct.cpp:180
         reg_raw("", "/admin/getcategorytopproduct", admin_islogin, nullptr, admin_getcategorytopproduct, nullptr, 0, 0, 0, "取同级分类"); // controller/src/admin/marproduct.cpp:280
         reg_raw("", "/admin/editproduct", admin_islogin, nullptr, admin_editproduct, nullptr, 512, 0, 0, "修改产品表单"); // controller/src/admin/marproduct.cpp:342
-        reg_raw("", "/admin/listproduct", admin_islogin, nullptr, admin_listproduct, nullptr, 0, 0, 0, "产品列表"); // controller/src/admin/marproduct.cpp:439
-        reg_raw("", "/admin/marproductattach", admin_islogin, nullptr, admin_marproductattach, nullptr, 0, 0, 0, "产品附件查看"); // controller/src/admin/marproduct.cpp:519
-        reg_raw("", "/admin/deleteproduct", admin_islogin, nullptr, admin_deleteproduct, nullptr, 0, 0, 0, "删除产品跳转"); // controller/src/admin/marproduct.cpp:600
-        reg_raw("", "/admin/deleteproductajax", admin_islogin, nullptr, admin_deleteproductajax, nullptr, 0, 0, 0, "删除产品AJAX"); // controller/src/admin/marproduct.cpp:618
-        reg_raw("", "/admin/updateproducthome", admin_islogin, nullptr, admin_updateproducthome, nullptr, 0, 0, 0, "产品首页开关"); // controller/src/admin/marproduct.cpp:637
-        reg_raw("", "/admin/updateproductstore", admin_islogin, nullptr, admin_updateproductstore, nullptr, 0, 0, 0, "产品精品开关"); // controller/src/admin/marproduct.cpp:658
-        reg_raw("", "/admin/updateproductview", admin_islogin, nullptr, admin_updateproductview, nullptr, 0, 0, 0, "产品展示开关"); // controller/src/admin/marproduct.cpp:678
-        reg_raw("", "/admin/updateproductsort", admin_islogin, nullptr, admin_updateproductsort, nullptr, 0, 0, 0, "产品排序值"); // controller/src/admin/marproduct.cpp:698
+        reg_raw("", "/admin/listproduct", admin_islogin, nullptr, admin_listproduct, nullptr, 0, 0, 0, "产品列表"); // controller/src/admin/marproduct.cpp:440
+        reg_raw("", "/admin/marproductattach", admin_islogin, nullptr, admin_marproductattach, nullptr, 0, 0, 0, "产品附件查看"); // controller/src/admin/marproduct.cpp:520
+        reg_raw("", "/admin/deleteproduct", admin_islogin, nullptr, admin_deleteproduct, nullptr, 0, 0, 0, "删除产品跳转"); // controller/src/admin/marproduct.cpp:601
+        reg_raw("", "/admin/deleteproductajax", admin_islogin, nullptr, admin_deleteproductajax, nullptr, 0, 0, 0, "删除产品AJAX"); // controller/src/admin/marproduct.cpp:619
+        reg_raw("", "/admin/updateproducthome", admin_islogin, nullptr, admin_updateproducthome, nullptr, 0, 0, 0, "产品首页开关"); // controller/src/admin/marproduct.cpp:638
+        reg_raw("", "/admin/updateproductstore", admin_islogin, nullptr, admin_updateproductstore, nullptr, 0, 0, 0, "产品精品开关"); // controller/src/admin/marproduct.cpp:659
+        reg_raw("", "/admin/updateproductview", admin_islogin, nullptr, admin_updateproductview, nullptr, 0, 0, 0, "产品展示开关"); // controller/src/admin/marproduct.cpp:679
+        reg_raw("", "/admin/updateproductsort", admin_islogin, nullptr, admin_updateproductsort, nullptr, 0, 0, 0, "产品排序值"); // controller/src/admin/marproduct.cpp:699
         reg_raw("", "/admin/menu", nullptr, nullptr, admin_menu, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:12
         reg_raw("", "/admin/vuetest", nullptr, nullptr, admin_vuetest, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:21
         reg_raw("", "/admin/dashboard", nullptr, nullptr, admin_dashboard, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:30

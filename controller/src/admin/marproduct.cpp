@@ -367,13 +367,14 @@ std::string admin_editproduct(std::shared_ptr<httppeer> peer)
     client.val["proimglist"].set_array();
     client.val["profilelist"].set_array();
 
-    // 空列 = 没配图/没附件，正常形态而非坏 JSON：from_json 对空输入抛
+    // 空列/纯空白列 = 没配图/没附件，正常形态而非坏 JSON：from_json 对两者都抛
     // json_parse_error，本文件无 try/catch，裸调用会被 router 转成 fail_500。
-    if (pro.data.listimg.size() > 0)
+    // 判据与 request.cpp from_json 的前导空白集(空格/tab/CR/LF)一致。
+    if (pro.data.listimg.find_first_not_of(" \t\r\n") != std::string::npos)
     {
         client.val["proimglist"].from_json(pro.data.listimg);
     }
-    if (pro.data.attatchfiles.size() > 0)
+    if (pro.data.attatchfiles.find_first_not_of(" \t\r\n") != std::string::npos)
     {
         client.val["profilelist"].from_json(pro.data.attatchfiles);
     }
@@ -585,7 +586,7 @@ std::string admin_marproductattach(std::shared_ptr<httppeer> peer)
             tempa["pid"]   = item.pid;
             tempa["cname"] = categorykv[item.smallid];
             tempa["profilelist"].clear();
-            if (item.attatchfiles.size() > 0)
+            if (item.attatchfiles.find_first_not_of(" \t\r\n") != std::string::npos)
             {
                 tempa["profilelist"].from_json(item.attatchfiles);
             }

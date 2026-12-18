@@ -2096,8 +2096,8 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
     if (level >= JSON_MAX_DEPTH)
         throw json_parse_error("JSON nested depth exceeded");
     // 重复键取最后一个值(与 JS/Python/Go 一致), 成员位置停在首次出现处
-    // 查重纯线性 + 零额外对象: 常见对象只有几个键, 任何每对象分配(含空哈希表节点池)
-    // 都比几次比较贵。平方面由 JSON_MAX_OBJECT_MEMBERS 封顶: 单对象查重成本 ≤ cap²/2。
+    // 平方面封顶 ≤512²/2≈0.13M 次比较/对象, 之后的成员直接按新键追加, 成本线性。
+    // 超过 512 后重复键不再 last-wins 而是双条目, 大对象属"业务自己清楚"形态。
     offset++;
     while (offset < json_val.size())
     {
@@ -2125,12 +2125,15 @@ static int JSON_OBJ(const std::string &json_val, obj_t &obj, unsigned int &offse
         from_json_internal(json_val, val, offset, level + 1);
 
         std::size_t dup_pos = obj._data.size();
-        for (std::size_t i = 0; i < obj._data.size(); i++)
+        if (obj._data.size() < 512)
         {
-            if (obj._data[i].first == key)
+            for (std::size_t i = 0; i < obj._data.size(); i++)
             {
-                dup_pos = i;
-                break;
+                if (obj._data[i].first == key)
+                {
+                    dup_pos = i;
+                    break;
+                }
             }
         }
         if (dup_pos == obj._data.size())

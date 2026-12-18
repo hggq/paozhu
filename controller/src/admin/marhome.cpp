@@ -52,7 +52,8 @@ std::string admin_edithomeblockpic(std::shared_ptr<httppeer> peer)
 
         client.val["infotopimgs"].set_array();
 
-        if (homeblock.data.jsonconfig.size() > 0)
+        // 空列/纯空白列不裸调 from_json：会抛 json_parse_error 转 fail_500，判据同 from_json 前导空白集
+        if (homeblock.data.jsonconfig.find_first_not_of(" \t\r\n") != std::string::npos)
         {
             client.val["infotopimgs"].from_json(homeblock.data.jsonconfig);
         }
