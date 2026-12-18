@@ -2614,8 +2614,7 @@ static void append_json_escaped(std::string &result, std::string_view src)
         }
         else if (c >= 0xF0 && c < 0xF8)
         {
-            unsigned char b1, b2, b3, b4, cp[2], temp;
-            unsigned int out = 0, untext = 0;
+            unsigned char b1, b2, b3, b4;
             if ((i + 3) >= text_length)
             {
                 result.push_back(c);
@@ -2633,59 +2632,24 @@ static void append_json_escaped(std::string &result, std::string_view src)
                 }
                 else
                 {
-                    result.push_back(0x5c);
-                    result.push_back(0x75);
-
-                    unsigned char *pOutput = (unsigned char *)&out;
-                    *pOutput       = (b3 << 6) + (b4 & 0x3F);
-                    *(pOutput + 1) = (b2 << 4) + ((b3 >> 2) & 0x0F);
-                    *(pOutput + 2) = ((b1 << 2) & 0x1C) + ((b2 >> 4) & 0x03);
-                    untext         = (((((out - 0x10000) >> 10) | 0xD800) << 16) | (((out - 0x10000) & 0x3FF) | 0xDC00));
-
-                    pOutput = (unsigned char *)&untext;
-
-                    temp = pOutput[3];
-                    t     = temp & 0xF;
-                    cp[1] = str_[t];
-                    temp  = temp >> 4;
-                    t     = temp & 0xF;
-                    cp[0] = str_[t];
-
-                    result.push_back(cp[0]);
-                    result.push_back(cp[1]);
-
-                    temp = pOutput[2];
-                    t     = temp & 0xF;
-                    cp[1] = str_[t];
-                    temp  = temp >> 4;
-                    t     = temp & 0xF;
-                    cp[0] = str_[t];
-
-                    result.push_back(cp[0]);
-                    result.push_back(cp[1]);
+                    // 纯算术拆代理对, 不再经整型取地址按字节写读(原写法依赖宿主小端)
+                    unsigned int code = ((b1 & 0x07) << 18) | ((b2 & 0x3F) << 12) | ((b3 & 0x3F) << 6) | (b4 & 0x3F);
+                    unsigned int big_char = 0xD800 + ((code - 0x10000) >> 10);
+                    unsigned int low_char = 0xDC00 + ((code - 0x10000) & 0x3FF);
 
                     result.push_back(0x5c);
                     result.push_back(0x75);
+                    result.push_back(str_[(big_char >> 12) & 0x0F]);
+                    result.push_back(str_[(big_char >> 8) & 0x0F]);
+                    result.push_back(str_[(big_char >> 4) & 0x0F]);
+                    result.push_back(str_[big_char & 0x0F]);
 
-                    temp = pOutput[1];
-                    t     = temp & 0xF;
-                    cp[1] = str_[t];
-                    temp  = temp >> 4;
-                    t     = temp & 0xF;
-                    cp[0] = str_[t];
-
-                    result.push_back(cp[0]);
-                    result.push_back(cp[1]);
-
-                    temp = pOutput[0];
-                    t     = temp & 0xF;
-                    cp[1] = str_[t];
-                    temp  = temp >> 4;
-                    t     = temp & 0xF;
-                    cp[0] = str_[t];
-
-                    result.push_back(cp[0]);
-                    result.push_back(cp[1]);
+                    result.push_back(0x5c);
+                    result.push_back(0x75);
+                    result.push_back(str_[(low_char >> 12) & 0x0F]);
+                    result.push_back(str_[(low_char >> 8) & 0x0F]);
+                    result.push_back(str_[(low_char >> 4) & 0x0F]);
+                    result.push_back(str_[low_char & 0x0F]);
 
                     i += 3;
                 }

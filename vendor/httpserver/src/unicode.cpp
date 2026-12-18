@@ -99,25 +99,38 @@ std::string unicode_to_utf8(std::string &source)
         {
             if (pos + 2 >= source.size())
                 break;
+            // 低位码元绝对落点: lead+2..lead+3 (进分支时 pos 已停在 lead 末字节)
+            unsigned int trail_pos = pos + 1;
             if (isbig)
             {
-                low_char = ((unsigned char)source[pos + 1]) << 8 | (unsigned char)source[pos + 2];
+                low_char = ((unsigned char)source[trail_pos]) << 8 | (unsigned char)source[trail_pos + 1];
             }
             else
             {
-                low_char = ((unsigned char)source[pos + 2]) << 8 | (unsigned char)source[pos + 1];
+                low_char = ((unsigned char)source[trail_pos + 1]) << 8 | (unsigned char)source[trail_pos];
             }
-            pos += 2;
-            code = 0x10000 | ((big_char xor 0xD800) << 10) | (low_char xor 0xDC00);
-            c[3] = (code & 0x3F) | 0x80;
-            c[2] = ((code >> 6) & 0x3F) | 0x80;
-            c[1] = ((code >> 12) & 0x3F) | 0x80;
-            c[0] = ((code >> 18) & 0x07) | 0xF0;
-            // c[4]='\0';
-            obj.push_back(c[0]);
-            obj.push_back(c[1]);
-            obj.push_back(c[2]);
-            obj.push_back(c[3]);
+            if (low_char >= 0xDC00 && low_char <= 0xDFFF)
+            {
+                // 合法代理对: 消费 lead+trail 共 4 字节, 循环尾 pos++ 落在下一码元首字节
+                pos += 2;
+                code = 0x10000 | ((big_char - 0xD800) << 10) | (low_char - 0xDC00);
+                c[3] = (code & 0x3F) | 0x80;
+                c[2] = ((code >> 6) & 0x3F) | 0x80;
+                c[1] = ((code >> 12) & 0x3F) | 0x80;
+                c[0] = ((code >> 18) & 0x07) | 0xF0;
+                // c[4]='\0';
+                obj.push_back(c[0]);
+                obj.push_back(c[1]);
+                obj.push_back(c[2]);
+                obj.push_back(c[3]);
+            }
+            else
+            {
+                // 高位后非低位代理: 出 U+FFFD, 只消费 lead 2 字节, 低位码元下轮独立解码
+                obj.push_back('\xEF');
+                obj.push_back('\xBF');
+                obj.push_back('\xBD');
+            }
         }
     }
     return obj;
@@ -208,7 +221,7 @@ std::string utf8_to_unicode(std::string &source)
             c[3] = (unsigned char)source[pos + 3];
             pos += 3;
 
-            c[0] = c[0] & 0x0F;
+            c[0] = c[0] & 0x07;
             c[1] = c[1] & 0x3F;
             c[2] = c[2] & 0x3F;
             c[3] = c[3] & 0x3F;
@@ -352,7 +365,7 @@ std::string utf8_to_unicodestring(std::string &source)
             c[3] = (unsigned char)source[pos + 3];
             pos += 3;
 
-            c[0] = c[0] & 0x0F;
+            c[0] = c[0] & 0x07;
             c[1] = c[1] & 0x3F;
             c[2] = c[2] & 0x3F;
             c[3] = c[3] & 0x3F;
@@ -736,7 +749,7 @@ std::string utf8_to_jsonstring(const std::string &source)
             c[3] = (unsigned char)source[pos + 3];
             pos += 3;
 
-            c[0] = c[0] & 0x0F;
+            c[0] = c[0] & 0x07;
             c[1] = c[1] & 0x3F;
             c[2] = c[2] & 0x3F;
             c[3] = c[3] & 0x3F;
