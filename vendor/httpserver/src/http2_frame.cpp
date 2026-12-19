@@ -428,6 +428,16 @@ static void hpack_put_uint(std::string &out, unsigned int prefix_bits, unsigned 
     out.push_back(static_cast<char>(value));
 }
 
+void hpack_enc_table::emit_size_update(std::string &out)
+{
+    if (!size_update_pending)
+        return;
+    if (pending_size_update < max_size)
+        hpack_put_uint(out, 5, 0x20, pending_size_update);
+    hpack_put_uint(out, 5, 0x20, max_size);
+    size_update_pending = false;
+}
+
 // 字符串字面量：Huffman 标志（恒编码）+ 7-bit 前缀长度 + 编码字节。
 static void hpack_put_string(std::string &out, const std::string &s)
 {

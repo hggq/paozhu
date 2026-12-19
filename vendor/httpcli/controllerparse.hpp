@@ -16,6 +16,7 @@
 #include <iostream>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <sstream>
 #include <algorithm>
 #include <filesystem>
@@ -119,17 +120,10 @@ class controllerparse
             int n = ftell(fp);
             fseek(fp, 0, SEEK_SET);
 
-            readcontent.resize(2048);
-            if (n < 2048)
+            if (n > 0)
             {
-
-                auto nread = fread(&readcontent[0], 1, n, fp);
-                readcontent.resize(nread);
-            }
-            else
-            {
-                auto nread = fread(&readcontent[0], 1, 2048, fp);
-                readcontent.resize(nread);
+                readcontent.resize(n);
+                readcontent.resize(fread(readcontent.data(), 1, readcontent.size(), fp));
             }
             fclose(fp);
         }
@@ -168,25 +162,29 @@ class controllerparse
         }
 
         compilercontent.clear();
-        // 检查有没有httpclient.h
-        // check controller file is include httpclient.h in
-        endpos = readcontent.find("\"httpclient.h\"");
-        if (endpos != std::string::npos)
+        std::string_view lines(readcontent);
+        while (!lines.empty())
         {
-            endpos -= 1;
-            for (int n = endpos; n > 0; n--)
+            auto line = lines.substr(0, lines.find('\n'));
+            lines.remove_prefix(std::min(lines.size(), line.size() + 1));
+            auto pos = line.find_first_not_of(" \t");
+            if (pos == line.npos || line[pos] != '#')
+                continue;
+            pos = line.find_first_not_of(" \t", pos + 1);
+            if (pos == line.npos || line.substr(pos, 7) != "include")
+                continue;
+            pos = line.find_first_not_of(" \t", pos + 7);
+            if (pos == line.npos)
+                continue;
+            line.remove_prefix(pos);
+            if (line.starts_with("\"httpclient.h\"") || line.starts_with("<httpclient.h>") ||
+                line.starts_with("\"http2client.h\"") || line.starts_with("<http2client.h>"))
             {
-                if (readcontent[n] == 0x20)
-                {
-                    endpos--;
-                    continue;
-                }
+                compilercontent.append(" vendor/httpserver/src/httpclient.cpp"
+                                       " vendor/httpserver/src/http2_pool.cpp"
+                                       " vendor/httpserver/src/http2_connection.cpp"
+                                       " vendor/httpserver/src/http2_wire.cpp ");
                 break;
-            }
-            // edulcni
-            if (readcontent[endpos] == 'e' && readcontent[endpos - 1] == 'd' && readcontent[endpos - 2] == 'u' && readcontent[endpos - 3] == 'l' && readcontent[endpos - 4] == 'c' && readcontent[endpos - 5] == 'n' && readcontent[endpos - 6] == 'i')
-            {
-                compilercontent.append(" vendor/httpserver/src/httpclient.cpp ");
             }
         }
         readcontent.clear();

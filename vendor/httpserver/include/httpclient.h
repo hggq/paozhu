@@ -10,6 +10,7 @@
 #include <list>
 #include <map>
 #include <sstream>
+#include <stop_token>
 #include <functional>
 #include <asio.hpp>
 #include <asio/ssl.hpp>
@@ -17,9 +18,12 @@
 #include "datetime.h"
 #include "cookie.h"
 #include "request.h"
+#include "http2_pool.h"
 
 namespace http
 {
+class client_stream;
+
 struct upload_file
 {
     std::string name;
@@ -93,6 +97,20 @@ class client : public std::enable_shared_from_this<client>
     client &data_type(std::string);
     client &send();
     asio::awaitable<void> async_send();
+    client &use_h2() { return select_protocol(protocol_policy::h2); }
+    client &use_http2_first() { return select_protocol(protocol_policy::http2_first); }
+    client &use_h2c() { return select_protocol(protocol_policy::h2c); }
+    client &use_http1_first() { return select_protocol(protocol_policy::http1_first); }
+    client &use_http1() { return select_protocol(protocol_policy::http1); }
+    protocol alpn_protocol() const noexcept { return alpn_; }
+    protocol negotiated_protocol() const noexcept { return negotiated_; }
+    client_stream create_stream() const;
+    bool http2_independent = false;
+    bool http2_retry = true;
+    std::size_t http2_max_connections = 2;
+    std::size_t http2_max_streams = 100;
+    std::size_t http2_max_buffer = 16 * 1024 * 1024;
+    std::stop_token http2_stop;
 
     client &send_data();
     client &send_ssl_data();
@@ -156,7 +174,6 @@ class client : public std::enable_shared_from_this<client>
     bool init_https_sock();
 
     asio::awaitable<bool> async_init_http_sock();
-    asio::awaitable<bool> async_init_https_sock();
     asio::awaitable<void> async_send_data();
     asio::awaitable<void> async_send_ssl_data();
     bool parse();
@@ -286,6 +303,46 @@ class client : public std::enable_shared_from_this<client>
     //FILE *rawfile = NULL;
     std::unique_ptr<std::FILE, int (*)(FILE *)> rawfile;
     std::mutex lock_close;
+
+  private:
+    protocol_policy policy_ = protocol_policy::http2_first;
+    protocol alpn_ = protocol::none;
+    bool sync_connection_ = false;
+    protocol negotiated_ = protocol::none;
+    std::shared_ptr<h2::session> session_;
+    std::string connected_origin_;
+    client &select_protocol(protocol_policy);
+    bool valid_target();
+    bool allow_http1();
+    template <typename T> T wait_tls(asio::awaitable<T> operation);
+    bool raw_socket_ready();
+    std::shared_ptr<h2::request> transport_request() const;
+    asio::awaitable<void> send_request(std::shared_ptr<client> lifetime);
+    asio::awaitable<void> async_negotiate();
+};
+
+class client_stream
+{
+    friend class client;
+    std::shared_ptr<client> request_;
+    std::stop_source cancellation_;
+    explicit client_stream(std::shared_ptr<client> req)
+        : request_(std::move(req)), page(request_->page), ec(request_->ec), error_msg(request_->error_msg)
+    {
+        request_->http2_stop = cancellation_.get_token();
+    }
+
+  public:
+    client_stream(client_stream &&) noexcept = default;
+    client &request() { return *request_; }
+    client &get(std::string_view path) { return request_->get(path); }
+    client &post(std::string_view path) { return request_->post(path); }
+    asio::awaitable<void> async_send() { return request_->async_send(); }
+    void cancel() noexcept { cancellation_.request_stop(); }
+
+    client::page_t &page;
+    asio::error_code &ec;
+    std::string &error_msg;
 };
 }// namespace http
 #endif// PROJECT_HTTPCLIENT_H
