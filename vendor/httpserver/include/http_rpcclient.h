@@ -1,9 +1,12 @@
 #ifndef HTTP_RPC_CLIENT_H
 #define HTTP_RPC_CLIENT_H
 
+#include <array>
+#include <optional>
 #include <asio.hpp>
 #include <asio/ssl.hpp>
 #include <asio/strand.hpp>
+#include "datetime.h"
 #include "request.h"
 #include "httppeer.h"
 
@@ -35,7 +38,7 @@ struct rpc_page_info_t
 class rpc_client : public std::enable_shared_from_this<rpc_client>
 {
   public:
-    void timeout(unsigned int t) { exptime = t; };
+    void timeout(unsigned int t) { exptime = static_cast<unsigned char>(t > 30 ? 30 : t); };
     unsigned int timeout() { return exptime; };
     void reset_timeout()
     {
@@ -58,11 +61,13 @@ class rpc_client : public std::enable_shared_from_this<rpc_client>
   public:
     rpc_client();
     ~rpc_client();
+    // 清请求参数、类型、正文和响应，保留目标、连接、回调和超时配置。
     void reset();
     void close_connect();
     void set_header(std::string_view name, std::string_view value);
     void set_host(std::string_view name);
     void set_url(std::string_view name);
+    // 同一实例串行使用。异步调用结束前，调用方须持有对象且不得更改请求缓冲区。
     void send();
     void process_headkv();
     asio::awaitable<void> async_send();
@@ -135,7 +140,7 @@ class rpc_client : public std::enable_shared_from_this<rpc_client>
     // [加固] 本响应头部 KV 段的统计，对齐 rpc_parse.cpp 服务端上限：
     // 条数 / 总字节超限即按协议错误断连，防止恶意服务端用海量 / 超长头部把客户端撑爆。
     // read_value 是纯内存 std::string，不像 body 那样 >64KB 落盘，必须显式封顶。
-    // 一次性请求每次都是新 rpc_client（成员默认 0 即可）；run_loop 路径（当前零调用）复用时需 reset。
+    // 每个独立响应开始前由 reset_response 清零。
     unsigned int kv_num         = 0;// 本响应 KV 段条数（上限 CONST_RPC_KV_MAX_ITEMS）
     unsigned long long kv_bytes = 0;// 本响应 KV 段累计字节（上限 CONST_RPC_KV_MAX_BYTES）
 
@@ -156,6 +161,47 @@ class rpc_client : public std::enable_shared_from_this<rpc_client>
 
     std::function<void(std::shared_ptr<rpc_client>)> dur_time_loop_fun                        = nullptr;
     std::function<asio::awaitable<void>(std::shared_ptr<rpc_client>)> async_dur_time_loop_fun = nullptr;
+
+  private:
+    enum class operation
+    {
+        connect,
+        send,
+        encoded
+    };
+    enum class stream_mode
+    {
+        idle,
+        framed,
+        replied,
+        raw
+    };
+    struct transaction;
+    using buffers = std::array<asio::const_buffer, 2>;
+
+    void reset_response();
+    buffers prepare(operation op, bool tls, std::string_view wire);
+    bool exchange(operation op, bool tls, std::string_view wire = {});
+    asio::awaitable<bool> async_exchange(operation op, bool tls, std::string_view wire = {});
+    asio::ip::tcp::socket &create_socket();
+    void connected(asio::ip::tcp::socket &socket);
+    bool has_extra_data();
+    bool begin_raw();
+    void fail();
+
+    stream_mode mode_ = stream_mode::idle;
+    // 裸读和裸写可以配对（如 run_loop 回调写），整帧事务同时独占两端。
+    std::atomic_flag socket_write_lock_ = ATOMIC_FLAG_INIT;
+    std::string connected_host_;
+    unsigned int connected_port_ = 0;
+    std::string request_header_;
+
+    void arm_timeout();
+    void stop_timeout();
+    friend bool expire_rpc(rpc_client &, unsigned int);
+    bool timeout_registered_     = false;
+    std::atomic<bool> timed_out_ = false;
+    std::optional<asio::ip::tcp::socket::native_handle_type> timeout_socket_;
 };
 }// namespace http
 #endif

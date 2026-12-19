@@ -148,11 +148,14 @@ void scan_timeout_list(std::list<std::weak_ptr<T>> &lst, std::mutex &mtx, unsign
                 lst.erase(iter++);
                 continue;
             }
-            if (peer->iserror || peer->iswait_exit)
+            if constexpr (!std::is_same_v<T, rpc_client>)
             {
-                actions.push_back({peer, timeout_action::close_erase});
-                lst.erase(iter++);
-                continue;
+                if (peer->iserror || peer->iswait_exit)
+                {
+                    actions.push_back({peer, timeout_action::close_erase});
+                    lst.erase(iter++);
+                    continue;
+                }
             }
             if constexpr (std::is_same_v<T, websocket_client>)
             {
@@ -182,11 +185,23 @@ void scan_timeout_list(std::list<std::weak_ptr<T>> &lst, std::mutex &mtx, unsign
                     continue;
                 }
             }
-            unsigned int timeout_val = peer->get_timeout();
-            bool expired             = (timeout_val < nowtimeid) && (!GuardZeroTimeout || timeout_val > 0);
-            if (expired)
+            if constexpr (std::is_same_v<T, rpc_client>)
             {
-                peer->iswait_exit = true;
+                // RPC 对象可重连。锁内只打断本次登记的连接，不给锁外队列留下迟到的 close。
+                if (expire_rpc(*peer, nowtimeid))
+                {
+                    iter = lst.erase(iter);
+                    continue;
+                }
+            }
+            else
+            {
+                unsigned int timeout_val = peer->get_timeout();
+                bool expired             = (timeout_val < nowtimeid) && (!GuardZeroTimeout || timeout_val > 0);
+                if (expired)
+                {
+                    peer->iswait_exit = true;
+                }
             }
             ++iter;
         }

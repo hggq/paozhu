@@ -9,38 +9,128 @@
  *
  *
  */
-#include <memory>
-#include <string>
 #include <algorithm>
-#include "server_localvar.h"
+#include <charconv>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
 #include "http_rpcclient.h"
 #include "client_context.h"
-#include "common/cost_define.h"// CONST_RPC_KV_MAX_ITEMS / CONST_RPC_KV_MAX_BYTES
-#include "func.h"
 
 namespace http
 {
-// 去掉 header name / value 里的 CR / LF —— 防止出站 RPC 请求头被注入。
-static inline std::string strip_crlf(std::string s)
+namespace
 {
-    s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return c == '\r' || c == '\n'; }), s.end());
+using tcp = asio::ip::tcp;
+
+// 去掉 header name / value 里的 CR / LF —— 防止出站 RPC 请求头被注入。
+std::string strip_crlf(std::string s)
+{
+    s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c)
+                           { return c == '\r' || c == '\n'; }),
+            s.end());
     return s;
 }
 
-rpc_client::rpc_client() : uprawfile(nullptr, std::fclose), strand_(asio::make_strand(*(get_client_context_obj().ioc))) { iserror = false; }
+// connect 也检查字段宽度，但不编码请求，更不拷贝正文。
+void encode_request(const rpc_client &client, std::string *header)
+{
+    const std::string_view type = client.content_type.empty() ? std::string_view("text/html") : std::string_view(client.content_type);
+    const auto size             = client.content.size();
+    if (client.host.size() > 0xffff || type.size() > 0xffff)
+        throw std::length_error("RPC HOST or type exceeds 16-bit length");
+    if (size > 0xffffffffffULL)
+        throw std::length_error("RPC body exceeds 40-bit length");
+
+    const unsigned int width = size <= 0xffff ? 2 : size <= 0xffffffff ? 4 :
+                                                                         5;
+    // 请求行和空行共 6 字节，HOST、size、type 各有 4 字节键和 4 字节分隔/长度。
+    std::size_t bytes = 6 + 3 * 8 + client.url.size() + client.host.size() + width + type.size();
+    for (const auto &param : client.parameter)
+    {
+        if (param.value.size() > 0xffff)
+            throw std::length_error("RPC parameter exceeds 16-bit length");
+        bytes += param.name.size() + 4 + param.value.size();
+    }
+    if (!header)
+        return;
+
+    header->clear();
+    header->reserve(bytes);
+    auto integer = [header](unsigned long long value, unsigned int n)
+    {
+        while (n > 0)
+            header->push_back(static_cast<char>(value >> (8 * --n)));
+    };
+    auto field = [&](std::string_view name, std::string_view value)
+    {
+        header->append(name).push_back(' ');
+        integer(value.size(), 2);
+        header->append(value).push_back('\n');
+    };
+
+    header->append("rpc ").append(client.url).push_back('\n');
+    field("HOST", client.host);
+    header->append("size ");
+    integer(width, 2);
+    integer(size, width);
+    header->push_back('\n');
+    field("type", type);
+    for (const auto &param : client.parameter)
+        field(param.name, param.value);
+    header->push_back('\n');
+}
+
+void close_sockets(rpc_client &client)
+{
+    asio::error_code ignored;
+    if (client.sslsock)
+        client.sslsock->next_layer().close(ignored);
+    if (client.sock)
+        client.sock->close(ignored);
+}
+
+struct io_guard
+{
+    std::atomic_flag &lock;
+    bool held;
+    io_guard(rpc_client &client, std::atomic_flag &flag) : lock(flag), held(!flag.test_and_set())
+    {
+        if (!held)
+        {
+            client.error_msg = "RPC stream is already in use";
+            client.iserror   = true;
+            client.isfinish  = false;
+        }
+    }
+    ~io_guard()
+    {
+        if (held)
+            lock.clear();
+    }
+};
+}// namespace
+
+rpc_client::rpc_client() : uprawfile(nullptr, std::fclose), strand_(asio::make_strand(*(get_client_context_obj().ioc))) {}
+
 rpc_client::~rpc_client()
 {
-    if (data != nullptr)
-    {
-        std::free(data);
-    }
+    std::free(data);
 }
+
+void rpc_client::reset()
+{
+    parameter.clear();
+    content_type.clear();
+    content.clear();
+    reset_response();
+}
+
 void rpc_client::set_header(std::string_view name, std::string_view value)
 {
-    rpc_parameter_t a;
-    a.name  = strip_crlf(std::string(name));
-    a.value = strip_crlf(std::string(value));
-    parameter.emplace_back(a);
+    parameter.push_back({strip_crlf(std::string(name)), strip_crlf(std::string(value))});
 }
 
 void rpc_client::set_host(std::string_view name)
@@ -48,2784 +138,700 @@ void rpc_client::set_host(std::string_view name)
     host = name;
 }
 
-void rpc_client::close_connect()
-{
-    if (isssl)
-    {
-        if (sslsock)
-        {
-            if (sslsock->lowest_layer().is_open())
-            {
-                sslsock->lowest_layer().cancel(ec);
-                sslsock->lowest_layer().close(ec);
-            }
-        }
-    }
-    else
-    {
-        if (sock && sock->is_open())
-        {
-            sock->close(ec);
-        }
-    }
-}
-
 void rpc_client::set_url(std::string_view name)
 {
-    if (name.size() > 7)
-    {
-        if (name[0] == 'h' && name[1] == 't' && name[2] == 't' && name[3] == 'p' && name[4] == ':' && name[5] == '/' && name[6] == '/')
-        {
-            std::string temp_str;
-            unsigned int i = 7;
-            for (; i < name.size(); i++)
-            {
-                if (name[i] == '/')
-                {
-                    if (temp_str.size() > 0)
-                    {
-                        host = temp_str;
-                    }
-                    temp_str.clear();
-                    break;
-                }
-                else if (name[i] == ':')
-                {
-                    if (temp_str.size() > 0)
-                    {
-                        host = temp_str;
-                    }
-                    temp_str.clear();
-                    port = 0;
-                    for (; i < name.size(); i++)
-                    {
-                        if (name[i] == '/')
-                        {
-                            break;
-                        }
-                        if (name[i] >= '0' && name[i] <= '9')
-                        {
-                            port = port * 10 + (name[i] - '0');
-                        }
-                    }
-                    break;
-                }
-                temp_str.push_back(name[i]);
-            }
-            for (; i < name.size(); i++)
-            {
-                url.push_back(name[i]);
-            }
-        }
-        else if (name[0] == 'h' && name[1] == 't' && name[2] == 't' && name[3] == 'p' && name[4] == 's' && name[5] == ':' && name[6] == '/' && name[7] == '/')
-        {
-            std::string temp_str;
-            unsigned int i = 8;
-            isssl          = true;
-            for (; i < name.size(); i++)
-            {
-                if (name[i] == '/')
-                {
-                    if (temp_str.size() > 0)
-                    {
-                        host = temp_str;
-                    }
-
-                    break;
-                }
-                else if (name[i] == ':')
-                {
-                    if (temp_str.size() > 0)
-                    {
-                        host = temp_str;
-                    }
-
-                    port = 0;
-                    for (; i < name.size(); i++)
-                    {
-                        if (name[i] == '/')
-                        {
-                            break;
-                        }
-                        if (name[i] >= '0' && name[i] <= '9')
-                        {
-                            port = port * 10 + (name[i] - '0');
-                        }
-                    }
-                    break;
-                }
-                temp_str.push_back(name[i]);
-            }
-            for (; i < name.size(); i++)
-            {
-                url.push_back(name[i]);
-            }
-        }
-        else
-        {
-            url = name;
-        }
-    }
-    else
+    const bool tls = name.starts_with("https://");
+    if (!tls && !name.starts_with("http://"))
     {
         url = name;
+        return;
     }
+
+    isssl = tls;
+    port  = 0;
+    name.remove_prefix(tls ? 8 : 7);
+    const auto slash     = name.find('/');
+    const auto authority = name.substr(0, slash);
+    const auto colon     = authority.find(':');
+    host                 = authority.substr(0, colon);
+    if (colon != std::string_view::npos)
+    {
+        const auto text   = authority.substr(colon + 1);
+        const auto end    = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, port);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || port > 65535)
+            host.clear();
+    }
+    url = slash == std::string_view::npos ? std::string_view("/") : name.substr(slash);
 }
-asio::awaitable<void> rpc_client::async_send()
+
+// client_context 持 timeout_mutex 调用。第一拍发布过期标记，第二拍才回收连接。
+bool expire_rpc(rpc_client &client, unsigned int now)
 {
-    std::string send_content;
-    send_content.append("rpc");
-    send_content.push_back(0x20);
-    send_content.append(url);
-    send_content.push_back(0x0A);
-    send_content.append("HOST ");
-
-    // 长度字段只有两字节，超长直接失败，不截断
-    if (host.size() > 0xFFFF)
+    if (!client.timed_out_.load())
     {
-        iserror = true;
-        co_return;
+        const auto deadline = client.get_timeout();
+        if (deadline && deadline < now)
+            client.timed_out_.store(true);
+        return false;
     }
-    unsigned short value_size_h = static_cast<unsigned short>(host.size());
-    unsigned char aa            = value_size_h & 0xFF;
-
-    value_size_h     = value_size_h & 0xFF00;
-    unsigned char bb = value_size_h >> 8;
-    send_content.push_back(bb);
-    send_content.push_back(aa);
-
-    send_content.append(host);
-    send_content.push_back(0x0A);
-
-    send_content.append("size ");
-
-    if (content.size() <= 0xFFFF)
+    if (client.timeout_socket_)
     {
-        send_content.push_back(0x00);
-        send_content.push_back(0x02);
-        unsigned short value_size = static_cast<unsigned short>(content.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x04);
-
-        unsigned int value_size = static_cast<unsigned int>(content.size());
-        unsigned char a;
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x05);
-
-        unsigned long long value_size = content.size();
-        unsigned char a;
-        a = (value_size & 0xFF00000000) >> 32;
-        send_content.push_back(a);
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else
-    {
-        iserror = true;
-        co_return;
-    }
-    send_content.push_back(0x0A);
-
-    send_content.append("type ");
-
-    if (content_type.size() == 0)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x09);
-        send_content.append("text/html");
-    }
-    else
-    {
-        if (content_type.size() > 0xFFFF)
+        // 两端空闲后才可直接 close。后来进入的 prepare / begin_raw 会先看到过期，
+        // 与显式关闭一样，触碰套接字前必须经 stop_timeout 等待同一把锁。
+        if (!client.socket_read_lock.test() && !client.socket_write_lock_.test())
         {
-            send_content.push_back(0x00);
-            send_content.push_back(0x09);
-            send_content.append("text/html");
-            iserror = true;
-            co_return;
+            close_sockets(client);
+            return true;
         }
 
-        unsigned short value_size = static_cast<unsigned short>(content_type.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(content_type);
+        // 在途操作只用原生句柄唤醒，保留登记给操作方清理或下一拍空闲回收。
+        const auto &handle = *client.timeout_socket_;
+        ::shutdown(handle, asio::socket_base::shutdown_both);
+#ifdef _WIN32
+        // shutdown 禁止新的读写，另行取消已提交的重叠 I/O。
+        ::CancelIoEx(reinterpret_cast<HANDLE>(static_cast<SOCKET>(handle)), nullptr);
+#endif
     }
-    send_content.push_back(0x0A);
+    return false;
+}
 
-    for (unsigned int i = 0; i < parameter.size(); i++)
+void rpc_client::arm_timeout()
+{
+    if (!exptime)
+        return;
+    if (timeout_registered_)
     {
-        // 长度字段只有两字节，超长直接失败，不截断
-        if (parameter[i].value.size() > 0xFFFF)
-        {
-            iserror = true;
-            co_return;
-        }
-        send_content.append(parameter[i].name);
-        send_content.push_back(0x20);
-        unsigned short value_size = static_cast<unsigned short>(parameter[i].value.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(parameter[i].value);
-        send_content.push_back(0x0A);
+        // 新事务续期和上一拍的过期判定互斥；已经标记的流不能再发出请求。
+        std::lock_guard lock(get_client_context_obj().timeout_mutex);
+        if (timed_out_.load())
+            throw std::runtime_error("RPC timeout");
+        reset_timeout();
+        return;
     }
-    send_content.push_back(0x0A);
-    send_content.append(content);
 
+    reset_timeout();
+    if (sslsock)
+        timeout_socket_ = sslsock->next_layer().native_handle();
+    else if (sock)
+        timeout_socket_ = sock->native_handle();
+    auto &context = get_client_context_obj();
+    context.add_timeout_list(context.rpc_timeout_lists, shared_from_this());
+    timeout_registered_ = true;
+}
+
+void rpc_client::stop_timeout()
+{
+    if (timeout_registered_)
+    {
+        auto &context = get_client_context_obj();
+        context.remove_timeout_list(context.rpc_timeout_lists, shared_from_this());
+        timeout_registered_ = false;
+    }
+    timeout_socket_.reset();
+    timeout_end.store(0);
+    iswait_exit = timed_out_.exchange(false);
+}
+
+void rpc_client::close_connect()
+{
+    stop_timeout();
+    close_sockets(*this);
+    sslsock.reset();
+    sock.reset();
+    ssl_context.reset();
+    isclose = true;
+    mode_   = stream_mode::idle;
+}
+
+void rpc_client::fail()
+{
+    close_connect();
+    uprawfile.reset();
+    isfinish = false;
+    iserror  = true;
+    if (iswait_exit)
+    {
+        ec        = asio::error::timed_out;
+        error_msg = "RPC timeout";
+    }
+    else if (error_msg.empty())
+        error_msg = "Incomplete RPC response";
+}
+
+bool rpc_client::has_extra_data()
+{
+    if (!sslsock)
+        return sock->available() > 0;
+
+    auto *ssl = sslsock->native_handle();
+    if (SSL_pending(ssl) > 0)
+        return true;
+    // 未处理的 TLS 记录也可能只是控制消息，不据此否定当前响应。
+    // 但在已收帧的流上发下一条请求前，不能把这些记录认作新响应。
+    return mode_ == stream_mode::replied &&
+           (SSL_has_pending(ssl) || BIO_ctrl_pending(SSL_get_rbio(ssl)) || sslsock->next_layer().available());
+}
+
+rpc_client::buffers rpc_client::prepare(operation op, bool tls, std::string_view wire)
+{
+    const bool discard = iserror || iswait_exit || isclose || mode_ == stream_mode::raw || mode_ == stream_mode::framed;
+    reset_response();
+    ec.clear();
+    isssl = tls;
+    if (!port)
+        port = tls ? 443 : 80;
+    if (host.empty())
+        throw std::invalid_argument("Invalid RPC host or port");
+    if (op != operation::encoded)
+        encode_request(*this, op == operation::send ? &request_header_ : nullptr);
+
+    if (timeout_registered_ && !exptime)
+        stop_timeout();
+    if (sock || sslsock)
+    {
+        // 裸读写不提供 RPC 帧边界。只有显式建连或完整事务留下的同源流才可继续。
+        if (discard || iswait_exit || timed_out_.load() || connected_host_ != host || connected_port_ != port ||
+            (tls ? !sslsock || !sslsock->next_layer().is_open() : !sock || !sock->is_open()) || has_extra_data())
+            close_connect();
+    }
+    isclose     = false;
+    iswait_exit = false;
+    mode_       = stream_mode::framed;
+    if (exptime > 30)
+        exptime = 30;
+    if (op == operation::connect)
+    {
+        arm_timeout();
+        return {};
+    }
+    if (op == operation::encoded)
+        return {asio::buffer(wire), asio::const_buffer{}};
+    return {asio::buffer(request_header_), asio::buffer(content)};
+}
+
+tcp::socket &rpc_client::create_socket()
+{
+    if (!isssl)
+    {
+        sock = std::make_shared<tcp::socket>(strand_);
+        return *sock;
+    }
+    ssl_context = std::make_shared<asio::ssl::context>(asio::ssl::context::sslv23);
+    sslsock     = std::make_shared<asio::ssl::stream<tcp::socket>>(strand_, *ssl_context);
+    ssl_context->set_default_verify_paths();
+    SSL_set_tlsext_host_name(sslsock->native_handle(), host.c_str());
+    return sslsock->next_layer();
+}
+
+void rpc_client::connected(tcp::socket &socket)
+{
+    connected_host_ = host;
+    connected_port_ = port;
+    if (timeout_registered_)
+    {
+        // 显式 connect 在解析前登记；Asio 尝试不同端点时可能更换句柄，成功后才能发布。
+        std::lock_guard lock(get_client_context_obj().timeout_mutex);
+        if (timed_out_.load())
+            throw std::runtime_error("RPC connect timeout");
+        timeout_socket_ = socket.native_handle();
+    }
     if (isssl)
     {
-        if (port == 0)
-        {
-            port = 443;
-        }
-        co_await async_ssl_send_data(send_content);
+        socket.set_option(tcp::no_delay(true));
+        ssl_context->set_verify_mode(asio::ssl::verify_peer);
+        ssl_context->set_verify_callback(asio::ssl::host_name_verification(host));
     }
-    else
+}
+
+// 整个请求独占读写两端。所有异常退出（包括协程帧被销毁）都放弃流，不重发请求。
+struct rpc_client::transaction
+{
+    rpc_client &client;
+    io_guard reader;
+    io_guard writer;
+    bool first    = true;
+    bool complete = false;
+
+    explicit transaction(rpc_client &peer) : client(peer), reader(peer, peer.socket_read_lock), writer(peer, peer.socket_write_lock_) {}
+    bool held() const { return reader.held && writer.held; }
+    ~transaction()
     {
-        if (port == 0)
-        {
-            port = 80;
-        }
-        co_await async_send_data(send_content);
+        if (held() && !complete)
+            client.fail();
     }
-    co_return;
+
+    void written(const buffers &request, std::size_t n)
+    {
+        if (!n || n != asio::buffer_size(request))
+            throw std::runtime_error("Incomplete RPC write");
+    }
+
+    bool consume(const unsigned char *buffer, unsigned int n)
+    {
+        if (!n)
+            throw std::runtime_error("Empty RPC read");
+        if (first)
+        {
+            first = false;
+            client.process(buffer, n);
+        }
+        else
+            client.process_append(buffer, n);
+
+        if (client.iserror || client.isclose || client.timed_out_.load())
+            return false;
+        if (client.offsetnum != n)
+            throw std::runtime_error("Unexpected bytes after RPC response");
+        return !client.isfinish;
+    }
+
+    bool finish(operation op)
+    {
+        if (client.iserror || client.isclose || client.timed_out_.load())
+            return false;
+        if (op != operation::connect)
+        {
+            if (!client.isfinish)
+                return false;
+            if (client.has_extra_data())
+                throw std::runtime_error("Unexpected buffered RPC response");
+        }
+        client.mode_ = op == operation::connect ? stream_mode::idle : stream_mode::replied;
+        complete     = true;
+        return true;
+    }
+};
+
+bool rpc_client::exchange(operation op, bool tls, std::string_view wire)
+{
+    transaction call(*this);
+    if (!call.held())
+        return false;
+    try
+    {
+        const auto request = prepare(op, tls, wire);
+        if (!sock && !sslsock)
+        {
+            auto &socket = create_socket();
+            tcp::resolver resolver(strand_);
+            asio::connect(socket, resolver.resolve(host, std::to_string(port)));
+            connected(socket);
+            if (tls)
+                sslsock->handshake(asio::ssl::stream_base::client);
+        }
+        if (op != operation::connect)
+        {
+            arm_timeout();
+            call.written(request, tls ? asio::write(*sslsock, request) : asio::write(*sock, request));
+
+            unsigned char input[2048];
+            unsigned int n;
+            do
+            {
+                if (exptime)
+                    reset_timeout();
+                auto block = asio::buffer(input);
+                n          = static_cast<unsigned int>(tls ? sslsock->read_some(block) : sock->read_some(block));
+            } while (call.consume(input, n));
+        }
+        return call.finish(op);
+    }
+    catch (const asio::system_error &e)
+    {
+        ec        = e.code();
+        error_msg = e.what();
+    }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+    }
+    return false;
+}
+
+asio::awaitable<bool> rpc_client::async_exchange(operation op, bool tls, std::string_view wire)
+{
+    auto self = weak_from_this().lock();
+    transaction call(*this);
+    if (!call.held())
+        co_return false;
+    try
+    {
+        const auto request = prepare(op, tls, wire);
+        const bool fresh   = !sock && !sslsock;
+        if (fresh)
+            create_socket();
+        // close_connect 可取消在途操作；Asio（尤其 TLS）在取消完成前仍引用流。
+        auto plain  = sock;
+        auto secure = sslsock;
+        if (fresh)
+        {
+            auto &socket = tls ? secure->next_layer() : *plain;
+            tcp::resolver resolver(strand_);
+            auto endpoints = co_await resolver.async_resolve(host, std::to_string(port), asio::use_awaitable);
+            if (isclose)
+                co_return false;
+            co_await asio::async_connect(socket, endpoints, asio::use_awaitable);
+            if (isclose)
+                co_return false;
+            connected(socket);
+            if (tls)
+                co_await secure->async_handshake(asio::ssl::stream_base::client, asio::use_awaitable);
+        }
+        if (op != operation::connect && !isclose)
+        {
+            arm_timeout();
+            std::size_t n;
+            if (tls)
+                n = co_await asio::async_write(*secure, request, asio::use_awaitable);
+            else
+                n = co_await asio::async_write(*plain, request, asio::use_awaitable);
+            if (isclose)
+                co_return false;
+            call.written(request, n);
+
+            unsigned char input[2048];
+            do
+            {
+                if (exptime)
+                    reset_timeout();
+                auto block = asio::buffer(input);
+                if (tls)
+                    n = co_await secure->async_read_some(block, asio::use_awaitable);
+                else
+                    n = co_await plain->async_read_some(block, asio::use_awaitable);
+            } while (call.consume(input, static_cast<unsigned int>(n)));
+        }
+        co_return call.finish(op);
+    }
+    catch (const asio::system_error &e)
+    {
+        ec        = e.code();
+        error_msg = e.what();
+    }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+    }
+    co_return false;
 }
 
 void rpc_client::send()
 {
-    std::string send_content;
-    send_content.append("rpc");
-    send_content.push_back(0x20);
-    send_content.append(url);
-    send_content.push_back(0x0A);
-    send_content.append("HOST ");
-
-    // 长度字段只有两字节，超长直接失败，不截断
-    if (host.size() > 0xFFFF)
-    {
-        iserror = true;
-        return;
-    }
-    unsigned short value_size_h = static_cast<unsigned short>(host.size());
-    unsigned char aa            = value_size_h & 0xFF;
-
-    value_size_h     = value_size_h & 0xFF00;
-    unsigned char bb = value_size_h >> 8;
-    send_content.push_back(bb);
-    send_content.push_back(aa);
-
-    send_content.append(host);
-    send_content.push_back(0x0A);
-
-    send_content.append("size ");
-
-    if (content.size() <= 0xFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x02);
-        unsigned short value_size = static_cast<unsigned short>(content.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x04);
-
-        unsigned int value_size = static_cast<unsigned int>(content.size());
-        unsigned char a;
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x05);
-
-        unsigned long long value_size = content.size();
-        unsigned char a;
-        a = (value_size & 0xFF00000000) >> 32;
-        send_content.push_back(a);
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else
-    {
-        iserror = true;
-        return;
-    }
-    send_content.push_back(0x0A);
-
-    send_content.append("type ");
-
-    if (content_type.size() == 0)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x09);
-        send_content.append("text/html");
-    }
-    else
-    {
-        if (content_type.size() > 0xFFFF)
-        {
-            send_content.push_back(0x00);
-            send_content.push_back(0x09);
-            send_content.append("text/html");
-            iserror = true;
-            return;
-        }
-
-        unsigned short value_size = static_cast<unsigned short>(content_type.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(content_type);
-    }
-    send_content.push_back(0x0A);
-
-    for (unsigned int i = 0; i < parameter.size(); i++)
-    {
-        // 长度字段只有两字节，超长直接失败，不截断
-        if (parameter[i].value.size() > 0xFFFF)
-        {
-            iserror = true;
-            return;
-        }
-        send_content.append(parameter[i].name);
-        send_content.push_back(0x20);
-        unsigned short value_size = static_cast<unsigned short>(parameter[i].value.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(parameter[i].value);
-        send_content.push_back(0x0A);
-    }
-    send_content.push_back(0x0A);
-    send_content.append(content);
-
-    if (isssl)
-    {
-        if (port == 0)
-        {
-            port = 443;
-        }
-        ssl_send_data(send_content);
-    }
-    else
-    {
-        if (port == 0)
-        {
-            port = 80;
-        }
-        send_data(send_content);
-    }
-    return;
+    exchange(operation::send, isssl);
 }
 
-asio::awaitable<bool> rpc_client::async_init_https_sock()
+asio::awaitable<void> rpc_client::async_send()
 {
-    ssl_context = std::make_shared<asio::ssl::context>(asio::ssl::context::sslv23);
-    sslsock     = std::make_shared<asio::ssl::stream<asio::ip::tcp::socket>>(strand_, *ssl_context);
-    ssl_context->set_default_verify_paths();
-
-    asio::ip::tcp::resolver resolver(strand_);
-    SSL_set_tlsext_host_name(sslsock->native_handle(), host.c_str());
-
-    constexpr auto tuple_awaitable = asio::as_tuple(asio::use_awaitable);
-    auto endpoints                 = co_await resolver.async_resolve(host, std::to_string(port), asio::use_awaitable);
-    for (auto iter = endpoints.cbegin(); iter != endpoints.cend();)
-    {
-        std::tie(ec) = co_await sslsock->lowest_layer().async_connect(*iter, tuple_awaitable);
-        if (ec)
-        {
-            ++iter;
-            continue;
-        }
-        break;
-    }
-    if (ec)
-    {
-        error_msg = host + " ssl async_connect error! ";
-        DEBUG_LOG("%s", error_msg.c_str());
-        co_return false;
-    }
-
-    sslsock->lowest_layer().set_option(asio::ip::tcp::no_delay(true));
-    ssl_context->set_verify_mode(asio::ssl::verify_peer);
-    ssl_context->set_verify_callback(asio::ssl::host_name_verification(host));
-
-    std::tie(ec) = co_await sslsock->async_handshake(asio::ssl::stream_base::client, tuple_awaitable);
-    if (ec)
-    {
-        error_msg = host + " ssl handshake error! ";
-        DEBUG_LOG("%s", error_msg.c_str());
-        co_return false;
-    }
-    co_return true;
+    co_await async_exchange(operation::send, isssl);
 }
 
-asio::awaitable<bool> rpc_client::async_init_http_sock()
+void rpc_client::send_data(std::string_view send_content)
 {
-    error_msg.clear();
-    //auto executor = co_await asio::this_coro::executor;
-    asio::ip::tcp::resolver resolver(strand_);
-
-    sock = std::make_shared<asio::ip::tcp::socket>(strand_);
-
-    constexpr auto tuple_awaitable = asio::as_tuple(asio::use_awaitable);
-    auto endpoints                 = co_await resolver.async_resolve(host, std::to_string(port), asio::use_awaitable);
-
-    for (auto iter = endpoints.cbegin(); iter != endpoints.cend();)
-    {
-        std::tie(ec) = co_await sock->async_connect(*iter, tuple_awaitable);
-        if (ec)
-        {
-            ++iter;
-            continue;
-        }
-        break;
-    }
-
-    if (ec)
-    {
-        error_msg = ec.message();
-        DEBUG_LOG("%s", error_msg.c_str());
-        co_return false;
-    }
-    co_return true;
+    exchange(operation::encoded, false, send_content);
 }
 
-asio::awaitable<void> rpc_client::async_ssl_send_data(std::string_view send_content)
+void rpc_client::ssl_send_data(std::string_view send_content)
 {
-    try
-    {
-        if (!sslsock)
-        {
-            bool isinit = co_await async_init_https_sock();
-            if (!isinit)
-            {
-                co_return;
-            }
-
-            if (exptime > 30)
-            {
-                exptime = 30;
-            }
-            if (exptime > 0)
-            {
-                set_timeout(exptime);
-                client_context &temp_io_context = get_client_context_obj();
-                try
-                {
-                    temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-                }
-                catch (const std::exception &e)
-                {
-                    DEBUG_LOG("Exception: %s", e.what());
-                    error_msg = e.what();
-                    iserror   = true;
-                }
-            }
-            if (iserror)
-            {
-                co_return;
-            }
-
-            unsigned int n = 0;
-            n              = co_await asio::async_write(*sslsock, asio::buffer(send_content), asio::use_awaitable);
-            unsigned char read_data[2052];
-
-            bool begin_data = true;
-            isbody          = false;
-            while (true)
-            {
-                memset(read_data, 0x00, sizeof(read_data));
-                if (exptime > 0)
-                {
-                    reset_timeout();
-                }
-                if (isbody && page.read_size < 2048)
-                {
-                    n = co_await sslsock->async_read_some(asio::buffer(read_data, page.read_size), asio::use_awaitable);
-                }
-                else
-                {
-                    n = co_await sslsock->async_read_some(asio::buffer(read_data, 2048), asio::use_awaitable);
-                }
-                offsetnum = 0;
-                if (n == 0)
-                {
-                    break;
-                }
-                if (begin_data)
-                {
-                    begin_data = false;
-                    process(read_data, n);
-                }
-                else
-                {
-                    process_append(read_data, n);
-                }
-
-                if (isfinish)
-                {
-                    break;
-                }
-                if (iserror)
-                {
-                    break;
-                }
-            }
-        }
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-
-    co_return;
+    exchange(operation::encoded, true, send_content);
 }
 
 asio::awaitable<void> rpc_client::async_send_data(std::string_view send_content)
 {
-    try
-    {
-        if (!sock)
-        {
-            bool isinit = co_await async_init_http_sock();
-            if (!isinit)
-            {
-                co_return;
-            }
-
-            if (exptime > 30)
-            {
-                exptime = 30;
-            }
-            if (exptime > 0)
-            {
-                set_timeout(exptime);
-                client_context &temp_io_context = get_client_context_obj();
-                try
-                {
-                    temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-                }
-                catch (const std::exception &e)
-                {
-                    DEBUG_LOG("Exception: %s", e.what());
-                    error_msg = e.what();
-                    iserror   = true;
-                }
-            }
-            if (iserror)
-            {
-                co_return;
-            }
-
-            co_await asio::async_write(*sock, asio::buffer(send_content), asio::use_awaitable);
-            unsigned char read_data[2052];
-            unsigned int n  = 0;
-            bool begin_data = true;
-            isbody          = false;
-            while (true)
-            {
-                memset(read_data, 0x00, sizeof(read_data));
-                if (exptime > 0)
-                {
-                    reset_timeout();
-                }
-                if (isbody && page.read_size < 2048)
-                {
-                    n = co_await sock->async_read_some(asio::buffer(read_data, page.read_size), asio::use_awaitable);
-                }
-                else
-                {
-                    n = co_await sock->async_read_some(asio::buffer(read_data, 2048), asio::use_awaitable);
-                }
-                offsetnum = 0;
-                if (n == 0)
-                {
-                    break;
-                }
-                if (begin_data)
-                {
-                    begin_data = false;
-                    process(read_data, n);
-                }
-                else
-                {
-                    process_append(read_data, n);
-                }
-
-                if (isfinish)
-                {
-                    break;
-                }
-                if (iserror)
-                {
-                    break;
-                }
-            }
-        }
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-
-    co_return;
+    co_await async_exchange(operation::encoded, false, send_content);
 }
 
-void rpc_client::process_headkv()
+asio::awaitable<void> rpc_client::async_ssl_send_data(std::string_view send_content)
 {
-    // [加固] 对齐服务端 rpc_parse.cpp：每完成一个 KV 段即累计条数 / 字节，超限按协议错误断连。
-    kv_num++;
-    kv_bytes += static_cast<unsigned long long>(read_key.size()) + read_value.size();
-    if (kv_num > CONST_RPC_KV_MAX_ITEMS || kv_bytes > CONST_RPC_KV_MAX_BYTES)
-    {
-        iserror = true;
-        return;
-    }
-    if (read_key.size() == 6 && read_key == "cookie")
-    {
-        read_key.clear();
-        unsigned int i = 0;
-        for (; i < read_value.size(); i++)
-        {
-            if (read_value[i] == '=')
-            {
-                break;
-            }
-            read_key.push_back(read_value[i]);
-        }
-
-        if (read_key.empty())
-        {
-            //ignore
-            return;
-        }
-
-        if (i < read_value.size() && read_value[i] == '=')
-        {
-            i++;
-            rpc_parameter_t a;
-            if (i < read_value.size())
-            {
-                a.name  = read_key;
-                a.value = read_value.substr(i);
-            }
-            else
-            {
-                //empty
-                a.name  = read_key;
-                a.value = "";
-            }
-            page.cookie.emplace_back(a);
-        }
-    }
-    else if (read_key.size() == 4 && read_key == "type")
-    {
-        page.content_type = read_value;
-    }
-    else if (read_key.size() == 5 && read_key == "chunk")
-    {
-        if (read_value == "none")
-        {
-            page.ischunked = false;
-        }
-        else
-        {
-            if (read_value.size() > 0)
-            {
-                page.ischunked = true;
-            }
-            else
-            {
-                page.ischunked = false;
-            }
-        }
-    }
-    else if (read_key.size() == 6 && read_key == "encode")
-    {
-        page.encode_type = read_value;
-    }
-    else if (read_key.size() == 4 && read_key == "size")
-    {
-        if (read_value.size() > 8)
-        {
-            //长度字段最多 8 字节
-            iserror = true;
-            return;
-        }
-        unsigned long long v = 0;
-        for (unsigned int i = 0; i < read_value.size(); i++)
-        {
-            v = (v << 8) + static_cast<unsigned char>(read_value[i]);
-        }
-        if (v > 68719476735ULL)
-        {
-            //超过 64G
-            iserror = true;
-            return;
-        }
-        page.page_size = v;
-        content_size   = static_cast<long long>(v);
-        page.read_size = v;
-    }
-    else
-    {
-        rpc_parameter_t a;
-        a.name  = read_key;
-        a.value = read_value;
-        page.header.emplace_back(a);
-    }
-}
-void rpc_client::process_value(const unsigned char *buffer, unsigned int readnum)
-{
-    if (val_size == 0)
-    {
-        //空值：不消费净荷字节，直接去读值结束符
-        cur_process_type = 11;
-        return;
-    }
-    for (; offsetnum < readnum; offsetnum++)
-    {
-        read_value.push_back(buffer[offsetnum]);
-        // [加固] read_value 单条 KV 值的后盾上限：2 字节长度前缀已把单值框在 ≤64KB，
-        // 此处再封顶 CONST_RPC_KV_MAX_BYTES，作为前缀逻辑被绕过时的兜底。
-        if (read_value.size() > CONST_RPC_KV_MAX_BYTES)
-        {
-            iserror = true;
-            return;
-        }
-        val_size--;
-        if (val_size == 0)
-        {
-            cur_process_type = 11;
-            offsetnum++;
-            return;
-        }
-    }
-}
-
-void rpc_client::process_append(const unsigned char *buffer, unsigned int readnum)
-{
-    if (iserror)
-    {
-        return;
-    }
-
-    if (isbody)
-    {
-        if (page.ischunked)
-        {
-            process_body_chunk(buffer, readnum);
-        }
-        else
-        {
-            process_body(buffer, readnum);
-        }
-        return;
-    }
-
-    process_parameter(buffer, readnum);
-    // 对齐 process()：本段里读到空行进入 body 阶段后，剩余字节同属 body，
-    // 不在此续喂就会连同本段尾部一起丢掉（下一段从 offsetnum=0 重新当 body 读）。
-    if (!iserror && isbody)
-    {
-        if (page.ischunked)
-        {
-            process_body_chunk(buffer, readnum);
-        }
-        else
-        {
-            process_body(buffer, readnum);
-        }
-    }
-}
-
-void rpc_client::process(const unsigned char *buffer, unsigned int readnum)
-{
-    offsetnum = 0;
-    if (readnum < 7)
-    {
-        error_msg = "too short response";
-        iserror   = true;
-        return;
-    }
-
-    if (buffer[0] == 'r' && buffer[1] == 'p' && buffer[2] == 'c' && buffer[3] == 0x20)
-    {
-        if (buffer[4] >= '0' && buffer[4] <= '9' && buffer[5] >= '0' && buffer[5] <= '9' && buffer[6] >= '0' && buffer[6] <= '9')
-        {
-            page.status_code = buffer[4] - '0';
-            page.status_code = page.status_code * 10;
-            page.status_code = page.status_code + (buffer[5] - '0');
-            page.status_code = page.status_code * 10;
-            page.status_code = page.status_code + (buffer[6] - '0');
-        }
-        else
-        {
-            error_msg = "header info error";
-            iserror   = true;
-            return;
-        }
-        offsetnum = 7;
-        if (offsetnum < readnum && buffer[offsetnum] == 0x20)
-        {
-            // 分隔空格不属于 status_msg
-            offsetnum++;
-            for (; offsetnum < readnum; offsetnum++)
-            {
-                if (buffer[offsetnum] == 0x0A)
-                {
-                    break;
-                }
-                page.status_msg.push_back(buffer[offsetnum]);
-            }
-
-            if (offsetnum >= readnum || buffer[offsetnum] != 0x0A)
-            {
-                error_msg = "header info error";
-                iserror   = true;
-                return;
-            }
-            offsetnum++;
-            //process parameter
-            process_parameter(buffer, readnum);
-            if (isbody)
-            {
-                if (page.ischunked)
-                {
-                    process_body_chunk(buffer, readnum);
-                }
-                else
-                {
-                    process_body(buffer, readnum);
-                }
-            }
-        }
-        else
-        {
-            error_msg = "header info error";
-            iserror   = true;
-            return;
-        }
-    }
-    else
-    {
-        error_msg = "header info error";
-        iserror   = true;
-        return;
-    }
-}
-
-void rpc_client::process_parameter(const unsigned char *buffer, unsigned int readnum)
-{
-    if (cur_process_type == 0)
-    {
-        if (read_key.empty() && offsetnum < readnum && buffer[offsetnum] == 0x0A)
-        {
-            // 空行（头部段结束）作为新段首字节：直接进 body，对齐 rpc_parse.cpp
-            offsetnum++;
-            isbody = true;
-            return;
-        }
-        for (unsigned int i = 0; offsetnum < readnum; offsetnum++)
-        {
-            if (buffer[offsetnum] == 0x20)
-            {
-                break;
-            }
-            read_key.push_back(buffer[offsetnum]);
-            i++;
-            if (i > 128)
-            {
-                iserror = true;
-                return;
-            }
-        }
-
-        if (read_key.size() > 128)
-        {
-            iserror = true;
-            return;
-        }
-
-        if (offsetnum < readnum && buffer[offsetnum] == 0x20)
-        {
-            offsetnum++;
-        }
-        else
-        {
-            // not finished
-            cur_process_type = 0;
-            return;
-        }
-
-        if (offsetnum < readnum)
-        {
-            val_size = buffer[offsetnum];
-            offsetnum++;
-            if (offsetnum < readnum)
-            {
-                val_size         = (val_size << 8) + buffer[offsetnum];
-                cur_process_type = 10;
-                offsetnum++;
-                process_value(buffer, readnum);
-            }
-            else
-            {
-                // not finished
-                cur_process_type = 1;
-                return;
-            }
-        }
-        else
-        {
-            // not finished
-            cur_process_type = 2;
-            return;
-        }
-    }
-    else if (cur_process_type == 1)
-    {
-        if (offsetnum < readnum)
-        {
-            val_size         = (val_size << 8) + buffer[offsetnum];
-            cur_process_type = 10;
-            offsetnum++;
-            process_value(buffer, readnum);
-        }
-        else
-        {
-            // not finished
-            iserror = true;
-            return;
-        }
-    }
-    else if (cur_process_type == 2)
-    {
-        if (offsetnum < readnum)
-        {
-            val_size = buffer[offsetnum];
-            offsetnum++;
-            if (offsetnum < readnum)
-            {
-                val_size         = (val_size << 8) + buffer[offsetnum];
-                cur_process_type = 10;
-                offsetnum++;
-                process_value(buffer, readnum);
-            }
-            else
-            {
-                // 本段只送到值长的高字节：留作 1 态，下一段续低字节
-                cur_process_type = 1;
-                return;
-            }
-        }
-        else
-        {
-            // not finished
-            iserror = true;
-            return;
-        }
-    }
-    else if (cur_process_type == 10)
-    {
-        cur_process_type = 10;
-        process_value(buffer, readnum);
-    }
-    else if (cur_process_type == 12)
-    {
-        if (offsetnum >= readnum)
-        {
-            return;// 空段：保持 12 态等下一段，不越界、不误断连
-        }
-        if (buffer[offsetnum] != 0x0A)
-        {
-            iserror = true;
-            return;
-        }
-        offsetnum++;
-        cur_process_type = 0;
-        //重新开始kv read kv
-    }
-
-    if (cur_process_type == 11)
-    {
-        if (offsetnum < readnum)
-        {
-            // 行尾 0x0A 必须存在：跨段与否不改变一条 KV 的合法性判定
-            if (buffer[offsetnum] != 0x0A)
-            {
-                iserror = true;
-                return;
-            }
-            offsetnum++;
-
-            process_headkv();
-            cur_process_type = 0;
-            read_key.clear();
-            read_value.clear();
-        }
-        else if (offsetnum == readnum)
-        {
-            process_headkv();
-            cur_process_type = 12;
-            read_key.clear();
-            read_value.clear();
-        }
-        else
-        {
-            // not finished
-            iserror = true;
-            return;
-        }
-    }
-
-    if (iserror)
-    {
-        return;
-    }
-
-    if (offsetnum < readnum)
-    {
-        //test the end
-        if (buffer[offsetnum] == 0x0A)
-        {
-            offsetnum++;
-            isbody = true;
-            return;
-        }
-    }
-    else
-    {
-        //the end
-        return;
-    }
-
-    // next
-    process_parameter(buffer, readnum);
-}
-void rpc_client::process_body_chunk(const unsigned char *buffer, unsigned int readnum)
-{
-    if (isfinish)
-    {
-        return;
-    }
-    if (iserror)
-    {
-        return;
-    }
-    if (offsetnum < readnum)
-    {
-        if (page.read_size == 0)
-        {
-            if (chunk_head_high)
-            {
-                page.read_size = ((unsigned int)chunk_head_byte << 8) | buffer[offsetnum];
-                offsetnum++;
-                chunk_head_high = false;
-            }
-            else
-            {
-                chunk_head_byte = buffer[offsetnum];
-                offsetnum++;
-                if (offsetnum >= readnum)
-                {
-                    //长度头跨段：等下一段的低字节
-                    chunk_head_high = true;
-                    return;
-                }
-                page.read_size = ((unsigned int)chunk_head_byte << 8) | buffer[offsetnum];
-                offsetnum++;
-            }
-            if (page.read_size == 0)
-            {
-                if (page.isfile)
-                {
-                    // 内容已在临时文件：关闭句柄收尾；content_length 已在 append_body 累计
-                    uprawfile.reset(nullptr);
-                }
-                else
-                {
-                    page.content_length = page.content.size();
-                }
-                isfinish = true;
-                return;
-            }
-        }
-
-        if (offsetnum < readnum)
-        {
-            // 落盘门面：未超 CONST_RPC_BODY_MEM_LIMIT 留内存；超了（或已切到文件）写临时文件。
-            // 首次切文件时把已累积在 page.content 的部分先刷入文件，保证 body 完整不断裂。
-            auto append_body = [&](const unsigned char *p, size_t n)
-            {
-                if (page.isfile || (page.content.size() + n) > CONST_RPC_BODY_MEM_LIMIT)
-                {
-                    if (uprawfile == nullptr)
-                    {
-                        server_loaclvar &localvar = get_server_global_var();
-                        std::string tmppath       = localvar.temp_path;
-                        tmppath.append(make_http_temp_raw_name());
-                        uprawfile.reset(fopen(tmppath.c_str(), "wb"));
-                        page.tempfile = tmppath;
-                        if (uprawfile == nullptr)
-                        {
-                            iserror = true;
-                            return;
-                        }
-                        page.isfile = true;
-                        if (!page.content.empty())
-                        {
-                            fwrite(page.content.data(), page.content.size(), 1, uprawfile.get());
-                            page.content.clear();
-                        }
-                    }
-                    fwrite(p, n, 1, uprawfile.get());
-                }
-                else
-                {
-                    page.content.append((const char *)p, n);
-                }
-                page.content_length += n;
-            };
-
-            unsigned long long temp_size = readnum - offsetnum;
-            if (temp_size > page.read_size)
-            {
-                unsigned long long consumed = page.read_size;
-                append_body(&buffer[offsetnum], (size_t)consumed);
-                offsetnum += (unsigned int)consumed;
-                page.read_size = 0;
-                if (chunk_process != nullptr)
-                {
-                    chunk_process(shared_from_this());
-                }
-                process_body_chunk(buffer, readnum);
-                return;
-            }
-            else
-            {
-                append_body(&buffer[offsetnum], (size_t)temp_size);
-                if (chunk_process != nullptr)
-                {
-                    chunk_process(shared_from_this());
-                }
-            }
-        }
-
-        page.read_size = page.read_size - (readnum - offsetnum);
-        if (page.read_size > 68719476735)
-        {
-            // too conent
-            iserror = true;
-            return;
-        }
-    }
-    else if (offsetnum == readnum)
-    {
-        return;
-    }
-    else
-    {
-        //read error
-        iserror = true;
-        return;
-    }
-}
-void rpc_client::process_body(const unsigned char *buffer, unsigned int readnum)
-{
-    if (isfinish)
-    {
-        return;
-    }
-    if (iserror)
-    {
-        return;
-    }
-
-    if (page.page_size == 0)
-    {
-        isfinish = true;
-        return;
-    }
-    if (page.page_size > CONST_RPC_BODY_MEM_LIMIT)
-    {
-        if (offsetnum >= readnum)
-        {
-            //本段没有净荷字节：不建文件、不开句柄
-            return;
-        }
-        if (uprawfile == nullptr)
-        {
-            server_loaclvar &localvar = get_server_global_var();
-
-            // 落盘名统一由 make_http_temp_raw_name() 生成：文件名带 pzraw_ 前缀，
-            // 该前缀是 httpwatch 周期清理时识别「框架自己的临时文件」的唯一依据，
-            // 不要在此自行拼接文件名，否则文件会长期留在 temp_path 里。
-            read_value = localvar.temp_path;
-            read_value.append(make_http_temp_raw_name());
-
-            // uprawfile = fopen(upfile.tempfile.c_str(), "wb");
-            uprawfile.reset(fopen(read_value.c_str(), "wb"));
-
-            page.tempfile = read_value;
-
-            page.isfile = true;
-        }
-
-        if (uprawfile == nullptr)
-        {
-            //
-            iserror = true;
-            return;
-        }
-        unsigned long long avail = readnum - offsetnum;
-        unsigned long long take  = (avail < page.read_size) ? avail : page.read_size;
-        fwrite(&buffer[offsetnum], take, 1, uprawfile.get());
-        offsetnum += (unsigned int)take;
-        page.read_size = page.read_size - take;
-        if (page.read_size > 68719476735)
-        {
-            // too conent
-            iserror = true;
-            uprawfile.reset(nullptr);
-            return;
-        }
-        if (page.read_size == 0)
-        {
-            uprawfile.reset(nullptr);
-            isfinish = true;
-            return;
-        }
-    }
-    else
-    {
-        if (offsetnum >= readnum)
-        {
-            return;
-        }
-        unsigned long long avail = readnum - offsetnum;
-        unsigned long long take  = (avail < page.read_size) ? avail : page.read_size;
-        page.content.append((char *)&buffer[offsetnum], take);
-        offsetnum += (unsigned int)take;
-        if (content_size >= 0 && page.content.size() == static_cast<size_t>(content_size))
-        {
-            isfinish            = true;
-            page.content_length = content_size;
-            return;
-        }
-
-        page.read_size = page.read_size - take;
-        if (page.read_size > 68719476735)
-        {
-            // too conent
-            iserror = true;
-            return;
-        }
-
-        if (page.read_size == 0)
-        {
-            isfinish            = true;
-            page.content_length = content_size;
-            return;
-        }
-    }
-}
-
-void rpc_client::run_loop()
-{
-    if (socket_read_lock.test_and_set())
-    {
-        error_msg = "Other socket read is set";
-        iserror   = true;
-        return;
-    }
-
-    auto self = shared_from_this();
-    if (data == nullptr)
-    {
-        data = static_cast<unsigned char *>(std::malloc(512 * sizeof(unsigned char)));
-        if (data == nullptr)
-        {
-            error_msg = "read buffer alloc failed";
-            iserror   = true;
-            socket_read_lock.clear();
-            return;
-        }
-    }
-
-    for (;;)
-    {
-        if (iserror)
-        {
-            socket_read_lock.clear();
-            return;
-        }
-
-        if (isclose)
-        {
-            socket_read_lock.clear();
-            return;
-        }
-
-        if (exptime > 0)
-        {
-            reset_timeout();
-        }
-        unsigned int n = 0;
-        try
-        {
-
-            if (isssl)
-            {
-                if (sslsock->lowest_layer().is_open())
-                {
-                    n = sslsock->read_some(asio::buffer(data, 512));
-                }
-                else
-                {
-                    socket_read_lock.clear();
-                    return;
-                }
-            }
-            else
-            {
-                if (sock->is_open())
-                {
-                    n = sock->read_some(asio::buffer(data, 512));
-                }
-                else
-                {
-                    socket_read_lock.clear();
-                    return;
-                }
-            }
-
-            if (run_loop_fun != nullptr)
-            {
-                run_loop_fun(self, n);
-            }
-            else if (async_run_loop_fun != nullptr)
-            {
-                asio::co_spawn(strand_, [self, n]() mutable
-                               { return self->async_run_loop_fun(self, n); },
-                               asio::detached);
-            }
-            else
-            {
-                socket_read_lock.clear();
-                return;
-            }
-        }
-        catch (std::exception &e)
-        {
-            DEBUG_LOG("Exception: %s", e.what());
-            error_msg = e.what();
-            iserror   = true;
-            socket_read_lock.clear();
-            return;
-        }
-    }
-    socket_read_lock.clear();
-    return;
-}
-
-asio::awaitable<void> rpc_client::async_run_loop()
-{
-    if (socket_read_lock.test_and_set())
-    {
-        error_msg = "Other socket read is set";
-        iserror   = true;
-        co_return;
-    }
-    auto self = shared_from_this();
-    if (data == nullptr)
-    {
-        data = static_cast<unsigned char *>(std::malloc(512 * sizeof(unsigned char)));
-        if (data == nullptr)
-        {
-            error_msg = "read buffer alloc failed";
-            iserror   = true;
-            socket_read_lock.clear();
-            co_return;
-        }
-    }
-
-    for (;;)
-    {
-        if (iserror)
-        {
-            socket_read_lock.clear();
-            co_return;
-        }
-
-        if (isclose)
-        {
-            socket_read_lock.clear();
-            co_return;
-        }
-
-        if (exptime > 0)
-        {
-            reset_timeout();
-        }
-        unsigned int n = 0;
-        try
-        {
-            if (isssl)
-            {
-                n = co_await sslsock->async_read_some(asio::buffer(data, 512), asio::use_awaitable);
-            }
-            else
-            {
-                n = co_await sock->async_read_some(asio::buffer(data, 512), asio::use_awaitable);
-            }
-
-            if (run_loop_fun != nullptr)
-            {
-                run_loop_fun(self, n);
-            }
-            else if (async_run_loop_fun != nullptr)
-            {
-                co_await async_run_loop_fun(self, n);
-            }
-            else
-            {
-                socket_read_lock.clear();
-                co_return;
-            }
-        }
-        catch (std::exception &e)
-        {
-            DEBUG_LOG("Exception: %s", e.what());
-            error_msg = e.what();
-            iserror   = true;
-            socket_read_lock.clear();
-            co_return;
-        }
-    }
-    socket_read_lock.clear();
-    co_return;
-}
-
-asio::awaitable<unsigned int> rpc_client::async_read(unsigned char *buffer_data, unsigned int buffersize)
-{
-    if (socket_read_lock.test_and_set())
-    {
-        error_msg = "Other socket read is set";
-        iserror   = true;
-        co_return 0;
-    }
-
-    if (iserror)
-    {
-        socket_read_lock.clear();
-        co_return 0;
-    }
-
-    if (isclose)
-    {
-        socket_read_lock.clear();
-        co_return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = co_await sslsock->async_read_some(asio::buffer(buffer_data, buffersize), asio::use_awaitable);
-        }
-        else
-        {
-            n = co_await sock->async_read_some(asio::buffer(buffer_data, buffersize), asio::use_awaitable);
-        }
-        socket_read_lock.clear();
-        co_return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-    socket_read_lock.clear();
-    co_return 0;
-}
-
-asio::awaitable<unsigned int> rpc_client::async_read(std::string &buffer_data)
-{
-    if (socket_read_lock.test_and_set())
-    {
-        error_msg = "Other socket read is set";
-        iserror   = true;
-        co_return 0;
-    }
-
-    if (iserror)
-    {
-        socket_read_lock.clear();
-        co_return 0;
-    }
-
-    if (isclose)
-    {
-        socket_read_lock.clear();
-        co_return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = co_await sslsock->async_read_some(asio::buffer(buffer_data), asio::use_awaitable);
-        }
-        else
-        {
-            n = co_await sock->async_read_some(asio::buffer(buffer_data), asio::use_awaitable);
-        }
-        socket_read_lock.clear();
-        co_return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-    socket_read_lock.clear();
-    co_return 0;
-}
-
-asio::awaitable<unsigned int> rpc_client::async_write(unsigned char *data_out, unsigned int buffersize)
-{
-    if (iserror)
-    {
-        co_return 0;
-    }
-
-    if (isclose)
-    {
-        co_return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = co_await asio::async_write(*sslsock, asio::buffer(data_out, buffersize), asio::use_awaitable);
-        }
-        else
-        {
-            n = co_await asio::async_write(*sock, asio::buffer(data_out, buffersize), asio::use_awaitable);
-        }
-        co_return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-
-    co_return 0;
-}
-
-asio::awaitable<unsigned int> rpc_client::async_write(std::string_view value)
-{
-    if (iserror)
-    {
-        co_return 0;
-    }
-
-    if (isclose)
-    {
-        co_return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = co_await asio::async_write(*sslsock, asio::buffer(value), asio::use_awaitable);
-        }
-        else
-        {
-            n = co_await asio::async_write(*sock, asio::buffer(value), asio::use_awaitable);
-        }
-        co_return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-
-    co_return 0;
-}
-
-//synchronous
-unsigned int rpc_client::write(unsigned char *data_out, unsigned int buffersize)
-{
-    if (iserror)
-    {
-        return 0;
-    }
-
-    if (isclose)
-    {
-        return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = asio::write(*sslsock, asio::buffer(data_out, buffersize));
-        }
-        else
-        {
-            n = asio::write(*sock, asio::buffer(data_out, buffersize));
-        }
-        return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-
-    return 0;
-}
-
-unsigned int rpc_client::write(std::string_view value)
-{
-    if (iserror)
-    {
-        return 0;
-    }
-
-    if (isclose)
-    {
-        return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = asio::write(*sslsock, asio::buffer(value));
-        }
-        else
-        {
-            n = asio::write(*sock, asio::buffer(value));
-        }
-        return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-
-    return 0;
-}
-
-unsigned int rpc_client::read(unsigned char *buffer_data, unsigned int buffersize)
-{
-    if (socket_read_lock.test_and_set())
-    {
-        error_msg = "Other socket read is set";
-        iserror   = true;
-        return 0;
-    }
-
-    if (iserror)
-    {
-        socket_read_lock.clear();
-        return 0;
-    }
-
-    if (isclose)
-    {
-        socket_read_lock.clear();
-        return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = sslsock->read_some(asio::buffer(buffer_data, buffersize));
-        }
-        else
-        {
-            n = sock->read_some(asio::buffer(buffer_data, buffersize));
-        }
-        socket_read_lock.clear();
-        return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-    socket_read_lock.clear();
-    return 0;
-}
-
-unsigned int rpc_client::read(std::string &buffer_data)
-{
-    if (socket_read_lock.test_and_set())
-    {
-        error_msg = "Other socket read is set";
-        iserror   = true;
-        return 0;
-    }
-
-    if (iserror)
-    {
-        socket_read_lock.clear();
-        return 0;
-    }
-
-    if (isclose)
-    {
-        socket_read_lock.clear();
-        return 0;
-    }
-
-    if (exptime > 0)
-    {
-        reset_timeout();
-    }
-    unsigned int n = 0;
-    try
-    {
-        if (isssl)
-        {
-            n = sslsock->read_some(asio::buffer(buffer_data));
-        }
-        else
-        {
-            n = sock->read_some(asio::buffer(buffer_data));
-        }
-        socket_read_lock.clear();
-        return n;
-    }
-    catch (std::exception &e)
-    {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
-    }
-    socket_read_lock.clear();
-    return 0;
+    co_await async_exchange(operation::encoded, true, send_content);
 }
 
 bool rpc_client::connect(std::string_view rpcurl, unsigned int time_out_num)
 {
     set_url(rpcurl);
-    std::string send_content;
-    send_content.append("rpc");
-    send_content.push_back(0x20);
-    send_content.append(url);
-    send_content.push_back(0x0A);
-    send_content.append("HOST ");
-
-    // 长度字段只有两字节，超长直接失败，不截断
-    if (host.size() > 0xFFFF)
-    {
-        iserror = true;
-        return false;
-    }
-    unsigned short value_size_h = static_cast<unsigned short>(host.size());
-    unsigned char aa            = value_size_h & 0xFF;
-
-    value_size_h     = value_size_h & 0xFF00;
-    unsigned char bb = value_size_h >> 8;
-    send_content.push_back(bb);
-    send_content.push_back(aa);
-
-    send_content.append(host);
-    send_content.push_back(0x0A);
-
-    send_content.append("size ");
-
-    if (content.size() <= 0xFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x02);
-        unsigned short value_size = static_cast<unsigned short>(content.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x04);
-
-        unsigned int value_size = static_cast<unsigned int>(content.size());
-        unsigned char a;
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x05);
-
-        unsigned long long value_size = content.size();
-        unsigned char a;
-        a = (value_size & 0xFF00000000) >> 32;
-        send_content.push_back(a);
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else
-    {
-        iserror = true;
-        return false;
-    }
-    send_content.push_back(0x0A);
-
-    send_content.append("type ");
-
-    if (content_type.size() == 0)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x09);
-        send_content.append("text/html");
-    }
-    else
-    {
-        if (content_type.size() > 0xFFFF)
-        {
-            send_content.push_back(0x00);
-            send_content.push_back(0x09);
-            send_content.append("text/html");
-            iserror = true;
-            return false;
-        }
-
-        unsigned short value_size = static_cast<unsigned short>(content_type.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(content_type);
-    }
-    send_content.push_back(0x0A);
-
-    for (unsigned int i = 0; i < parameter.size(); i++)
-    {
-        // 长度字段只有两字节，超长直接失败，不截断
-        if (parameter[i].value.size() > 0xFFFF)
-        {
-            iserror = true;
-            return false;
-        }
-        send_content.append(parameter[i].name);
-        send_content.push_back(0x20);
-        unsigned short value_size = static_cast<unsigned short>(parameter[i].value.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(parameter[i].value);
-        send_content.push_back(0x0A);
-    }
-    send_content.push_back(0x0A);
-    send_content.append(content);
-
-    exptime = time_out_num;
-    if (exptime > 30)
-    {
-        exptime = 30;
-    }
-
-    if (exptime > 0)
-    {
-        set_timeout(exptime);
-        client_context &temp_io_context = get_client_context_obj();
-        try
-        {
-            temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-        }
-        catch (const std::exception &e)
-        {
-            DEBUG_LOG("Exception: %s", e.what());
-            error_msg = e.what();
-            iserror   = true;
-        }
-    }
-    if (iserror)
-    {
-        return false;
-    }
-
-    if (isssl)
-    {
-        return init_https_sock();
-    }
-    else
-    {
-        return init_http_sock();
-    }
-    return false;
+    timeout(time_out_num);
+    return connect();
 }
+
 bool rpc_client::connect()
 {
-    std::string send_content;
-    send_content.append("rpc");
-    send_content.push_back(0x20);
-    send_content.append(url);
-    send_content.push_back(0x0A);
-    send_content.append("HOST ");
-
-    // 长度字段只有两字节，超长直接失败，不截断
-    if (host.size() > 0xFFFF)
-    {
-        iserror = true;
-        return false;
-    }
-    unsigned short value_size_h = static_cast<unsigned short>(host.size());
-    unsigned char aa            = value_size_h & 0xFF;
-
-    value_size_h     = value_size_h & 0xFF00;
-    unsigned char bb = value_size_h >> 8;
-    send_content.push_back(bb);
-    send_content.push_back(aa);
-
-    send_content.append(host);
-    send_content.push_back(0x0A);
-
-    send_content.append("size ");
-
-    if (content.size() <= 0xFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x02);
-        unsigned short value_size = static_cast<unsigned short>(content.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x04);
-
-        unsigned int value_size = static_cast<unsigned int>(content.size());
-        unsigned char a;
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x05);
-
-        unsigned long long value_size = content.size();
-        unsigned char a;
-        a = (value_size & 0xFF00000000) >> 32;
-        send_content.push_back(a);
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else
-    {
-        iserror = true;
-        return false;
-    }
-    send_content.push_back(0x0A);
-
-    send_content.append("type ");
-
-    if (content_type.size() == 0)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x09);
-        send_content.append("text/html");
-    }
-    else
-    {
-        if (content_type.size() > 0xFFFF)
-        {
-            send_content.push_back(0x00);
-            send_content.push_back(0x09);
-            send_content.append("text/html");
-            iserror = true;
-            return false;
-        }
-
-        unsigned short value_size = static_cast<unsigned short>(content_type.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(content_type);
-    }
-    send_content.push_back(0x0A);
-
-    for (unsigned int i = 0; i < parameter.size(); i++)
-    {
-        // 长度字段只有两字节，超长直接失败，不截断
-        if (parameter[i].value.size() > 0xFFFF)
-        {
-            iserror = true;
-            return false;
-        }
-        send_content.append(parameter[i].name);
-        send_content.push_back(0x20);
-        unsigned short value_size = static_cast<unsigned short>(parameter[i].value.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(parameter[i].value);
-        send_content.push_back(0x0A);
-    }
-    send_content.push_back(0x0A);
-    send_content.append(content);
-
-    if (exptime > 30)
-    {
-        exptime = 30;
-    }
-
-    if (exptime > 0)
-    {
-        set_timeout(exptime);
-        client_context &temp_io_context = get_client_context_obj();
-        try
-        {
-            temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-        }
-        catch (const std::exception &e)
-        {
-            DEBUG_LOG("Exception: %s", e.what());
-            error_msg = e.what();
-            iserror   = true;
-        }
-    }
-    if (iserror)
-    {
-        return false;
-    }
-
-    if (isssl)
-    {
-        return init_https_sock();
-    }
-    else
-    {
-        return init_http_sock();
-    }
-    return false;
+    return exchange(operation::connect, isssl);
 }
+
 asio::awaitable<bool> rpc_client::async_connect(std::string_view rpcurl, unsigned int time_out_num)
 {
     set_url(rpcurl);
-    std::string send_content;
-    send_content.append("rpc");
-    send_content.push_back(0x20);
-    send_content.append(url);
-    send_content.push_back(0x0A);
-    send_content.append("HOST ");
-
-    // 长度字段只有两字节，超长直接失败，不截断
-    if (host.size() > 0xFFFF)
-    {
-        iserror = true;
-        co_return false;
-    }
-    unsigned short value_size_h = static_cast<unsigned short>(host.size());
-    unsigned char aa            = value_size_h & 0xFF;
-
-    value_size_h     = value_size_h & 0xFF00;
-    unsigned char bb = value_size_h >> 8;
-    send_content.push_back(bb);
-    send_content.push_back(aa);
-
-    send_content.append(host);
-    send_content.push_back(0x0A);
-
-    send_content.append("size ");
-
-    if (content.size() <= 0xFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x02);
-        unsigned short value_size = static_cast<unsigned short>(content.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x04);
-
-        unsigned int value_size = static_cast<unsigned int>(content.size());
-        unsigned char a;
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x05);
-
-        unsigned long long value_size = content.size();
-        unsigned char a;
-        a = (value_size & 0xFF00000000) >> 32;
-        send_content.push_back(a);
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else
-    {
-        iserror = true;
-        co_return false;
-    }
-    send_content.push_back(0x0A);
-
-    send_content.append("type ");
-
-    if (content_type.size() == 0)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x09);
-        send_content.append("text/html");
-    }
-    else
-    {
-        if (content_type.size() > 0xFFFF)
-        {
-            send_content.push_back(0x00);
-            send_content.push_back(0x09);
-            send_content.append("text/html");
-            iserror = true;
-            co_return false;
-        }
-
-        unsigned short value_size = static_cast<unsigned short>(content_type.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(content_type);
-    }
-    send_content.push_back(0x0A);
-
-    for (unsigned int i = 0; i < parameter.size(); i++)
-    {
-        // 长度字段只有两字节，超长直接失败，不截断
-        if (parameter[i].value.size() > 0xFFFF)
-        {
-            iserror = true;
-            co_return false;
-        }
-        send_content.append(parameter[i].name);
-        send_content.push_back(0x20);
-        unsigned short value_size = static_cast<unsigned short>(parameter[i].value.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(parameter[i].value);
-        send_content.push_back(0x0A);
-    }
-    send_content.push_back(0x0A);
-    send_content.append(content);
-
-    exptime = time_out_num;
-    if (exptime > 30)
-    {
-        exptime = 30;
-    }
-
-    if (exptime > 0)
-    {
-        set_timeout(exptime);
-        client_context &temp_io_context = get_client_context_obj();
-        try
-        {
-            temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-        }
-        catch (const std::exception &e)
-        {
-            DEBUG_LOG("Exception: %s", e.what());
-            error_msg = e.what();
-            iserror   = true;
-        }
-    }
-    if (iserror)
-    {
-        co_return false;
-    }
-
-    if (isssl)
-    {
-        co_return co_await async_init_https_sock();
-    }
-    else
-    {
-        co_return co_await async_init_http_sock();
-    }
-    co_return false;
+    timeout(time_out_num);
+    co_return co_await async_connect();
 }
+
 asio::awaitable<bool> rpc_client::async_connect()
 {
-    std::string send_content;
-    send_content.append("rpc");
-    send_content.push_back(0x20);
-    send_content.append(url);
-    send_content.push_back(0x0A);
-    send_content.append("HOST ");
-
-    // 长度字段只有两字节，超长直接失败，不截断
-    if (host.size() > 0xFFFF)
-    {
-        iserror = true;
-        co_return false;
-    }
-    unsigned short value_size_h = static_cast<unsigned short>(host.size());
-    unsigned char aa            = value_size_h & 0xFF;
-
-    value_size_h     = value_size_h & 0xFF00;
-    unsigned char bb = value_size_h >> 8;
-    send_content.push_back(bb);
-    send_content.push_back(aa);
-
-    send_content.append(host);
-    send_content.push_back(0x0A);
-
-    send_content.append("size ");
-
-    if (content.size() <= 0xFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x02);
-        unsigned short value_size = static_cast<unsigned short>(content.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x04);
-
-        unsigned int value_size = static_cast<unsigned int>(content.size());
-        unsigned char a;
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else if (content.size() <= 0xFFFFFFFFFF)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x05);
-
-        unsigned long long value_size = content.size();
-        unsigned char a;
-        a = (value_size & 0xFF00000000) >> 32;
-        send_content.push_back(a);
-        a = (value_size & 0xFF000000) >> 24;
-        send_content.push_back(a);
-        a = (value_size & 0xFF0000) >> 16;
-        send_content.push_back(a);
-        a = (value_size & 0xFF00) >> 8;
-        send_content.push_back(a);
-        a = value_size & 0xFF;
-        send_content.push_back(a);
-    }
-    else
-    {
-        iserror = true;
-        co_return false;
-    }
-    send_content.push_back(0x0A);
-
-    send_content.append("type ");
-
-    if (content_type.size() == 0)
-    {
-        send_content.push_back(0x00);
-        send_content.push_back(0x09);
-        send_content.append("text/html");
-    }
-    else
-    {
-        if (content_type.size() > 0xFFFF)
-        {
-            send_content.push_back(0x00);
-            send_content.push_back(0x09);
-            send_content.append("text/html");
-            iserror = true;
-            co_return false;
-        }
-
-        unsigned short value_size = static_cast<unsigned short>(content_type.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(content_type);
-    }
-    send_content.push_back(0x0A);
-
-    for (unsigned int i = 0; i < parameter.size(); i++)
-    {
-        // 长度字段只有两字节，超长直接失败，不截断
-        if (parameter[i].value.size() > 0xFFFF)
-        {
-            iserror = true;
-            co_return false;
-        }
-        send_content.append(parameter[i].name);
-        send_content.push_back(0x20);
-        unsigned short value_size = static_cast<unsigned short>(parameter[i].value.size());
-        unsigned char a           = value_size & 0xFF;
-        value_size                = value_size & 0xFF00;
-        unsigned char b           = value_size >> 8;
-        send_content.push_back(b);
-        send_content.push_back(a);
-        send_content.append(parameter[i].value);
-        send_content.push_back(0x0A);
-    }
-    send_content.push_back(0x0A);
-    send_content.append(content);
-
-    if (exptime > 30)
-    {
-        exptime = 30;
-    }
-
-    if (exptime > 0)
-    {
-        set_timeout(exptime);
-        client_context &temp_io_context = get_client_context_obj();
-        try
-        {
-            temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-        }
-        catch (const std::exception &e)
-        {
-            DEBUG_LOG("Exception: %s", e.what());
-            error_msg = e.what();
-            iserror   = true;
-        }
-    }
-    if (iserror)
-    {
-        co_return false;
-    }
-
-    if (isssl)
-    {
-        co_return co_await async_init_https_sock();
-    }
-    else
-    {
-        co_return co_await async_init_http_sock();
-    }
-    co_return false;
-}
-
-bool rpc_client::init_https_sock()
-{
-    error_msg.clear();
-
-    ssl_context = std::make_shared<asio::ssl::context>(asio::ssl::context::sslv23);
-    sslsock     = std::make_shared<asio::ssl::stream<asio::ip::tcp::socket>>(strand_, *ssl_context);
-
-    ssl_context->set_default_verify_paths();
-    asio::ip::tcp::resolver resolver(strand_);
-    auto endpoints = resolver.resolve(host.c_str(), std::to_string(port));
-
-    SSL_set_tlsext_host_name(sslsock->native_handle(), host.c_str());
-
-    asio::connect(sslsock->lowest_layer(), endpoints, ec);
-    if (ec)
-    {
-        error_msg = host + " connect error! ";
-        DEBUG_LOG("%s", error_msg.c_str());
-        return false;
-    }
-
-    sslsock->lowest_layer().set_option(asio::ip::tcp::no_delay(true));
-
-    ssl_context->set_verify_mode(asio::ssl::verify_peer);
-    ssl_context->set_verify_callback(asio::ssl::host_name_verification(host));
-
-    sslsock->handshake(asio::ssl::stream_base::client, ec);
-
-    if (ec)
-    {
-        error_msg = host + " handshake error! ";
-        DEBUG_LOG("%s", error_msg.c_str());
-        return false;
-    }
-    return true;
+    return async_exchange(operation::connect, isssl);
 }
 
 bool rpc_client::init_http_sock()
 {
-    error_msg.clear();
-    sock = std::make_shared<asio::ip::tcp::socket>(strand_);
-    asio::ip::tcp::resolver resolver(strand_);
-    auto endpoints = resolver.resolve(host, std::to_string(port));
-    asio::connect(*sock, endpoints, ec);
+    return exchange(operation::connect, false);
+}
 
-    if (ec)
-    {
-        error_msg = ec.message();
-        DEBUG_LOG("%s", error_msg.c_str());
+bool rpc_client::init_https_sock()
+{
+    return exchange(operation::connect, true);
+}
+
+asio::awaitable<bool> rpc_client::async_init_http_sock()
+{
+    return async_exchange(operation::connect, false);
+}
+
+asio::awaitable<bool> rpc_client::async_init_https_sock()
+{
+    return async_exchange(operation::connect, true);
+}
+
+bool rpc_client::begin_raw()
+{
+    if (iserror || isclose)
         return false;
+    if (mode_ == stream_mode::framed || (isssl ? !sslsock : !sock))
+    {
+        error_msg = "RPC stream is not available for raw I/O";
+        iserror   = true;
+        return false;
+    }
+    mode_ = stream_mode::raw;
+    if (timeout_registered_ && !exptime)
+        stop_timeout();
+    if (iswait_exit || timed_out_.load())
+    {
+        fail();
+        return false;
+    }
+    if (timeout_registered_)
+        reset_timeout();
+    else if (exptime)
+    {
+        try
+        {
+            arm_timeout();
+        }
+        catch (const std::exception &e)
+        {
+            error_msg = e.what();
+            fail();
+            return false;
+        }
     }
     return true;
 }
 
-void rpc_client::send_data(std::string_view send_content)
+void rpc_client::run_loop()
 {
-    try
+    auto self = shared_from_this();
+    io_guard reader(*this, socket_read_lock);
+    if (!reader.held)
+        return;
+    if (!data)
     {
-        if (!sock)
+        data = static_cast<unsigned char *>(std::malloc(512));
+        if (!data)
         {
-            bool isinit = init_http_sock();
-            if (!isinit)
-            {
-                return;
-            }
-
-            if (exptime > 30)
-            {
-                exptime = 30;
-            }
-            if (exptime > 0)
-            {
-                set_timeout(exptime);
-                client_context &temp_io_context = get_client_context_obj();
-                try
-                {
-                    temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-                }
-                catch (const std::exception &e)
-                {
-                    DEBUG_LOG("Exception: %s", e.what());
-                    error_msg = e.what();
-                    iserror   = true;
-                }
-            }
-            if (iserror)
-            {
-                return;
-            }
-
-            unsigned int n = 0;
-            n              = asio::write(*sock, asio::buffer(send_content));
-            unsigned char read_data[2052];
-            if (n == 0)
-            {
-                return;
-            }
-            n               = 0;
-            bool begin_data = true;
-            isbody          = false;
-            while (true)
-            {
-                memset(read_data, 0x00, sizeof(read_data));
-                if (exptime > 0)
-                {
-                    reset_timeout();
-                }
-                if (isbody && page.read_size < 2048)
-                {
-                    n = sock->read_some(asio::buffer(read_data, page.read_size));
-                }
-                else
-                {
-                    n = sock->read_some(asio::buffer(read_data, 2048));
-                }
-                offsetnum = 0;
-                if (n == 0)
-                {
-                    break;
-                }
-                if (begin_data)
-                {
-                    begin_data = false;
-                    process(read_data, n);
-                }
-                else
-                {
-                    process_append(read_data, n);
-                }
-
-                if (isfinish)
-                {
-                    break;
-                }
-                if (iserror)
-                {
-                    break;
-                }
-            }
+            error_msg = "read buffer alloc failed";
+            fail();
+            return;
         }
     }
-    catch (std::exception &e)
+
+    try
     {
-        DEBUG_LOG("Exception: %s", e.what());
+        while (begin_raw())
+        {
+            auto block   = asio::buffer(data, 512);
+            const auto n = static_cast<unsigned int>(isssl ? sslsock->read_some(block) : sock->read_some(block));
+            if (!n || timed_out_.load())
+            {
+                fail();
+                return;
+            }
+            if (run_loop_fun)
+                run_loop_fun(self, n);
+            else if (async_run_loop_fun)
+                asio::co_spawn(strand_, [self, n]
+                               { return self->async_run_loop_fun(self, n); },
+                               asio::detached);
+            else
+                return;
+        }
+    }
+    catch (const std::exception &e)
+    {
         error_msg = e.what();
-        iserror   = true;
+        fail();
     }
 }
-void rpc_client::ssl_send_data(std::string_view send_content)
+
+asio::awaitable<void> rpc_client::async_run_loop()
 {
-    try
+    auto self = shared_from_this();
+    io_guard reader(*this, socket_read_lock);
+    if (!reader.held)
+        co_return;
+    if (!data)
     {
-        if (!sslsock)
+        data = static_cast<unsigned char *>(std::malloc(512));
+        if (!data)
         {
-            bool isinit = init_https_sock();
-            if (!isinit)
-            {
-                return;
-            }
-
-            if (exptime > 30)
-            {
-                exptime = 30;
-            }
-            if (exptime > 0)
-            {
-                set_timeout(exptime);
-                client_context &temp_io_context = get_client_context_obj();
-                try
-                {
-                    temp_io_context.add_timeout_list(temp_io_context.rpc_timeout_lists, shared_from_this());
-                }
-                catch (const std::exception &e)
-                {
-                    DEBUG_LOG("Exception: %s", e.what());
-                    error_msg = e.what();
-                    iserror   = true;
-                }
-            }
-            if (iserror)
-            {
-                return;
-            }
-
-            unsigned int n = 0;
-            n              = asio::write(*sslsock, asio::buffer(send_content));
-            unsigned char read_data[2052];
-
-            bool begin_data = true;
-            isbody          = false;
-            while (true)
-            {
-                memset(read_data, 0x00, sizeof(read_data));
-                if (exptime > 0)
-                {
-                    reset_timeout();
-                }
-                if (isbody && page.read_size < 2048)
-                {
-                    n = sslsock->read_some(asio::buffer(read_data, page.read_size));
-                }
-                else
-                {
-                    n = sslsock->read_some(asio::buffer(read_data, 2048));
-                }
-                offsetnum = 0;
-                if (n == 0)
-                {
-                    break;
-                }
-                if (begin_data)
-                {
-                    begin_data = false;
-                    process(read_data, n);
-                }
-                else
-                {
-                    process_append(read_data, n);
-                }
-
-                if (isfinish)
-                {
-                    break;
-                }
-                if (iserror)
-                {
-                    break;
-                }
-            }
+            error_msg = "read buffer alloc failed";
+            fail();
+            co_return;
         }
     }
-    catch (std::exception &e)
+
+    try
     {
-        DEBUG_LOG("Exception: %s", e.what());
-        error_msg = e.what();
-        iserror   = true;
+        auto plain  = sock;
+        auto secure = sslsock;
+        while (begin_raw())
+        {
+            auto block = asio::buffer(data, 512);
+            unsigned int n;
+            if (isssl)
+                n = static_cast<unsigned int>(co_await secure->async_read_some(block, asio::use_awaitable));
+            else
+                n = static_cast<unsigned int>(co_await plain->async_read_some(block, asio::use_awaitable));
+            if (!n || isclose || timed_out_.load())
+            {
+                fail();
+                co_return;
+            }
+            if (run_loop_fun)
+                run_loop_fun(self, n);
+            else if (async_run_loop_fun)
+                co_await async_run_loop_fun(self, n);
+            else
+                co_return;
+        }
     }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+        fail();
+    }
+}
+
+unsigned int rpc_client::read(unsigned char *buffer_data, unsigned int buffersize)
+{
+    io_guard reader(*this, socket_read_lock);
+    if (!reader.held || !begin_raw())
+        return 0;
+    try
+    {
+        auto block   = asio::buffer(buffer_data, buffersize);
+        const auto n = isssl ? sslsock->read_some(block) : sock->read_some(block);
+        if (!timed_out_.load() && (n || !buffersize))
+            return static_cast<unsigned int>(n);
+    }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+    }
+    fail();
+    return 0;
+}
+
+unsigned int rpc_client::read(std::string &buffer_data)
+{
+    const auto size = (std::min<std::size_t>)(buffer_data.size(), (std::numeric_limits<unsigned int>::max)());
+    return read(reinterpret_cast<unsigned char *>(buffer_data.data()), static_cast<unsigned int>(size));
+}
+
+asio::awaitable<unsigned int> rpc_client::async_read(unsigned char *buffer_data, unsigned int buffersize)
+{
+    auto self = weak_from_this().lock();
+    io_guard reader(*this, socket_read_lock);
+    if (!reader.held || !begin_raw())
+        co_return 0;
+    try
+    {
+        auto block  = asio::buffer(buffer_data, buffersize);
+        auto plain  = sock;
+        auto secure = sslsock;
+        std::size_t n;
+        if (isssl)
+            n = co_await secure->async_read_some(block, asio::use_awaitable);
+        else
+            n = co_await plain->async_read_some(block, asio::use_awaitable);
+        if (!isclose && !timed_out_.load() && (n || !buffersize))
+            co_return static_cast<unsigned int>(n);
+    }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+    }
+    fail();
+    co_return 0;
+}
+
+asio::awaitable<unsigned int> rpc_client::async_read(std::string &buffer_data)
+{
+    const auto size = (std::min<std::size_t>)(buffer_data.size(), (std::numeric_limits<unsigned int>::max)());
+    return async_read(reinterpret_cast<unsigned char *>(buffer_data.data()), static_cast<unsigned int>(size));
+}
+
+unsigned int rpc_client::write(unsigned char *data_out, unsigned int buffersize)
+{
+    return write(std::string_view(reinterpret_cast<char *>(data_out), buffersize));
+}
+
+unsigned int rpc_client::write(std::string_view value)
+{
+    io_guard writer(*this, socket_write_lock_);
+    if (!writer.held || !begin_raw())
+        return 0;
+    try
+    {
+        const auto n = isssl ? asio::write(*sslsock, asio::buffer(value)) : asio::write(*sock, asio::buffer(value));
+        if (!timed_out_.load() && n == value.size())
+            return static_cast<unsigned int>(n);
+    }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+    }
+    fail();
+    return 0;
+}
+
+asio::awaitable<unsigned int> rpc_client::async_write(unsigned char *data_out, unsigned int buffersize)
+{
+    return async_write(std::string_view(reinterpret_cast<char *>(data_out), buffersize));
+}
+
+asio::awaitable<unsigned int> rpc_client::async_write(std::string_view value)
+{
+    auto self = weak_from_this().lock();
+    io_guard writer(*this, socket_write_lock_);
+    if (!writer.held || !begin_raw())
+        co_return 0;
+    try
+    {
+        auto plain  = sock;
+        auto secure = sslsock;
+        std::size_t n;
+        if (isssl)
+            n = co_await asio::async_write(*secure, asio::buffer(value), asio::use_awaitable);
+        else
+            n = co_await asio::async_write(*plain, asio::buffer(value), asio::use_awaitable);
+        if (!isclose && !timed_out_.load() && n == value.size())
+            co_return static_cast<unsigned int>(n);
+    }
+    catch (const std::exception &e)
+    {
+        error_msg = e.what();
+    }
+    fail();
+    co_return 0;
 }
 
 }// namespace http
