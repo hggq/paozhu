@@ -15,6 +15,7 @@
 #include <ctime>
 #include <optional>
 #include <chrono>
+#include <thread>
 #include <openssl/sha.h>
 #include <openssl/evp.h>
 #include <openssl/err.h>

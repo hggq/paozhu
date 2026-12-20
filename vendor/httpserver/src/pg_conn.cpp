@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <ctime>
 #include <chrono>
+#include <thread>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 #include <openssl/rand.h>

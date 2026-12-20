@@ -8,6 +8,8 @@
 #include <string>
 #include <ctime>
 #include <cmath>
+#include <chrono>
+#include <thread>
 #include "pz_fileio.h"
 #include "terminal_color.h"
 #include <openssl/sha.h>
