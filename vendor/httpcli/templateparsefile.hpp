@@ -173,7 +173,7 @@ class viewtemplatefile
                     int sz = ftell(fp);
                     fseek(fp, 0, SEEK_SET);
                     std::string buf(sz, '\0');
-                    fread(&buf[0], 1, sz, fp);
+                    (void)fread(&buf[0], 1, sz, fp);
                     fclose(fp);
                     auto nl = buf.find('\n');
                     if (nl != std::string::npos)
@@ -286,7 +286,7 @@ namespace http
                 FILE *fp = fopen(iter->first.c_str(), "rb");
                 if (!fp) continue;
                 fseek(fp, 0, SEEK_END); int sz = ftell(fp); fseek(fp, 0, SEEK_SET);
-                std::string buf(sz, '\0'); fread(&buf[0], 1, sz, fp); fclose(fp);
+                std::string buf(sz, '\0'); (void)fread(&buf[0], 1, sz, fp); fclose(fp);
                 std::size_t pos = 0;
                 while ((pos = buf.find("<%c", pos)) != std::string::npos)
                 {

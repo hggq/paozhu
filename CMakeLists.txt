@@ -140,6 +140,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+message(STATUS "C++ standard: ${CMAKE_CXX_STANDARD} | Compiler: ${CMAKE_CXX_COMPILER} | Version: ${CMAKE_CXX_COMPILER_VERSION}")
+
 # ---- Common compiler options (interface library) ----
 add_library(project_warnings INTERFACE)
 if(MSVC)
