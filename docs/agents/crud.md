@@ -1,91 +1,13 @@
-### 4.6 Complete Controller Example
-
-```cpp
-#include "orm.h"
-#include "httppeer.h"
-#include "func.h"
-#include "testcrud.h"
-
-namespace http
-{
-// List page
-//@urlpath(null,crud/list)
-std::string crud_list(std::shared_ptr<httppeer> peer)
-{
-    httppeer &client = peer->get_peer();
-    
-    auto model = orm::cms::Article();
-    unsigned int page = client.get["page"].to_int();
-    if (page == 0) page = 1;
-    
-    auto [minpage, maxpage, curpage, totalpage] = model.page(page, 10, 5);   // 3rd parameter list_num: page link count
-    model.where("userid", client.session["userid"].to_int())
-         .desc("aid")
-         .fetch();
-    
-    client.val["list"].set_array();
-    for (auto &item : model.record)
-    {
-        obj_val row;
-        row["id"] = item.aid;
-        row["title"] = item.title;
-        client.val["list"].push(row);
-    }
-    
-    client.val["pagination"].set_object();
-    client.val["pagination"]["total"] = totalpage;
-    client.val["pagination"]["current"] = curpage;
-    
-    peer->view("crud/list");
-    return "";
-}
-
-// Add
-//@urlpath(null,crud/addpost)
-std::string crud_addpost(std::shared_ptr<httppeer> peer)
-{
-    httppeer &client = peer->get_peer();
-    
-    auto model = orm::cms::Article();
-    model.data.userid = client.session["userid"].to_int();
-    model.data.title = client.post["title"].to_string();
-    model.data.content = client.post["content"].to_string();
-    auto [effect, newId] = model.save();   // returns [affected rows, auto-increment ID]; save() already sets PK
-    
-    client.goto_url("/crud/list", 3, "Added successfully!");
-    return "";
-}
-
-// Edit
-//@urlpath(null,crud/editpost)
-std::string crud_editpost(std::shared_ptr<httppeer> peer)
-{
-    httppeer &client = peer->get_peer();
-    unsigned int id = client.post["id"].to_int();
-    
-    auto model = orm::cms::Article();
-    model.data.title = client.post["title"].to_string();
-    model.where("aid", id);
-    model.update("title");
-    
-    client.goto_url("/crud/list", 3, "Modified successfully!");
-    return "";
-}
-
-// Delete
-//@urlpath(null,crud/delete)
-std::string crud_delete(std::shared_ptr<httppeer> peer)
-{
-    httppeer &client = peer->get_peer();
-    unsigned int id = client.get["id"].to_int();
-    
-    auto model = orm::cms::Article();
-    model.where("aid", id).remove();
-    
-    client.val["code"] = 1;
-    client.val["msg"] = "Deleted successfully";
-    client.out_json();
-    return "";
-}
-}
-```
+# Article CRUD example
+Include `orm.h`, `httppeer.h`, `func.h` and `testcrud.h` before opening namespace `http`.
+Use [controller](controllers.md) signatures (`std::string`, `client`, return `""`) for `//@urlpath(null,crud/X)` → `crud_X`.
+Each uses a fresh `orm::cms::Article m`. Let `uid` be `client.session["userid"].to_int()` and IDs unsigned via `to_int()`.
+- **list** takes unsigned `client.get["page"].to_int()`, replacing zero with one.
+  `auto [min,max,current,total] = m.page(page,10,5)` counts before filtering (10 rows, 5 page links).
+  `m.where("userid",uid).desc("aid").fetch()` supplies `m.record`. Let `v` denote `client.val`.
+  After `v["list"].set_array()`, `push` one `obj_val` per record with `id` from `aid` and `title` from `title`.
+  After `v["pagination"].set_object()`, fill its `total` and `current` from the tuple. Render `peer->view("crud/list")`.
+- **addpost** sets `m.data.userid` to `uid` and copies POST `title` and `content` via `to_string()` to matching fields.
+  `m.save()` sets the PK and returns affected rows and auto-ID. **editpost** copies only POST title and reads POST `id`.
+  Edit with `m.where("aid",id).update("title")`. Both use `client.goto_url("/crud/list",3,msg)` with a success message.
+- **delete** uses GET `id` in `m.where("aid",id).remove()`, sets `client.val` code 1 and success msg, then `client.out_json()`.
