@@ -237,7 +237,7 @@ int router::lookup_exact(std::shared_ptr<httppeer> &peer, std::string &matched_p
     return idx;
 }
 
-// — 404 兜底位的一条前缀 walk：由短到长（先 user，再 user/info），最深 6 段；
+// — 404 兜底位的一条前缀 walk：由长到短（先 user/info，再 user），最深 6 段；
 //    外层是 slot（本站 → slot 0），所以本站的长前缀压得过全局的短前缀；表里没有就返回 -1，不做任何回落 —
 // fill_args=false 时纯只读；true 时把命中前缀之后的剩余段按注册时的 urlpath 名字表填进 peer->get
 int router::lookup_registered(std::shared_ptr<httppeer> &peer, std::string &matched_path, bool fill_args)
@@ -250,22 +250,34 @@ int router::lookup_registered(std::shared_ptr<httppeer> &peer, std::string &matc
     unsigned int slot = peer_slot(peer);
     int matched_plen  = 0;
 
+    // 先把路径在 '/' 处切出至多 6 个段尾（最后一个可落在串尾），供本站/全局两轮查表复用
+    std::size_t cuts[6];
+    int segs = 0;
+    std::size_t at = 1;
+    for (;;)
+    {
+        at = path.find('/', at);
+        cuts[segs++] = (at == std::string_view::npos) ? path.size() : at;
+        if (at == std::string_view::npos || segs == 6)
+            break;
+        ++at;
+    }
+
+    // 调用契约：进这里之前整条 urlpath 已在本站 slot 和 slot 0 各查过一次精确且未命中
+    // （resolve_idx 的 lookup_exact / loop 的 prefetch_routing），末 cut 等于全长时不再重复探
+    int deepest = (cuts[segs - 1] == path.size()) ? segs - 2 : segs - 1;
+
     auto walk_one_slot = [&](unsigned int s) -> int
     {
-        std::size_t end = 1;
-        for (int plen = 0; plen < 6; ++plen)
+        // 从最长段（deepest）往短段试，最深前缀命中即返回（/articles/show 压过 /articles）
+        for (int k = deepest; k >= 0; --k)
         {
-            end = path.find('/', end);
-            const std::size_t length = end == std::string_view::npos ? path.size() : end;
-            int hit = find_in_slot(s, path.substr(0, length), matched_path);
+            int hit = find_in_slot(s, path.substr(0, cuts[k]), matched_path);
             if (hit >= 0)
             {
-                matched_plen = plen;
+                matched_plen = k;
                 return hit;
             }
-            if (end == std::string_view::npos)
-                break;
-            ++end;
         }
         return -1;
     };
