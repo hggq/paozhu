@@ -176,7 +176,7 @@ static unsigned long long http2_frame_reserved_credit(std::string_view frame)
 }
 
 constexpr std::size_t H2_BATCH_MAX = H2_BATCH_MAX_SIZE;
- 
+
 // 本轮被拉进控制帧批次的 peer：pending 递减、写出冲账、异常补清都走这同一组栈上状态。
 struct h2_control_batch
 {
@@ -201,8 +201,10 @@ struct h2_control_batch
         for (std::size_t i = 0; i < peers.size(); ++i)
         {
             const auto &peer = peers[i];
-            if (!peer || !peer->h2s().in_batch) continue;
-            if (!pending_counted[i]) peer->consume_control_frame();
+            if (!peer || !peer->h2s().in_batch)
+                continue;
+            if (!pending_counted[i])
+                peer->consume_control_frame();
             peer->leave_send_batch();
             peer_session.http2_complete_active_peer(peer, false);
         }
@@ -217,11 +219,13 @@ static void h2_distribute_frames(std::size_t n_peers, unsigned int budget, unsig
     for (std::size_t i = 0; i < n_peers; ++i)
     {
         const unsigned int remaining_peers = static_cast<unsigned int>(n_peers - i);
-        unsigned int frames = (remaining + remaining_peers - 1) / remaining_peers;
-        if ((frames & 1U) != 0) ++frames;
+        unsigned int frames                = (remaining + remaining_peers - 1) / remaining_peers;
+        if ((frames & 1U) != 0)
+            ++frames;
         // 奇偶钳制在 budget 为奇数时会让 frames 超出 remaining，无钳制则 unsigned 回绕；
         // 当前调用方（H2_BATCH_MAX*2）恒为偶数，这里只兜底不变量被改坏的情况。
-        if (frames > remaining) frames = remaining;
+        if (frames > remaining)
+            frames = remaining;
         out[i] = static_cast<unsigned char>(frames);
         remaining -= frames;
     }
@@ -231,7 +235,7 @@ static void h2_distribute_frames(std::size_t n_peers, unsigned int budget, unsig
 static unsigned int h2_count_frames(std::string_view blob)
 {
     unsigned int frames = 0;
-    std::size_t offset = 0;
+    std::size_t offset  = 0;
     // blob 由 9 字节帧头 + 长度的完整帧拼成；不足一个帧头的尾部直接丢弃，
     // 不读 offset+1/+2，防止截断 blob 越界。
     while (offset + 9 <= blob.size())
@@ -246,14 +250,15 @@ static unsigned int h2_count_frames(std::string_view blob)
 }
 
 static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_session> &peer_session,
-                                              const std::shared_ptr<http2parse> &parser)
+                                               const std::shared_ptr<http2parse> &parser)
 {
     if (!parser || peer_session->http2_control_cleanup_count.load(std::memory_order_acquire) == 0)
         return false;
     {
         std::lock_guard<std::mutex> control_lock(peer_session->http2_send_control_frame_mutex);
         if (!peer_session->http2_send_control_frame_list.empty() ||
-            peer_session->http2_control_write_active.load(std::memory_order_acquire)) return false;
+            peer_session->http2_control_write_active.load(std::memory_order_acquire))
+            return false;
     }
     bool cleaned = false;
     for (auto it = parser->http_data.begin(); it != parser->http_data.end();)
@@ -265,10 +270,11 @@ static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_sess
             peer->clear_control_cleanup_pending();
             assert(peer_session->http2_control_cleanup_count.load(std::memory_order_relaxed) > 0);
             --peer_session->http2_control_cleanup_count;
-            it = parser->http_data.erase(it);
+            it      = parser->http_data.erase(it);
             cleaned = true;
         }
-        else ++it;
+        else
+            ++it;
     }
     for (auto it = parser->http_data_weak.begin(); it != parser->http_data_weak.end();)
     {
@@ -277,7 +283,7 @@ static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_sess
         {
             // 池复用架构下正常流完成已由 release_peer_to_pool 主动 erase weak 条目；
             // 这里仅兜底异常丢弃场景，极少触发。
-            it = parser->http_data_weak.erase(it);
+            it      = parser->http_data_weak.erase(it);
             cleaned = true;
             continue;
         }
@@ -287,10 +293,11 @@ static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_sess
             peer->clear_control_cleanup_pending();
             assert(peer_session->http2_control_cleanup_count.load(std::memory_order_relaxed) > 0);
             --peer_session->http2_control_cleanup_count;
-            it = parser->http_data_weak.erase(it);
+            it      = parser->http_data_weak.erase(it);
             cleaned = true;
         }
-        else ++it;
+        else
+            ++it;
     }
     return cleaned;
 }
@@ -299,15 +306,17 @@ static bool http2_clear_control_stream_indexes(const std::shared_ptr<client_sess
 // 10 轮清一次。返回 true = 确实清掉了条目。
 static bool http2_sweep_control_indexes(const std::shared_ptr<client_session> &peer_session,
                                         const std::shared_ptr<http2parse> &parser,
-                                        unsigned int &cleanup_tick, bool idle)
+                                        unsigned int &cleanup_tick,
+                                        bool idle)
 {
-    if (!idle && ++cleanup_tick < 10) return false;
+    if (!idle && ++cleanup_tick < 10)
+        return false;
     cleanup_tick = 0;
     return http2_clear_control_stream_indexes(peer_session, parser);
 }
 
 static void http2_shutdown_control_frames(const std::shared_ptr<client_session> &peer_session,
-                                const std::shared_ptr<http2parse> &parser)
+                                          const std::shared_ptr<http2parse> &parser)
 {
     peer_session->http2_closing.store(true, std::memory_order_release);
     peer_session->isclose.store(true, std::memory_order_release);
@@ -316,19 +325,20 @@ static void http2_shutdown_control_frames(const std::shared_ptr<client_session> 
     std::unique_lock<std::mutex> control_lock(peer_session->http2_send_control_frame_mutex);
     while (!peer_session->http2_send_control_frame_list.empty())
     {
-        auto it = peer_session->http2_send_control_frame_list.begin();
-        auto peer = it->stream_peer.lock();
+        auto it               = peer_session->http2_send_control_frame_list.begin();
+        auto peer             = it->stream_peer.lock();
         const auto frame_view = std::string_view(
-            reinterpret_cast<const char *>(it->content.data()), it->content.size());
-        const unsigned int frame_stream_id = frame_view.size() >= 9
-            ? http2_control_frame_stream_id(frame_view) : 0;
-        const bool stream_frame = frame_stream_id != 0 &&
-            (static_cast<unsigned char>(frame_view[3]) == 0x00 ||
-             static_cast<unsigned char>(frame_view[3]) == 0x01);
+            reinterpret_cast<const char *>(it->content.data()),
+            it->content.size());
+        const unsigned int frame_stream_id = frame_view.size() >= 9 ? http2_control_frame_stream_id(frame_view) : 0;
+        const bool stream_frame            = frame_stream_id != 0 &&
+                                  (static_cast<unsigned char>(frame_view[3]) == 0x00 ||
+                                   static_cast<unsigned char>(frame_view[3]) == 0x01);
         if (peer && (peer->socket_session.get() != peer_session.get() ||
                      peer->stream_id != frame_stream_id))
         {
-            if (stream_frame) peer->consume_control_frame();
+            if (stream_frame)
+                peer->consume_control_frame();
             peer_session->http2_send_control_frame_list.erase(it);
             continue;
         }
@@ -362,15 +372,18 @@ struct h2_file_read_job
 
     bool operator()(std::shared_ptr<httppeer> &task_peer) const
     {
-        if (task_peer->isclose.load(std::memory_order_relaxed)) return false;
+        if (task_peer->isclose.load(std::memory_order_relaxed))
+            return false;
         auto &out = task_peer->output;
         out.resize(want);
-        if (pz_fseek64(fp, offset) != 0) return false;
+        if (pz_fseek64(fp, offset) != 0)
+            return false;
         std::size_t done = 0;
         while (done < out.size())
         {
             const auto n = std::fread(out.data() + done, 1, out.size() - done, fp);
-            if (n == 0) break;
+            if (n == 0)
+                break;
             done += n;
         }
         return done == out.size();
@@ -383,15 +396,15 @@ asio::awaitable<void> httpserver::http2_refill_peer_file(std::shared_ptr<httppee
     bool ready = false;
     try
     {
-        auto &file = *peer->h2file;
+        auto &file          = *peer->h2file;
         const auto read_now = std::chrono::steady_clock::now();
         if (file.last_read_time.time_since_epoch().count() != 0 &&
             read_now - file.last_read_time < CONST_HTTP2_FILE_FAST_READ_INTERVAL)
             file.read_size = std::min(httppeer::h2_file_state_t::MAX_READ_SIZE, file.read_size * 2);
-        const auto offset = file.offset;
+        const auto offset         = file.offset;
         const auto file_remaining = file.remaining;
-        const auto want = static_cast<std::size_t>(std::min<unsigned long long>(file_remaining, file.read_size));
-        auto step = co_await co_pool_run_bool(h2_file_read_job{file.fp.get(), offset, want}, peer);
+        const auto want           = static_cast<std::size_t>(std::min<unsigned long long>(file_remaining, file.read_size));
+        auto step                 = co_await co_pool_run_bool(h2_file_read_job{file.fp.get(), offset, want}, peer);
         if (!step.rejected && !step.eptr && step.value &&
             !peer->isclose.load(std::memory_order_relaxed) &&
             !peer_session->isclose.load(std::memory_order_relaxed) &&
@@ -399,9 +412,10 @@ asio::awaitable<void> httpserver::http2_refill_peer_file(std::shared_ptr<httppee
         {
             file.offset += want;
             file.remaining -= want;
-            file.last_read_time = std::chrono::steady_clock::now();
+            file.last_read_time  = std::chrono::steady_clock::now();
             peer->h2s().send_pos = 0;
-            if (file.remaining == 0) peer->h2file.reset();
+            if (file.remaining == 0)
+                peer->h2file.reset();
             ready = true;
         }
     }
@@ -426,7 +440,7 @@ asio::awaitable<void> httpserver::http2_send_response(std::shared_ptr<httppeer> 
     if (!peer->isset_type())
         peer->type("text/html; charset=utf-8");
 
-    const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
+    const bool head         = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
     unsigned long long clen = 0;
     if (head)
     {
@@ -437,15 +451,12 @@ asio::awaitable<void> httpserver::http2_send_response(std::shared_ptr<httppeer> 
     else if (peer->compress == 0)
     {
         http2_compress_output(peer, peer->h2s().send_content, clen);
-        peer->h2s().is_send_type = peer->h2s().send_content.empty()
-                                       ? httppeer::h2send_state_t::src_out
-                                       : httppeer::h2send_state_t::src_content;
+        peer->h2s().is_send_type = peer->h2s().send_content.empty() ? httppeer::h2send_state_t::src_out : httppeer::h2send_state_t::src_content;
     }
     else
     {
         peer->length(peer->h2s().body_ref ? peer->h2s().body_ref->size() : peer->output.size());
-        peer->h2s().is_send_type = peer->h2s().body_ref ? httppeer::h2send_state_t::src_body_ref
-                                                        : httppeer::h2send_state_t::src_out;
+        peer->h2s().is_send_type = peer->h2s().body_ref ? httppeer::h2send_state_t::src_body_ref : httppeer::h2send_state_t::src_out;
     }
 
     auto sess = peer->socket_session;
@@ -466,10 +477,11 @@ asio::awaitable<void> httpserver::http2_send_response(std::shared_ptr<httppeer> 
 
 // 文件/Range：peer 接管文件句柄，首块读入 output 后注册；当前块发完后异步补读下一块。
 asio::awaitable<bool> httpserver::http2_send_file(std::shared_ptr<httppeer> peer,
-                                                       std::unique_ptr<std::FILE, int (*)(std::FILE *)> fp,
-                                                       unsigned long long offset, unsigned long long total)
+                                                  std::unique_ptr<std::FILE, int (*)(std::FILE *)> fp,
+                                                  unsigned long long offset,
+                                                  unsigned long long total)
 {
-    auto sess = peer->socket_session;
+    auto sess        = peer->socket_session;
     std::FILE *rawfp = fp.get();
     if (peer->isclose.load(std::memory_order_relaxed) || peer->h2s().stream_is_dead ||
         peer->h2s().rst_pending || sess->isclose.load(std::memory_order_relaxed) ||
@@ -483,7 +495,8 @@ asio::awaitable<bool> httpserver::http2_send_file(std::shared_ptr<httppeer> peer
     const unsigned long long first_size = std::min<unsigned long long>(total, httppeer::h2_file_state_t::INITIAL_READ_SIZE);
     peer->output.resize(static_cast<std::size_t>(first_size));
     auto step = co_await co_pool_run_bool(
-        h2_file_read_job{rawfp, offset, static_cast<std::size_t>(first_size)}, peer);
+        h2_file_read_job{rawfp, offset, static_cast<std::size_t>(first_size)},
+        peer);
     if (step.rejected || step.eptr || !step.value)
     {
         peer->output.clear();
@@ -495,18 +508,18 @@ asio::awaitable<bool> httpserver::http2_send_file(std::shared_ptr<httppeer> peer
         co_return false;
 
     peer->h2file.reset();
-    const bool headers_sent = peer->h2s().headers_sent.load(std::memory_order_acquire);
-    const auto send_window = peer->h2s().send_window.load(std::memory_order_relaxed);
+    const bool headers_sent      = peer->h2s().headers_sent.load(std::memory_order_acquire);
+    const auto send_window       = peer->h2s().send_window.load(std::memory_order_relaxed);
     const auto send_totoal_bytes = peer->h2s().send_totoal_bytes.load(std::memory_order_relaxed);
-    const auto send_reserved = peer->h2s().send_reserved.load(std::memory_order_relaxed);
+    const auto send_reserved     = peer->h2s().send_reserved.load(std::memory_order_relaxed);
     peer->h2s().reset();
     peer->h2s().headers_sent.store(headers_sent, std::memory_order_release);
     peer->h2s().send_window.store(send_window, std::memory_order_relaxed);
     peer->h2s().send_totoal_bytes.store(send_totoal_bytes, std::memory_order_relaxed);
     peer->h2s().send_reserved.store(send_reserved, std::memory_order_relaxed);
-    peer->h2file = std::make_unique<httppeer::h2_file_state_t>(std::move(fp));
-    peer->h2file->offset    = offset + first_size;
-    peer->h2file->remaining = total - first_size;
+    peer->h2file                 = std::make_unique<httppeer::h2_file_state_t>(std::move(fp));
+    peer->h2file->offset         = offset + first_size;
+    peer->h2file->remaining      = total - first_size;
     peer->h2file->last_read_time = std::chrono::steady_clock::now();
     if (peer->h2file->remaining == 0)
         peer->h2file.reset();
@@ -624,7 +637,7 @@ asio::awaitable<void> httpserver::http2_co_send_304(std::shared_ptr<httppeer> pe
     peer->type(content_type);
     peer->output.clear();
     peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
-    auto sess = peer->socket_session;
+    auto sess                = peer->socket_session;
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
 }
@@ -662,7 +675,7 @@ inline void static_cache_write_file(const std::string &final_path, const std::st
     std::string cache_tmp = final_path + ".tmp" +
                             get_server_app().process_id_str +
                             std::to_string(tmp_seq.fetch_add(1));
-    std::FILE *wfp        = std::fopen(cache_tmp.c_str(), "wb");
+    std::FILE *wfp = std::fopen(cache_tmp.c_str(), "wb");
     if (!wfp)
     {
         return;
@@ -710,14 +723,16 @@ inline void static_cache_touch_file(const std::string &path)
 // Decoupled from HTTP-layer etag; both warm-up and runtime compute from file path.
 inline std::string static_cache_l2_path(
     const std::string &temp_path,
-    const std::string &abs_path, const struct stat &st, bool want_br)
+    const std::string &abs_path,
+    const struct stat &st,
+    bool want_br)
 {
     std::string name = temp_path;
     if (!name.empty() && name.back() != '/')
         name.push_back('/');
     name.append("statichtml/");
     const std::string path_hash = to_hexstring(std::hash<std::string>{}(abs_path));
-    name.push_back(path_hash[0]);   // 首字符一级分桶，避免单目录文件过多
+    name.push_back(path_hash[0]);// 首字符一级分桶，避免单目录文件过多
     name.push_back('/');
     name.append(path_hash);
     name.push_back('.');
@@ -742,7 +757,10 @@ inline void static_cache_mirror_sibling(const std::shared_ptr<httppeer> &peer, c
     if (!static_server_var.static_file_compress_cache || static_server_var.temp_path.empty() || body.empty())
         return;
     std::string name = static_cache_l2_path(
-        static_server_var.temp_path, peer->sendfilename, peer->fileinfo, want_br);
+        static_server_var.temp_path,
+        peer->sendfilename,
+        peer->fileinfo,
+        want_br);
     std::error_code ec;
     fs::path parent = fs::path(name).parent_path();
     if (!fs::exists(parent, ec))
@@ -765,7 +783,7 @@ struct h2_compress_inflight_guard
 {
     std::string key;
     explicit h2_compress_inflight_guard(std::string k) : key(std::move(k)) {}
-    h2_compress_inflight_guard(const h2_compress_inflight_guard &) = delete;
+    h2_compress_inflight_guard(const h2_compress_inflight_guard &)            = delete;
     h2_compress_inflight_guard &operator=(const h2_compress_inflight_guard &) = delete;
     ~h2_compress_inflight_guard()
     {
@@ -773,13 +791,12 @@ struct h2_compress_inflight_guard
         h2_compress_inflight.erase(key);
     }
 };
-} // namespace
+}// namespace
 
 // 框架侧 L2 压缩缓存写入口（声明见 static_mem_cache.hpp）。
 // 给预热/运维入口用：业务层只交源文件路径、路由 stat 和压缩正文，
 // temp/statichtml 的分桶路径、存在性检查和 0600 原子写都留在框架内。
-bool static_mem_cache_write_compressed(const std::string &abs_path, const struct stat &st,
-                                       const std::string &body, bool want_br)
+bool static_mem_cache_write_compressed(const std::string &abs_path, const struct stat &st, const std::string &body, bool want_br)
 {
     server_loaclvar &static_server_var = get_server_global_var();
     if (!static_server_var.static_file_compress_cache || static_server_var.temp_path.empty() || body.empty())
@@ -820,8 +837,7 @@ struct http2_compress_job
     unsigned char type = 0;
 };
 template <typename JobT>
-asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job,
-                                                         bool l2_already_missed)
+asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppeer> peer, JobT &job, bool l2_already_missed)
 {
 
     server_loaclvar &static_server_var = get_server_global_var();
@@ -832,18 +848,21 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
     // L2 disk cache switch: compression still happens and is sent; only persistence
     // (and the fp-streaming hit that needs the file on disk) is skipped.
     const bool l2_disk = static_server_var.static_file_compress_cache &&
-        !static_server_var.temp_path.empty();
+                         !static_server_var.temp_path.empty();
 
     // L2 磁盘缓存路径：纯文件系统语义键（hash(abs_path) + stat 版本戳），
     // 与 HTTP etag 解耦。热身入口和运行时请求都能用文件路径直接算出同一个键。
     // L2 disk cache path: filesystem-semantics key (hash(abs_path) + stat version).
     // Decoupled from HTTP etag; warm-up and runtime compute the same key from file path.
     const bool want_br = peer->state.br;
-    peer->compress = want_br ? 2 : (peer->state.gzip ? 1 : 0);
+    peer->compress     = want_br ? 2 : (peer->state.gzip ? 1 : 0);
     if (l2_disk)
     {
         job.file_name = static_cache_l2_path(
-            static_server_var.temp_path, peer->sendfilename, peer->fileinfo, want_br);
+            static_server_var.temp_path,
+            peer->sendfilename,
+            peer->fileinfo,
+            want_br);
     }
     // 缓存目录缺失/只读/无权限时不能把异常抛出协程：整段用 error_code 重载，
     // 失败就当没有缓存，压缩结果照样在内存里发出去，只是不落盘。
@@ -982,7 +1001,7 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         }
         const h2_compress_inflight_guard inflight_guard(std::move(inflight_key));
 
-        long long file_size = static_cast<long long>(job.content_length);
+        long long file_size                        = static_cast<long long>(job.content_length);
         std::shared_ptr<const std::string> src_raw = job.src_raw;
         if (!src_raw && !job.fp.get() && !job.content.empty())
             src_raw = std::make_shared<const std::string>(std::move(job.content));
@@ -996,7 +1015,7 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
             // 压缩是 CPU 密集段，投业务池跑，不在 strand 上停住同连接的解析与其他流。
             auto cstep = co_await co_pool_run_step(
                 [fp = job.fp.get(), file_size, src_raw]() -> std::string
-            {
+                {
                 std::string out;
                 if (src_raw)
                 {
@@ -1027,7 +1046,7 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
         {
             auto cstep = co_await co_pool_run_step(
                 [fp = job.fp.get(), file_size, src_raw]() -> std::string
-            {
+                {
                 std::string out;
                 if (src_raw)
                 {
@@ -1074,14 +1093,13 @@ asio::awaitable<void> httpserver::http2_co_send_compress(std::shared_ptr<httppee
                 // 磁盘上另一种 L2 已存在则跳过，避免重复压缩；不落盘时没有姊妹文件可查，
                 // 直接双压（另一种 codec 至少能挂进 L1）。
                 std::error_code sib_ec;
-                const std::string sib_name = l2_disk
-                    ? static_cache_sibling_name(job.file_name, job.type) : std::string();
+                const std::string sib_name = l2_disk ? static_cache_sibling_name(job.file_name, job.type) : std::string();
                 if (!l2_disk || (!sib_name.empty() && !fs::exists(sib_name, sib_ec)))
                 {
                     const bool alt_br = (job.type == 16);
-                    auto astep = co_await co_pool_run_step(
+                    auto astep        = co_await co_pool_run_step(
                         [src_raw = job.src_raw, alt_br]() -> std::string
-                    {
+                        {
                         std::string out;
                         if (alt_br)
                         {
@@ -1141,7 +1159,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     // 源文件进 L1 的资格由 static_cache_file_size 注入（[512K, 8M]，默认 512K）；
     // 落盘压缩上限仍是 send_compress 里的 16M。
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
-        static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
+                               static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
     {
         mem_entry = static_mem_lookup(peer->sendfilename, peer->fileinfo);
@@ -1154,7 +1172,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     }
 
     const unsigned long long file_length = static_cast<unsigned long long>(peer->fileinfo.st_size);
-    std::string file_ext = get_fileext(peer->sendfilename);
+    std::string file_ext                 = get_fileext(peer->sendfilename);
     std::string content_type;
     if (file_ext.size() > 0)
     {
@@ -1174,13 +1192,19 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
     {
         std::shared_ptr<const std::string> l1_body;
         if (peer->state.br && mem_entry->br_body)
-        { peer->compress = 2; l1_body = mem_entry->br_body; }
+        {
+            peer->compress = 2;
+            l1_body        = mem_entry->br_body;
+        }
         else if (peer->state.gzip && mem_entry->gzip_body)
-        { peer->compress = 1; l1_body = mem_entry->gzip_body; }
+        {
+            peer->compress = 1;
+            l1_body        = mem_entry->gzip_body;
+        }
 
         if (l1_body)
         {
-            DEBUG_LOG("http2 send cache file: %s",peer->sendfilename.c_str());
+            DEBUG_LOG("http2 send cache file: %s", peer->sendfilename.c_str());
 
             if (peer->etag == etag)
             {
@@ -1192,9 +1216,9 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", etag);
             peer->length(l1_body->size());
-            peer->h2s().body_ref  = std::move(l1_body);
+            peer->h2s().body_ref     = std::move(l1_body);
             peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
-            auto sess = peer->socket_session;
+            auto sess                = peer->socket_session;
             if (sess)
                 sess->http2_send_queue_add(peer);
             co_return;
@@ -1216,16 +1240,14 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         peer->type(content_type);
         peer->output.clear();
         peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
-        auto sess = peer->socket_session;
+        auto sess                = peer->socket_session;
         if (sess)
             sess->http2_send_queue_add(peer);
         co_return;
     }
 
     // Level 1 raw hit, no compression needed or compression skipped
-    if (mem_entry && mem_entry->raw && !((peer->state.gzip || peer->state.br) &&
-        file_length > 0 && file_length < 16877216 &&
-        file_ext.size() > 0 && mime_compress.contains(file_ext) && etag.size() > 0))
+    if (mem_entry && mem_entry->raw && !((peer->state.gzip || peer->state.br) && file_length > 0 && file_length < 16877216 && file_ext.size() > 0 && mime_compress.contains(file_ext) && etag.size() > 0))
     {
         peer->status(200);
         peer->length(file_length);
@@ -1234,9 +1256,9 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             peer->set_header("accept-ranges", "bytes");
         peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
         peer->set_header("etag", etag);
-        peer->h2s().body_ref = mem_entry->raw;
+        peer->h2s().body_ref     = mem_entry->raw;
         peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
-        auto sess = peer->socket_session;
+        auto sess                = peer->socket_session;
         if (sess)
             sess->http2_send_queue_add(peer);
         co_return;
@@ -1270,8 +1292,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
                 l2_path = static_cache_l2_path(tp, peer->sendfilename, peer->fileinfo, want_br);
         }
         bool l2_existed_but_too_big = false;
-        auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo,
-                                                        want_br, l2_path, &l2_existed_but_too_big);
+        auto sib_body               = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo, want_br, l2_path, &l2_existed_but_too_big);
         if (sib_body)
         {
             // 读进来的兄弟压缩体同样落一份 L2 磁盘缓存。
@@ -1283,9 +1304,9 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             peer->set_header("last-modified", header_gmttime(peer->fileinfo.st_mtime));
             peer->set_header("etag", etag);
             peer->length(sib_body->size());
-            peer->h2s().body_ref = std::move(sib_body);
+            peer->h2s().body_ref     = std::move(sib_body);
             peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
-            auto sess = peer->socket_session;
+            auto sess                = peer->socket_session;
             if (sess)
                 sess->http2_send_queue_add(peer);
             co_return;
@@ -1321,18 +1342,17 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
             if (job.alt_type == 17 && bp == nullptr)
             {
                 alt_copy = job.alt_content;
-                bp = &alt_copy;
+                bp       = &alt_copy;
             }
             else if (job.alt_type == 16 && gp == nullptr)
             {
                 alt_copy = job.alt_content;
-                gp = &alt_copy;
+                gp       = &alt_copy;
             }
             std::shared_ptr<const std::string> br_body, gzip_body;
             static_mem_attach_both(mem_entry, peer->sendfilename, peer->fileinfo, bp, gp, br_body, gzip_body);
-            cached_body = (job.type == 17)   ? std::move(br_body)
-                        : (job.type == 16)   ? std::move(gzip_body)
-                                             : nullptr;
+            cached_body = (job.type == 17) ? std::move(br_body) : (job.type == 16) ? std::move(gzip_body) :
+                                                                                     nullptr;
         }
 
         peer->status(200);
@@ -1344,7 +1364,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
 
         if (cached_body)
         {
-            peer->h2s().body_ref = std::move(cached_body);
+            peer->h2s().body_ref     = std::move(cached_body);
             peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
             peer->length(peer->h2s().body_ref->size());
             auto sess = peer->socket_session;
@@ -1359,7 +1379,7 @@ asio::awaitable<void> httpserver::http2_co_send_file(std::shared_ptr<httppeer> p
         else if (mem_entry && !job.fp.get())
         {
             // 压缩失败回退原文：直接用缓存里的 raw，省掉 co_send_compress 里那份拷贝
-            peer->h2s().body_ref = mem_entry->raw;
+            peer->h2s().body_ref     = mem_entry->raw;
             peer->h2s().is_send_type = httppeer::h2send_state_t::src_body_ref;
             peer->length(peer->h2s().body_ref->size());
             auto sess = peer->socket_session;
@@ -1392,10 +1412,10 @@ asio::awaitable<void> httpserver::http2_send_status_content(std::shared_ptr<http
     peer->status(status_code);
     peer->length(bodycontent.size());
     peer->type("text/html; charset=utf-8");
-    const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
-    peer->output = head ? std::string() : bodycontent;
+    const bool head          = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
+    peer->output             = head ? std::string() : bodycontent;
     peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
-    auto sess = peer->socket_session;
+    auto sess                = peer->socket_session;
     if (!sess || !sess->http2_send_queue_add(peer))
         co_return;
 }
@@ -1562,7 +1582,7 @@ asio::awaitable<void> httpserver::send_cors_domain(std::shared_ptr<httppeer> pee
         peer->compress = 0;
         peer->output.clear();
         peer->h2s().is_send_type = httppeer::h2send_state_t::src_out;
-        auto sess = peer->socket_session;
+        auto sess                = peer->socket_session;
         if (sess)
             sess->http2_send_queue_add(peer);
     }
@@ -1908,7 +1928,7 @@ asio::awaitable<void> httpserver::http2loop(std::shared_ptr<httppeer> peer)
         // 语义与 http1loop 同处一致。
         if (!send_compress_enable)
         {
-            peer->state.br = false;
+            peer->state.br   = false;
             peer->state.gzip = false;
         }
 
@@ -2014,6 +2034,19 @@ asio::awaitable<void> httpserver::http2loop(std::shared_ptr<httppeer> peer)
             peer->etag.clear();
 
             DEBUG_LOG("---  htttp2 co handle --------");
+            if (log_enable)
+            {
+                // host_log：开关命中才异步入库 cms.sitelog，否则走默认（仅写盘）
+                if (sysconfigpath.host_log_enable &&
+                    peer->host_index < sysconfigpath.sitehostinfos.size() &&
+                    sysconfigpath.sitehostinfos[peer->host_index].is_host_log &&
+                    peer->socket_session != nullptr)
+                {
+                    asio::co_spawn(peer->socket_session->strand_, [peer, host = std::string(peer->host), host_index = peer->host_index]() -> asio::awaitable<void>
+                                   { co_await hook_host_log(peer, host, host_index); },
+                                   asio::detached);
+                }
+            }
 
             co_await get_router().co_resolve(peer, routeidx);
 
@@ -2103,7 +2136,7 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
 {
 
     http1_send_queue_pool &send_queue_obj = get_http1_send_queue_pool();
-    auto send_file_obj               = send_queue_obj.get_cache_ptr();
+    auto send_file_obj                    = send_queue_obj.get_cache_ptr();
 
     std::shared_ptr<const static_mem_entry> mem_entry;
     std::shared_ptr<const std::string> cached_body;
@@ -2113,7 +2146,7 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
     // 源文件进 L1 的资格由 static_cache_file_size 注入（[512K, 8M]，默认 512K）；
     // 落盘压缩上限仍是 send_compress 里的 16M。
     const bool is_small_file = static_file_enable && peer->fileinfo.st_size > 0 &&
-        static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
+                               static_cast<std::size_t>(peer->fileinfo.st_size) <= STATIC_MEM_MAX_FILE_SIZE;
     if (is_small_file)
     {
         mem_entry = static_mem_lookup(peer->sendfilename, peer->fileinfo);
@@ -2134,14 +2167,20 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
         {
             std::shared_ptr<const std::string> l1_body;
             if (peer->state.br && mem_entry->br_body)
-            { peer->compress = 2; l1_body = mem_entry->br_body; }
+            {
+                peer->compress = 2;
+                l1_body        = mem_entry->br_body;
+            }
             else if (peer->state.gzip && mem_entry->gzip_body)
-            { peer->compress = 1; l1_body = mem_entry->gzip_body; }
+            {
+                peer->compress = 1;
+                l1_body        = mem_entry->gzip_body;
+            }
 
             if (l1_body)
             {
-                send_file_obj->peer           = peer;
-                send_file_obj->file_ext       = fext;
+                send_file_obj->peer     = peer;
+                send_file_obj->file_ext = fext;
                 send_file_obj->content_type.clear();
                 if (auto mime_iter = mime_map.find(fext); mime_iter != mime_map.end())
                     send_file_obj->content_type = mime_iter->second;
@@ -2245,28 +2284,28 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                                 const std::string &tp = get_server_global_var().temp_path;
                                 if (!tp.empty() && get_server_global_var().static_file_compress_cache)
                                     l2_path = static_cache_l2_path(
-                                        tp, peer->sendfilename, peer->fileinfo, want_br);
+                                        tp,
+                                        peer->sendfilename,
+                                        peer->fileinfo,
+                                        want_br);
                             }
                             bool l2_existed_but_too_big = false;
-                            auto sib_body = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename,
-                                                                            peer->fileinfo, want_br, l2_path,
-                                                                            &l2_existed_but_too_big);
+                            auto sib_body               = static_mem_load_sibling_runtime(mem_entry, peer->sendfilename, peer->fileinfo, want_br, l2_path, &l2_existed_but_too_big);
                             if (sib_body)
                             {
                                 // 读进来的兄弟压缩体同样落一份 L2 磁盘缓存。
                                 static_cache_mirror_sibling(peer, *sib_body, want_br);
-                                peer->compress = want_br ? 2 : 1;
-                                send_file_obj->type = want_br ? 17 : 16;
+                                peer->compress                = want_br ? 2 : 1;
+                                send_file_obj->type           = want_br ? 17 : 16;
                                 send_file_obj->content_length = sib_body->size();
-                                cached_body = std::move(sib_body);
+                                cached_body                   = std::move(sib_body);
                             }
                             else
                             {
                                 if (mem_entry)
                                     send_file_obj->src_raw = mem_entry->raw;
                                 // L2 存在但超过内存上限时不能跳过 exists，否则每请求都会重压。
-                                co_await http2_co_send_compress(peer, *send_file_obj,
-                                                                !l2_existed_but_too_big);
+                                co_await http2_co_send_compress(peer, *send_file_obj, !l2_existed_but_too_big);
                                 // 同 h2 路径，双压体一次 attach_both 合并发布。
                                 if (mem_entry)
                                 {
@@ -2279,18 +2318,17 @@ asio::awaitable<void> httpserver::http1_send_file(std::shared_ptr<httppeer> peer
                                     if (send_file_obj->alt_type == 17 && bp == nullptr)
                                     {
                                         alt_copy = send_file_obj->alt_content;
-                                        bp = &alt_copy;
+                                        bp       = &alt_copy;
                                     }
                                     else if (send_file_obj->alt_type == 16 && gp == nullptr)
                                     {
                                         alt_copy = send_file_obj->alt_content;
-                                        gp = &alt_copy;
+                                        gp       = &alt_copy;
                                     }
                                     std::shared_ptr<const std::string> br_body, gzip_body;
                                     static_mem_attach_both(mem_entry, peer->sendfilename, peer->fileinfo, bp, gp, br_body, gzip_body);
-                                    cached_body = (send_file_obj->type == 17) ? std::move(br_body)
-                                                : (send_file_obj->type == 16) ? std::move(gzip_body)
-                                                                              : nullptr;
+                                    cached_body = (send_file_obj->type == 17) ? std::move(br_body) : (send_file_obj->type == 16) ? std::move(gzip_body) :
+                                                                                                                                   nullptr;
                                 }
                             }
                         }
@@ -2423,7 +2461,7 @@ asio::awaitable<void> httpserver::http1_send_file_range(std::shared_ptr<httppeer
     // 调用方保证 method == GET 且 rangebytes 为真（见 http1loop 的静态文件分派）。
     // HEAD 走 http1_send_file，按完整实体回响应头，不进入本函数。
     http1_send_queue_pool &send_queue_obj = get_http1_send_queue_pool();
-    auto send_file_obj               = send_queue_obj.get_cache_ptr();
+    auto send_file_obj                    = send_queue_obj.get_cache_ptr();
     // 抛出时也归还池对象
     try
     {
@@ -2872,7 +2910,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
         // send_compress_enable=0：最早收口点清压缩标志，见 http2loop 同处注释
         if (!send_compress_enable)
         {
-            peer->state.br = false;
+            peer->state.br   = false;
             peer->state.gzip = false;
         }
 
@@ -3043,6 +3081,20 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
 
             DEBUG_LOG("---  http1 co handle %s--------", peer->sendfilename.c_str());
 
+            if (log_enable)
+            {
+                // host_log：开关命中才异步入库 cms.sitelog，否则走默认（仅写盘）
+                if (sysconfigpath.host_log_enable &&
+                    peer->host_index < sysconfigpath.sitehostinfos.size() &&
+                    sysconfigpath.sitehostinfos[peer->host_index].is_host_log &&
+                    peer_session != nullptr)
+                {
+                    asio::co_spawn(peer_session->strand_, [peer, host = std::string(peer->host), host_index = peer->host_index]() -> asio::awaitable<void>
+                                   { co_await hook_host_log(peer, host, host_index); },
+                                   asio::detached);
+                }
+            }
+
             // — v6: 链的执行统一在 router::co_resolve —
             // sync pre/regfun → ThreadPool，coro → 就地 co_await
             co_await get_router().co_resolve(peer, routeidx);
@@ -3124,7 +3176,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                         // 也比分两次 write_some 少一次系统调用。
                                         const std::size_t hsz = htmlcontent.size();
                                         const std::size_t bsz = tempcompress.size();
-                                        std::size_t hn = sock->write_some(
+                                        std::size_t hn        = sock->write_some(
                                             std::array<asio::const_buffer, 2>{
                                                 asio::const_buffer(htmlcontent.data(), hsz),
                                                 asio::const_buffer(tempcompress.data(), bsz)},
@@ -3139,10 +3191,10 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                                 const std::size_t hoff = hn < hsz ? hn : hsz;
                                                 const std::size_t boff = hn - hoff;
                                                 co_await asio::async_write(*sock,
-                                                    std::array<asio::const_buffer, 2>{
-                                                        asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
-                                                        asio::const_buffer(tempcompress.data() + boff, bsz - boff)},
-                                                    asio::use_awaitable);
+                                                                           std::array<asio::const_buffer, 2>{
+                                                                               asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
+                                                                               asio::const_buffer(tempcompress.data() + boff, bsz - boff)},
+                                                                           asio::use_awaitable);
                                             }
                                             DEBUG_LOG("---  http1 compress fast-path --------");
                                             clear_peer_data(peer);
@@ -3219,7 +3271,7 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                         // 头 + 体一次 writev，不拼合并缓冲；剩余按落点自己切
                         const std::size_t hsz = htmlcontent.size();
                         const std::size_t bsz = peer->output.size();
-                        std::size_t hn = sock->write_some(
+                        std::size_t hn        = sock->write_some(
                             std::array<asio::const_buffer, 2>{
                                 asio::const_buffer(htmlcontent.data(), hsz),
                                 asio::const_buffer(peer->output.data(), bsz)},
@@ -3232,10 +3284,10 @@ asio::awaitable<void> httpserver::http1loop(std::shared_ptr<httppeer> peer,
                                 const std::size_t hoff = hn < hsz ? hn : hsz;
                                 const std::size_t boff = hn - hoff;
                                 co_await asio::async_write(*sock,
-                                    std::array<asio::const_buffer, 2>{
-                                        asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
-                                        asio::const_buffer(peer->output.data() + boff, bsz - boff)},
-                                    asio::use_awaitable);
+                                                           std::array<asio::const_buffer, 2>{
+                                                               asio::const_buffer(htmlcontent.data() + hoff, hsz - hoff),
+                                                               asio::const_buffer(peer->output.data() + boff, bsz - boff)},
+                                                           asio::use_awaitable);
                             }
                             DEBUG_LOG("---  http1 output fast-path --------");
                             clear_peer_data(peer);
@@ -3448,7 +3500,8 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                 }
                 co_await co_client_session_task(peer_session);
             }
-            if (isstop) break;
+            if (isstop)
+                break;
 
             // 批量合并发送：醒来后一次把环里现存的帧全部拷进连续缓冲，槽位当场归还，不等 socket 写完。
             // 不设帧数配额——环容量（32 槽，最多 31 帧）就是天然上限。
@@ -3458,8 +3511,8 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                 if (isstop || peer_session->iserror.load(std::memory_order_acquire))
                     break;
 
-                send_ring_cache *q = peer_session->send_ring_queue.get();
-                unsigned char upto = 0;
+                send_ring_cache *q            = peer_session->send_ring_queue.get();
+                unsigned char upto            = 0;
                 unsigned long long sent_bytes = 0;
                 {
                     std::unique_lock lk(q->send_mutex);
@@ -3509,9 +3562,9 @@ asio::awaitable<void> httpserver::ring_client_send_loop(std::shared_ptr<client_s
                                                asio::use_awaitable);
                 else
                 {
-                    auto *sock = peer_session->socket.get();
+                    auto *sock       = peer_session->socket.get();
                     std::size_t need = sendbuf.size();
-                    std::size_t off = 0;
+                    std::size_t off  = 0;
 
                     // 与 http1 输出快路同形：小批先试一次非阻塞 write_some，内核缓冲接得下
                     // 就省掉一次协程挂起 + 反应器往返。本协程是 plain 会话唯一的写者，
@@ -3570,29 +3623,30 @@ static std::int64_t http2_send_window_visible(std::int64_t total_window,
                                               std::uint64_t sent_bytes,
                                               std::uint64_t reserved)
 {
-    if (total_window <= 0) return 0;
+    if (total_window <= 0)
+        return 0;
     const auto granted = static_cast<std::uint64_t>(total_window);
-    if (sent_bytes > granted) return 0;
+    if (sent_bytes > granted)
+        return 0;
     const auto remaining = granted - sent_bytes;
-    if (reserved > remaining) return 0;
+    if (reserved > remaining)
+        return 0;
     const auto available = remaining - reserved;
-    return available > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
-               ? std::numeric_limits<std::int64_t>::max()
-               : static_cast<std::int64_t>(available);
+    return available > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ? std::numeric_limits<std::int64_t>::max() : static_cast<std::int64_t>(available);
 }
 
 // HTTP/2 唯一发送协程：优先写控制帧链表中的控制帧和同步流式帧，否则拉取可运行 peer，
 // 构造 HEADERS 和一批 DATA。HEADERS 的 HPACK 编码在本协程内完成，动态表
 // 变更顺序与帧上线顺序一致。
 asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<client_session> peer_session,
-                                                             std::shared_ptr<http2parse> parser)
+                                                              std::shared_ptr<http2parse> parser)
 {
     std::array<std::shared_ptr<httppeer>, H2_BATCH_MAX> batch{};
     std::array<unsigned long long, H2_BATCH_MAX> batch_reserved{};
     // 本轮出队的 peer 先收到这里，等 batch 快照放开后再统一清场回池
     std::vector<std::shared_ptr<httppeer>> retired;
     h2_control_batch ctrl;
-    std::size_t batch_size = 0;
+    std::size_t batch_size    = 0;
     unsigned int cleanup_tick = 0;
     try
     {
@@ -3613,15 +3667,15 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     while (control_peer_count < CONTROL_BATCH_MAX &&
                            !peer_session->http2_send_control_frame_list.empty())
                     {
-                        auto it = peer_session->http2_send_control_frame_list.begin();
-                        auto peer = it->stream_peer.lock();
+                        auto it               = peer_session->http2_send_control_frame_list.begin();
+                        auto peer             = it->stream_peer.lock();
                         const auto frame_view = std::string_view(
-                            reinterpret_cast<const char *>(it->content.data()), it->content.size());
-                        const unsigned int frame_stream_id = frame_view.size() >= 9
-                            ? http2_control_frame_stream_id(frame_view) : 0;
-                        const bool stream_frame = frame_stream_id != 0 &&
-                            (static_cast<unsigned char>(frame_view[3]) == 0x00 ||
-                             static_cast<unsigned char>(frame_view[3]) == 0x01);
+                            reinterpret_cast<const char *>(it->content.data()),
+                            it->content.size());
+                        const unsigned int frame_stream_id = frame_view.size() >= 9 ? http2_control_frame_stream_id(frame_view) : 0;
+                        const bool stream_frame            = frame_stream_id != 0 &&
+                                                  (static_cast<unsigned char>(frame_view[3]) == 0x00 ||
+                                                   static_cast<unsigned char>(frame_view[3]) == 0x01);
                         if (!peer && stream_frame)
                         {
                             // peer 已析构：它那份 send_reserved 跟着对象一起没了，永远等不到
@@ -3661,7 +3715,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                                 continue;
                             }
                             peer->enter_send_batch();
-                            ctrl.peers[control_peer_count] = peer;
+                            ctrl.peers[control_peer_count]   = peer;
                             ctrl.written[control_peer_count] = http2_frame_reserved_credit(frame_view);
                         }
                         temp_send_fr.insert(temp_send_fr.end(), it->content.begin(), it->content.end());
@@ -3670,7 +3724,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     }
                 }
                 peer_session->http2_control_frames_ready.store(
-                    !peer_session->http2_send_control_frame_list.empty(), std::memory_order_release);
+                    !peer_session->http2_send_control_frame_list.empty(),
+                    std::memory_order_release);
                 control_lock.unlock();
                 // complete 内部拿窗口锁：统一放在链表锁放开之后（同一 strand 步内，无挂起点，
                 // 延后这半拍对协程外的观察者不可见）。重复条目靠 completion_done 短路幂等。
@@ -3693,7 +3748,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     for (std::size_t i = 0; i < control_peer_count; ++i)
                     {
                         const auto &peer = ctrl.peers[i];
-                        if (!peer) continue;
+                        if (!peer)
+                            continue;
                         peer->consume_control_frame();
                         ctrl.pending_counted[i] = true;
                     }
@@ -3702,7 +3758,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     for (std::size_t i = 0; i < control_peer_count; ++i)
                     {
                         const auto &peer = ctrl.peers[i];
-                        if (!peer || !peer->h2s().in_batch) continue;
+                        if (!peer || !peer->h2s().in_batch)
+                            continue;
                         peer->leave_send_batch();
                         if (peer->h2s().stream_is_dead || peer_session->isclose.load(std::memory_order_relaxed) ||
                             peer_session->http2_closing.load(std::memory_order_relaxed))
@@ -3720,17 +3777,15 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
             // atomic load 各字段，无需锁保护遍历窗口；值可能陈旧，下轮重算即可
             // Atomic loads for window checks; stale values are harmless, next iteration rechecks.
             for (auto it = peer_session->http2_send_queue.begin();
-                 it != peer_session->http2_send_queue.end() && batch_size < batch.size(); ++it)
+                 it != peer_session->http2_send_queue.end() && batch_size < batch.size();
+                 ++it)
             {
-                auto &peer = *it;
+                auto &peer  = *it;
                 auto &state = peer->h2s();
-                if (state.refill_pending || state.refill_running) continue;
-                const auto content_size = state.is_send_type == httppeer::h2send_state_t::src_content
-                    ? state.send_content.size()
-                    : (state.is_send_type == httppeer::h2send_state_t::src_body_ref
-                           ? state.body_ref->size()
-                           : peer->output.size());
-                const bool sendable = !state.stream_is_dead && !state.rst_pending &&
+                if (state.refill_pending || state.refill_running)
+                    continue;
+                const auto content_size = state.is_send_type == httppeer::h2send_state_t::src_content ? state.send_content.size() : (state.is_send_type == httppeer::h2send_state_t::src_body_ref ? state.body_ref->size() : peer->output.size());
+                const bool sendable     = !state.stream_is_dead && !state.rst_pending &&
                                       !state.completion_done && !peer->isclose.load(std::memory_order_relaxed);
                 const bool needs_data = sendable && state.headers_sent.load(std::memory_order_acquire) &&
                                         state.send_pos < content_size &&
@@ -3756,8 +3811,10 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                 cleaned_this_iteration = http2_sweep_control_indexes(peer_session, parser, cleanup_tick, false);
             if (batch_size == 0)
             {
-                if (http2_sweep_control_indexes(peer_session, parser, cleanup_tick, true)) continue;
-                if (peer_session->http2_closing.load(std::memory_order_acquire)) break;
+                if (http2_sweep_control_indexes(peer_session, parser, cleanup_tick, true))
+                    continue;
+                if (peer_session->http2_closing.load(std::memory_order_acquire))
+                    break;
                 co_await peer_session->http2_wait_send_event();
                 continue;
             }
@@ -3769,7 +3826,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
             for (std::size_t i = 0; i < batch_size; ++i)
             {
                 const auto &peer = batch[i];
-                auto &state = peer->h2s();
+                auto &state      = peer->h2s();
                 if (state.stream_is_dead || state.rst_pending || state.completion_done ||
                     peer->isclose.load(std::memory_order_relaxed))
                 {
@@ -3783,16 +3840,12 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                     continue;
                 }
 
-                state.in_batch = true;
-                batch_reserved[i] = 0;
-                const std::string_view content = state.is_send_type == httppeer::h2send_state_t::src_content
-                                                     ? std::string_view(state.send_content)
-                                                     : (state.is_send_type == httppeer::h2send_state_t::src_body_ref
-                                                            ? std::string_view(*state.body_ref)
-                                                            : std::string_view(peer->output));
-                const bool has_more_file = peer->h2file && peer->h2file->remaining > 0;
-                const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
-                const bool end_on_headers = head ||
+                state.in_batch                 = true;
+                batch_reserved[i]              = 0;
+                const std::string_view content = state.is_send_type == httppeer::h2send_state_t::src_content ? std::string_view(state.send_content) : (state.is_send_type == httppeer::h2send_state_t::src_body_ref ? std::string_view(*state.body_ref) : std::string_view(peer->output));
+                const bool has_more_file       = peer->h2file && peer->h2file->remaining > 0;
+                const bool head                = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
+                const bool end_on_headers      = head ||
                                             (state.send_pos >= content.size() && !has_more_file);
                 unsigned int used_frames = 0;
 
@@ -3807,7 +3860,7 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
 
                 if (!end_on_headers)
                 {
-                    const auto offset = static_cast<std::size_t>(state.send_pos);
+                    const auto offset    = static_cast<std::size_t>(state.send_pos);
                     const auto frame_cap = std::min<std::uint64_t>(
                         peer_session->remote_max_frame_size.load(std::memory_order_relaxed),
                         content.size() - offset);
@@ -3821,19 +3874,23 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                         // Same two-level CAS helper as pool-thread payloads: a plain
                         // load + fetch_add here would double-book the shared counters.
                         const auto want = std::min<std::uint64_t>(
-                            content.size() - offset, frame_cap * data_frame_budget);
+                            content.size() - offset,
+                            frame_cap * data_frame_budget);
                         reserved_budget = peer_session->h2_reserve_credit(peer, want);
                     }
                     while (reserved_budget != 0 && state.send_pos < content.size() &&
                            used_frames < avg_send_fr_num[i])
                     {
-                        const auto frame_offset = static_cast<std::size_t>(state.send_pos);
-                        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(
-                            frame_cap, std::min<std::uint64_t>(content.size() - frame_offset, reserved_budget)));
-                        const bool last = frame_offset + count == content.size() && !has_more_file;
+                        const auto frame_offset      = static_cast<std::size_t>(state.send_pos);
+                        const auto count             = static_cast<std::size_t>(std::min<std::uint64_t>(
+                            frame_cap,
+                            std::min<std::uint64_t>(content.size() - frame_offset, reserved_budget)));
+                        const bool last              = frame_offset + count == content.size() && !has_more_file;
                         const std::string data_frame = h2_make_data_chunk(
-                            peer->stream_id, last ? HTTP2_DATA_END_STREAM : 0x00,
-                            content.data() + frame_offset, static_cast<unsigned int>(count));
+                            peer->stream_id,
+                            last ? HTTP2_DATA_END_STREAM : 0x00,
+                            content.data() + frame_offset,
+                            static_cast<unsigned int>(count));
                         temp_send_fr.insert(temp_send_fr.end(), data_frame.begin(), data_frame.end());
                         state.send_pos += count;
                         reserved_budget -= count;
@@ -3859,17 +3916,14 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
             for (std::size_t i = 0; i < batch_size; ++i)
             {
                 const auto &peer = batch[i];
-                auto &state = peer->h2s();
+                auto &state      = peer->h2s();
                 if (state.completion_done)
                     continue;
-                if (!state.in_batch) continue;
-                state.in_batch = false;
-                const std::string_view content = state.is_send_type == httppeer::h2send_state_t::src_content
-                                                     ? std::string_view(state.send_content)
-                                                     : (state.is_send_type == httppeer::h2send_state_t::src_body_ref
-                                                            ? std::string_view(*state.body_ref)
-                                                            : std::string_view(peer->output));
-                const bool head = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
+                if (!state.in_batch)
+                    continue;
+                state.in_batch                 = false;
+                const std::string_view content = state.is_send_type == httppeer::h2send_state_t::src_content ? std::string_view(state.send_content) : (state.is_send_type == httppeer::h2send_state_t::src_body_ref ? std::string_view(*state.body_ref) : std::string_view(peer->output));
+                const bool head                = peer->method == static_cast<unsigned char>(HEAD_METHOD::HEAD);
                 if (head || state.send_pos >= content.size())
                 {
                     if (peer->h2file && peer->h2file->remaining > 0)
@@ -3880,8 +3934,8 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
                             try
                             {
                                 asio::co_spawn(peer_session->strand_,
-                                              http2_refill_peer_file(peer, peer_session),
-                                              asio::detached);
+                                               http2_refill_peer_file(peer, peer_session),
+                                               asio::detached);
                             }
                             catch (...)
                             {
@@ -3934,13 +3988,15 @@ asio::awaitable<void> httpserver::ring_client_http2_send_loop(std::shared_ptr<cl
             {
                 const unsigned int retired_sid = retired_peer->stream_id;
                 clear_peer_data(retired_peer);
-                if (parser) parser->release_peer_to_pool(retired_sid, std::move(retired_peer));
+                if (parser)
+                    parser->release_peer_to_pool(retired_sid, std::move(retired_peer));
             }
             retired.clear();
             if (temp_send_fr.empty())
             {
                 if (cleaned_this_iteration ||
-                    http2_sweep_control_indexes(peer_session, parser, cleanup_tick, true)) continue;
+                    http2_sweep_control_indexes(peer_session, parser, cleanup_tick, true))
+                    continue;
                 co_await peer_session->http2_wait_send_event();
             }
         }
@@ -4040,7 +4096,7 @@ unsigned int httpserver::make_h2c_header(std::shared_ptr<httppeer> peer, std::sh
     if (user_agent.size() > 0)
     {
         // type4 永不索引 + 字面名: 静态表无 user-agent 条目, 名只能带在块里(10B)
-        static const char ua_name[] = "user-agent";
+        static const char ua_name[]  = "user-agent";
         peer_session->_cache_data[i] = 0x10;
         i++;
         peer_session->_cache_data[i] = 10;
@@ -4071,16 +4127,16 @@ asio::awaitable<unsigned int> httpserver::client_http1_loop(bool isssl, unsigned
         // 提前绑定当前连接：CORS 预检在 http1loop 之前就会用它回包，无条件覆盖池化 peer 可能残留的旧连接。
         // Bind the current session early: the CORS preflight writes before http1loop, and this overwrites any stale one.
         peer->socket_session = peer_session;
-if(log_enable)
-{
-        //peer_session->time_limit.store(timeid());
-        peer->client_ip      = peer_session->getremoteip();
-        // 四个端点字段在连接入口绑一次。getlocalip()/getlocalport() 要查 socket，
-        // 不能放进每请求的分支；池化复用后也不能靠「server_port 还是 0」来判断该不该绑。
-        peer->server_ip   = peer_session->getlocalip();
-        peer->client_port = peer_session->getremoteport();
-        peer->server_port = peer_session->getlocalport();
-}
+        if (log_enable)
+        {
+            //peer_session->time_limit.store(timeid());
+            peer->client_ip = peer_session->getremoteip();
+            // 四个端点字段在连接入口绑一次。getlocalip()/getlocalport() 要查 socket，
+            // 不能放进每请求的分支；池化复用后也不能靠「server_port 还是 0」来判断该不该绑。
+            peer->server_ip   = peer_session->getlocalip();
+            peer->client_port = peer_session->getremoteport();
+            peer->server_port = peer_session->getlocalport();
+        }
         std::unique_ptr<httpparse> http1pre = std::make_unique<httpparse>();
 
         std::string log_item;
@@ -4114,7 +4170,7 @@ if(log_enable)
                     else
                     {
                         peer_session->isclose = true;
-                        is_error            = true;
+                        is_error              = true;
                     }
                 }
                 else
@@ -4126,7 +4182,7 @@ if(log_enable)
                     else
                     {
                         peer_session->isclose = true;
-                        is_error            = true;
+                        is_error              = true;
                     }
                 }
                 if (!is_error && peer_session->ec)
@@ -4143,17 +4199,18 @@ if(log_enable)
                 }
                 if (is_error)
                 {
-if(log_enable){
-                    log_item.push_back(0x20);
-                    log_item.append(peer_session->client_ip);
-                    log_item.push_back(0x20);
-                    log_item.append(std::to_string(peer_session->client_port));
+                    if (log_enable)
+                    {
+                        log_item.push_back(0x20);
+                        log_item.append(peer_session->client_ip);
+                        log_item.push_back(0x20);
+                        log_item.append(std::to_string(peer_session->client_port));
 
-                    log_item.push_back('\n');
-                    std::unique_lock<std::mutex> lock(log_mutex);
-                    error_loglist.emplace_back(log_item);
-                    lock.unlock();
-}
+                        log_item.push_back('\n');
+                        std::unique_lock<std::mutex> lock(log_mutex);
+                        error_loglist.emplace_back(log_item);
+                        lock.unlock();
+                    }
                     peer_session->stop();
                     co_return 3;
                 }
@@ -4266,7 +4323,7 @@ if(log_enable){
                     co_return 3;
                 }
 
-                if(log_enable)
+                if (log_enable)
                 {
                     log_item.clear();
                     log_item.append(peer->client_ip);
@@ -4290,7 +4347,6 @@ if(log_enable){
                     lock.unlock();
                 }
 
-
                 // 普通请求的 CORS 响应头已在解析阶段设好（解析到 Origin 头时按白名单判定）；
                 // OPTIONS 预检不进业务：由 send_cors_domain() 重新按白名单输出预检头
                 if (peer->iscors)
@@ -4307,23 +4363,23 @@ if(log_enable){
                     co_return 3;
                 }
 
-if(http_watch_enable)
-{                
-                // 一条连接累计应答到这么多请求就关连接；压测档不启用，
-                // 否则单连接打满会周期性断连、压测数据不可比。
-                // single_link_count 初值是 1、在本轮应答完之后才自增，所以这里到 N 就是第 N 条。
-                if (single_link_count >= CONST_HTTP1_KEEPALIVE_MAX_REQUESTS)
+                if (http_watch_enable)
                 {
-                    co_return 3;
+                    // 一条连接累计应答到这么多请求就关连接；压测档不启用，
+                    // 否则单连接打满会周期性断连、压测数据不可比。
+                    // single_link_count 初值是 1、在本轮应答完之后才自增，所以这里到 N 就是第 N 条。
+                    if (single_link_count >= CONST_HTTP1_KEEPALIVE_MAX_REQUESTS)
+                    {
+                        co_return 3;
+                    }
+                    single_link_count++;
                 }
-                single_link_count++;
-}
                 // clear() 会把 readoffset 归零，先记下本次解析真正吃掉的字节数
                 unsigned int consumed = http1pre->readoffset;
                 http1pre->clear();
                 peer->clear();
                 peer_session->time_limit.store(timeid());
-                
+
                 // 同一个包里没被吃掉的字节，是本条连接的下一条请求：read_some 固定从下标 0
                 // 写，不搬到头部就被覆盖，那条请求既不响应也不报错、连接一直挂着。
                 // 搬过去后下一轮的 if (readnum == 0) 不成立，先解析这段残留，解析完再决定读不读。
@@ -4357,20 +4413,18 @@ if(http_watch_enable)
     co_return 3;
 }
 
-asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetnum, unsigned int readnum,
-                                                           std::shared_ptr<client_session> peer_session,
-                                                           std::shared_ptr<http2parse> http2pre)
+asio::awaitable<unsigned int> httpserver::client_http2_loop(unsigned int offsetnum, unsigned int readnum, std::shared_ptr<client_session> peer_session, std::shared_ptr<http2parse> http2pre)
 {
     try
     {
         DEBUG_LOG("client_http2_loop");
         std::shared_ptr<httppeer> peer = acquire_peer(peer_session->ioc_index);
         peer_session->time_limit.store(timeid());
-if(log_enable)
-{
-        peer->client_ip = peer_session->getremoteip();
-}
-        
+        if (log_enable)
+        {
+            peer->client_ip = peer_session->getremoteip();
+        }
+
         // 这个 peer 只用于连接级错误时的提示响应。必须绑定 socket_session：
         // 发送侧第一步就查 socket_session 是否为空，未绑定会直接把作业回收，
         // 403 正文永远发不出去（只剩 GOAWAY）。
@@ -4407,7 +4461,7 @@ if(log_enable)
                     else
                     {
                         peer_session->isclose = true;
-                        is_error            = true;
+                        is_error              = true;
                     }
                 }
                 else
@@ -4419,7 +4473,7 @@ if(log_enable)
                     else
                     {
                         peer_session->isclose = true;
-                        is_error            = true;
+                        is_error              = true;
                     }
                 }
                 if (!is_error && peer_session->ec)
@@ -4436,7 +4490,7 @@ if(log_enable)
                 }
                 if (is_error)
                 {
-                    if(log_enable)
+                    if (log_enable)
                     {
                         log_item.push_back(0x20);
                         log_item.append(peer_session->client_ip);
@@ -4461,22 +4515,22 @@ if(log_enable)
             // 洪水，日志不能跟着一起洪水。
             if (http2pre->winupdate_dropped > logged_winupdate_dropped)
             {
-                logged_winupdate_dropped     = http2pre->winupdate_dropped;
-if(log_enable)
-{
-                log_item.clear();
-                log_item.append("http2 window_update dropped ");
-                log_item.append(std::to_string(http2pre->winupdate_dropped));
-                log_item.append(" queued_peers ");
-                log_item.append(std::to_string(peer_session->http2_send_queue.size()));
-                log_item.append(" max_sid ");
-                log_item.append(std::to_string(http2pre->max_client_stream_id));
-                log_item.push_back('\n');
+                logged_winupdate_dropped = http2pre->winupdate_dropped;
+                if (log_enable)
                 {
-                    std::lock_guard<std::mutex> lock(log_mutex);
-                    error_loglist.emplace_back(log_item);
+                    log_item.clear();
+                    log_item.append("http2 window_update dropped ");
+                    log_item.append(std::to_string(http2pre->winupdate_dropped));
+                    log_item.append(" queued_peers ");
+                    log_item.append(std::to_string(peer_session->http2_send_queue.size()));
+                    log_item.append(" max_sid ");
+                    log_item.append(std::to_string(http2pre->max_client_stream_id));
+                    log_item.push_back('\n');
+                    {
+                        std::lock_guard<std::mutex> lock(log_mutex);
+                        error_loglist.emplace_back(log_item);
+                    }
                 }
-}
             }
             if (peer_session->isgoway)
             {
@@ -4515,16 +4569,16 @@ if(log_enable)
                 }
 #endif
 
-if(log_enable)
-{
-                if (stream_ptr->server_port == 0)
+                if (log_enable)
                 {
-                    stream_ptr->server_ip   = peer_session->getlocalip();
-                    stream_ptr->client_ip   = peer_session->getremoteip();
-                    stream_ptr->client_port = peer_session->getremoteport();
-                    stream_ptr->server_port = peer_session->getlocalport();
+                    if (stream_ptr->server_port == 0)
+                    {
+                        stream_ptr->server_ip   = peer_session->getlocalip();
+                        stream_ptr->client_ip   = peer_session->getremoteip();
+                        stream_ptr->client_port = peer_session->getremoteport();
+                        stream_ptr->server_port = peer_session->getlocalport();
+                    }
                 }
-}
                 // 同 h1：OPTIONS 预检不进业务，由 send_cors_domain() 输出预检头；
                 // 只捕 sp 即可，响应头挂在 peer 自己的容器里，协程持有 sp 就不会悬垂
                 if (stream_ptr->iscors)
@@ -4549,8 +4603,7 @@ if(log_enable)
                                                       [h2, sid, p = std::move(sp)]() mutable {
                                                           h2->release_peer_to_pool(sid, std::move(p));
                                                       });
-                                       }
-                                   },
+                                       } },
                                    asio::detached);
                 }
                 else if (stream_ptr->reject_status > 0)
@@ -4577,8 +4630,7 @@ if(log_enable)
                                                       [h2, sid, p = std::move(sp)]() mutable {
                                                           h2->release_peer_to_pool(sid, std::move(p));
                                                       });
-                                       }
-                                   },
+                                       } },
                                    asio::detached);
                 }
                 else if (is_unsupported_method(stream_ptr->method))
@@ -4605,8 +4657,7 @@ if(log_enable)
                                                       [h2, sid, p = std::move(sp)]() mutable {
                                                           h2->release_peer_to_pool(sid, std::move(p));
                                                       });
-                                       }
-                                   },
+                                       } },
                                    asio::detached);
                 }
                 else if (stream_ptr->method == static_cast<unsigned char>(HEAD_METHOD::UNKNOW))
@@ -4633,8 +4684,7 @@ if(log_enable)
                                                       [h2, sid, p = std::move(sp)]() mutable {
                                                           h2->release_peer_to_pool(sid, std::move(p));
                                                       });
-                                       }
-                                   },
+                                       } },
                                    asio::detached);
                 }
                 else
@@ -4661,38 +4711,37 @@ if(log_enable)
                                                       [h2, sid, p = std::move(sp)]() mutable {
                                                           h2->release_peer_to_pool(sid, std::move(p));
                                                       });
-                                       }
-                                   },
+                                       } },
                                    asio::detached);
                 }
 
                 single_link_count++;
                 http2pre->steam_count += 1;
 
-if(log_enable)
-{
-                log_item.clear();
-                log_item.append(stream_ptr->client_ip);
-                log_item.push_back(0x20);
-                log_item.append(get_date("%Y-%m-%d %X"));
-                log_item.push_back(0x20);
-                log_item.append(std::to_string(single_link_count));
-                log_item.push_back(0x20);
-                log_item.append(std::to_string(stream_ptr->server_port));
-                log_item.push_back(0x20);
-                log_item.append("H2");
-                log_item.push_back(0x20);
-                log_item.append(stream_ptr->host);
-                log_item.push_back(0x20);
-                log_item.append(std::to_string(stream_ptr->method));
-                log_item.push_back(0x20);
-                log_item.append(stream_ptr->url);
-                log_item.push_back('\n');
+                if (log_enable)
                 {
-                    std::unique_lock<std::mutex> lock(log_mutex);
-                    access_loglist.emplace_back(log_item);
+                    log_item.clear();
+                    log_item.append(stream_ptr->client_ip);
+                    log_item.push_back(0x20);
+                    log_item.append(get_date("%Y-%m-%d %X"));
+                    log_item.push_back(0x20);
+                    log_item.append(std::to_string(single_link_count));
+                    log_item.push_back(0x20);
+                    log_item.append(std::to_string(stream_ptr->server_port));
+                    log_item.push_back(0x20);
+                    log_item.append("H2");
+                    log_item.push_back(0x20);
+                    log_item.append(stream_ptr->host);
+                    log_item.push_back(0x20);
+                    log_item.append(std::to_string(stream_ptr->method));
+                    log_item.push_back(0x20);
+                    log_item.append(stream_ptr->url);
+                    log_item.push_back('\n');
+                    {
+                        std::unique_lock<std::mutex> lock(log_mutex);
+                        access_loglist.emplace_back(log_item);
+                    }
                 }
-}
                 // 登记这条流的 peer 弱引用（与 http2parse HEADERS emplace 处同步，幂等覆盖）。
                 http2pre->http_data_weak.insert_or_assign(block_steamid, stream_ptr);
             }
@@ -4717,16 +4766,16 @@ if(log_enable)
                 break;
             }
 
-if(http_watch_enable)
-{
-            if (http2pre->steam_count > CONST_HTTP2_MAX_STREAMS)
+            if (http_watch_enable)
             {
-                DEBUG_LOG("client http2 > 2024 stream close ");
-                // 同上：本连接已经受理过流，GOAWAY 要带真实水位。
-                co_await peer_session->async_send_goway(http2pre->max_client_stream_id, 0);
-                break;
+                if (http2pre->steam_count > CONST_HTTP2_MAX_STREAMS)
+                {
+                    DEBUG_LOG("client http2 > 2024 stream close ");
+                    // 同上：本连接已经受理过流，GOAWAY 要带真实水位。
+                    co_await peer_session->async_send_goway(http2pre->max_client_stream_id, 0);
+                    break;
+                }
             }
-}
             // 只有整块读完才允许下一轮 read_some 覆盖 _cache_data（它从下标 0 写，
             // 未解析的尾部一旦被覆盖就永久丢帧）；留着尾巴就接着从 offsetnum 解。
             if (offsetnum >= readnum)
@@ -4755,8 +4804,8 @@ if(http_watch_enable)
 // 原先在 clientpeerfun 里重复了两遍，收敛到这里。
 void httpserver::log_client_first_error(std::shared_ptr<client_session> peer_session, unsigned int readnum)
 {
-    if(log_enable)
-    {    
+    if (log_enable)
+    {
         std::string log_item;
         log_item.push_back(0x20);
         log_item.append(peer_session->client_ip);
@@ -4780,7 +4829,7 @@ void httpserver::log_client_first_error(std::shared_ptr<client_session> peer_ses
     else
     {
         (void)peer_session;
-        (void)readnum;    
+        (void)readnum;
     }
 }
 
@@ -4818,7 +4867,8 @@ asio::awaitable<unsigned int> httpserver::client_h2_enter(std::shared_ptr<client
     http2pre->setsession(peer_session);
     peer_session->httpv = 2;
     asio::co_spawn(peer_session->strand_,
-                   ring_client_http2_send_loop(peer_session, http2pre), asio::detached);
+                   ring_client_http2_send_loop(peer_session, http2pre),
+                   asio::detached);
 
     for (size_t i = 0; i < 24; i++)
     {
@@ -5081,9 +5131,9 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
         bool need_start_ring = false;
         if (!peer_session->send_ring_queue)
         {
-            auto &ring_pool                = get_send_ring_pool();
+            auto &ring_pool               = get_send_ring_pool();
             peer_session->send_ring_queue = ring_pool.get_cache_ptr();
-            need_start_ring                = true;
+            need_start_ring               = true;
         }
 
         // 101 响应作为环中首帧入环，确保先握手再发数据。
@@ -5125,7 +5175,7 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             websockets->onopen();
         }
 
-        websockets->host                  = peer->host;
+        websockets->host = peer->host;
         if (peer->get.is_object())
         {
             for (auto &[key, value] : peer->get.as_object())
@@ -5177,21 +5227,21 @@ asio::awaitable<unsigned int> httpserver::client_websocket_loop(std::shared_ptr<
             {
                 return;
             }
-if(log_enable)
-{
-            log_item.clear();
-            log_item.append(peer_session->client_ip);
-            log_item.push_back(0x20);
-            log_item.append(std::to_string(peer_session->client_port));
-            log_item.append(" websocket ingress ");
-            log_item.append(cause);
-            log_item.append(std::to_string(ws_ingress_dropped));
-            log_item.append(" messages");
-            log_item.push_back('\n');
-            std::unique_lock<std::mutex> lock(log_mutex);
-            error_loglist.emplace_back(log_item);
-            lock.unlock();
-}
+            if (log_enable)
+            {
+                log_item.clear();
+                log_item.append(peer_session->client_ip);
+                log_item.push_back(0x20);
+                log_item.append(std::to_string(peer_session->client_port));
+                log_item.append(" websocket ingress ");
+                log_item.append(cause);
+                log_item.append(std::to_string(ws_ingress_dropped));
+                log_item.append(" messages");
+                log_item.push_back('\n');
+                std::unique_lock<std::mutex> lock(log_mutex);
+                error_loglist.emplace_back(log_item);
+                lock.unlock();
+            }
         };
 
         for (;;)
@@ -5201,18 +5251,18 @@ if(log_enable)
             bool is_error = co_await peer_session->read_some(readnum, log_item);
             if (is_error)
             {
-if(log_enable)
-{
-                log_item.push_back(0x20);
-                log_item.append(peer_session->client_ip);
-                log_item.push_back(0x20);
-                log_item.append(std::to_string(peer_session->client_port));
+                if (log_enable)
+                {
+                    log_item.push_back(0x20);
+                    log_item.append(peer_session->client_ip);
+                    log_item.push_back(0x20);
+                    log_item.append(std::to_string(peer_session->client_port));
 
-                log_item.push_back('\n');
-                std::unique_lock<std::mutex> lock(log_mutex);
-                error_loglist.emplace_back(log_item);
-                lock.unlock();
-}
+                    log_item.push_back('\n');
+                    std::unique_lock<std::mutex> lock(log_mutex);
+                    error_loglist.emplace_back(log_item);
+                    lock.unlock();
+                }
                 //save error log
                 peer_session->stop();
                 if (websockets->is_coroutine())
@@ -5252,18 +5302,18 @@ if(log_enable)
             {
                 // data too large (>4G)
                 DEBUG_LOG("websockets big data");
-if(log_enable)
-{
-                log_item.clear();
-                log_item.append(peer_session->client_ip);
-                log_item.push_back(0x20);
-                log_item.append(std::to_string(peer_session->client_port));
-                log_item.append(" websocket data big 4G ");
-                log_item.push_back('\n');
-                std::unique_lock<std::mutex> lock(log_mutex);
-                error_loglist.emplace_back(log_item);
-                lock.unlock();
-}
+                if (log_enable)
+                {
+                    log_item.clear();
+                    log_item.append(peer_session->client_ip);
+                    log_item.push_back(0x20);
+                    log_item.append(std::to_string(peer_session->client_port));
+                    log_item.append(" websocket data big 4G ");
+                    log_item.push_back('\n');
+                    std::unique_lock<std::mutex> lock(log_mutex);
+                    error_loglist.emplace_back(log_item);
+                    lock.unlock();
+                }
                 // 数据量超限：回 Close(1009) 后等环排空再关
                 co_await ws_send_close_bounded(peer_session, 1009);
                 if (websockets->is_coroutine())
@@ -5417,20 +5467,20 @@ if(log_enable)
             {
                 if (ws_ingress_dropped > 0)
                 {
-if(log_enable)
-{
-                    log_item.clear();
-                    log_item.append(peer_session->client_ip);
-                    log_item.push_back(0x20);
-                    log_item.append(std::to_string(peer_session->client_port));
-                    log_item.append(" websocket ingress dropped total ");
-                    log_item.append(std::to_string(ws_ingress_dropped));
-                    log_item.append(" on close");
-                    log_item.push_back('\n');
-                    std::unique_lock<std::mutex> lock(log_mutex);
-                    error_loglist.emplace_back(log_item);
-                    lock.unlock();
-}
+                    if (log_enable)
+                    {
+                        log_item.clear();
+                        log_item.append(peer_session->client_ip);
+                        log_item.push_back(0x20);
+                        log_item.append(std::to_string(peer_session->client_port));
+                        log_item.append(" websocket ingress dropped total ");
+                        log_item.append(std::to_string(ws_ingress_dropped));
+                        log_item.append(" on close");
+                        log_item.push_back('\n');
+                        std::unique_lock<std::mutex> lock(log_mutex);
+                        error_loglist.emplace_back(log_item);
+                        lock.unlock();
+                    }
                 }
                 ws_cleanup_spilled_files(websockets);
                 // 等 Close 帧出环后再关，避免握手丢失
@@ -5472,18 +5522,18 @@ asio::awaitable<unsigned int> httpserver::client_rpc_loop(unsigned int readnum, 
                 bool is_error = co_await peer_session->read_some(readnum, log_item);
                 if (is_error)
                 {
-if(log_enable)
-{
-                    log_item.push_back(0x20);
-                    log_item.append(peer_session->client_ip);
-                    log_item.push_back(0x20);
-                    log_item.append(std::to_string(peer_session->client_port));
+                    if (log_enable)
+                    {
+                        log_item.push_back(0x20);
+                        log_item.append(peer_session->client_ip);
+                        log_item.push_back(0x20);
+                        log_item.append(std::to_string(peer_session->client_port));
 
-                    log_item.push_back('\n');
-                    std::unique_lock<std::mutex> lock(log_mutex);
-                    error_loglist.emplace_back(log_item);
-                    lock.unlock();
-}
+                        log_item.push_back('\n');
+                        std::unique_lock<std::mutex> lock(log_mutex);
+                        error_loglist.emplace_back(log_item);
+                        lock.unlock();
+                    }
                     peer_session->stop();
                     co_return 3;
                 }
@@ -5982,7 +6032,7 @@ asio::awaitable<unsigned int> httpserver::client_tcp_loop(unsigned int readnum, 
         // 已经有环就不重复启动 —— 同一条连接上派两个写者，两帧的字节会交错。
         if (!peer_session->send_ring_queue)
         {
-            auto &ring_pool                = get_send_ring_pool();
+            auto &ring_pool               = get_send_ring_pool();
             peer_session->send_ring_queue = ring_pool.get_cache_ptr();
             tcp_ring_spawn_num.fetch_add(1, std::memory_order_relaxed);
             asio::co_spawn(peer_session->strand_,
@@ -6320,7 +6370,7 @@ asio::awaitable<unsigned int> httpserver::client_mqtt_loop(unsigned int readnum,
         // CONNACK 起所有出站报文都走 mqtt_session::write → post_write → 环。
         if (!peer_session->send_ring_queue)
         {
-            auto &ring_pool                = get_send_ring_pool();
+            auto &ring_pool               = get_send_ring_pool();
             peer_session->send_ring_queue = ring_pool.get_cache_ptr();
             asio::co_spawn(peer_session->strand_,
                            ring_client_send_loop(peer_session),
@@ -6646,20 +6696,20 @@ asio::awaitable<unsigned int> httpserver::client_mqtt_loop(unsigned int readnum,
                     mqtt_will_delay_dropped.fetch_add(1, std::memory_order_acq_rel) + 1;
                 if (dropped == 1 || dropped % 256 == 0)
                 {
-if(log_enable)
-{
-                    std::string log_item;
-                    log_item.append(peer_session->client_ip);
-                    log_item.push_back(0x20);
-                    log_item.append(std::to_string(peer_session->client_port));
-                    log_item.append(" mqtt will delay queue full, dropped ");
-                    log_item.append(std::to_string(dropped));
-                    log_item.append(" wills");
-                    log_item.push_back('\n');
-                    std::unique_lock<std::mutex> lock(log_mutex);
-                    error_loglist.emplace_back(log_item);
-                    lock.unlock();
-}
+                    if (log_enable)
+                    {
+                        std::string log_item;
+                        log_item.append(peer_session->client_ip);
+                        log_item.push_back(0x20);
+                        log_item.append(std::to_string(peer_session->client_port));
+                        log_item.append(" mqtt will delay queue full, dropped ");
+                        log_item.append(std::to_string(dropped));
+                        log_item.append(" wills");
+                        log_item.push_back('\n');
+                        std::unique_lock<std::mutex> lock(log_mutex);
+                        error_loglist.emplace_back(log_item);
+                        lock.unlock();
+                    }
                 }
             }
         }
@@ -6972,7 +7022,7 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
         // 握手阶段就失败的连接不计入流量：很多异常连接止步于 TLS 握手，不算真实业务负载
         total_count++;
 
-#ifdef BLOCK_IP_ENABLE        
+#ifdef BLOCK_IP_ENABLE
         if (block_ip_enable && check_blockip(peer_session))
         {
             peer_session->stop();
@@ -6985,10 +7035,10 @@ asio::awaitable<void> httpserver::clientpeerfun(std::shared_ptr<client_session> 
             peer_session->stop();
             co_return;
         }
-if(rate_limit_status)
-{
-        atomic_count live_count_guard(live_link_count);
-}
+        if (rate_limit_status)
+        {
+            atomic_count live_count_guard(live_link_count);
+        }
         unsigned int readnum = 0, client_type_num = 0;
 
         bool is_error = co_await peer_session->read_first(readnum);
@@ -7203,20 +7253,20 @@ void httpserver::websocket_loop(int fps)
                             std::memory_order_relaxed);
                         if (last_rx != 0 && timeid() - last_rx > kPongTimeoutSec)
                         {
-if(log_enable)
-{
-                            log_item.clear();
-                            log_item.append(peer->session_sock->client_ip);
-                            log_item.push_back(0x20);
-                            log_item.append(std::to_string(peer->session_sock->client_port));
-                            log_item.append(" websocket pong timeout(");
-                            log_item.append(std::to_string(kPongTimeoutSec));
-                            log_item.append("s), closing 1011");
-                            log_item.push_back('\n');
-                            std::unique_lock<std::mutex> lock(log_mutex);
-                            error_loglist.emplace_back(log_item);
-                            lock.unlock();
-}
+                            if (log_enable)
+                            {
+                                log_item.clear();
+                                log_item.append(peer->session_sock->client_ip);
+                                log_item.push_back(0x20);
+                                log_item.append(std::to_string(peer->session_sock->client_port));
+                                log_item.append(" websocket pong timeout(");
+                                log_item.append(std::to_string(kPongTimeoutSec));
+                                log_item.append("s), closing 1011");
+                                log_item.push_back('\n');
+                                std::unique_lock<std::mutex> lock(log_mutex);
+                                error_loglist.emplace_back(log_item);
+                                lock.unlock();
+                            }
                             if (!ws::post_send_close(*peer->session_sock, 1011))
                             {
                                 DEBUG_LOG("websocket keepalive close frame dropped");
@@ -7672,7 +7722,7 @@ if(log_enable)
                         DEBUG_LOG("timeloop task dropped, connection gone:%s",
                                   task->taskname.c_str());
                         // 认领旗先清：万一这条已排在 clienttasks 里，worker 弹出时就不再跑它。
-                        task->armed = 0;
+                        task->armed    = 0;
                         task->interval = 0;
                         clientloop_retire.push_back(task);
                         iter = clientlooptasks.erase(iter);
@@ -7879,19 +7929,19 @@ httpserver::sslhandshake(std::shared_ptr<client_session> peer_session)
         std::tie(ec_error) = co_await peer_session->sslsocket->async_handshake(asio::ssl::stream_base::server, tuple_awaitable);
         if (ec_error)
         {
-if(log_enable)
-{
-            next_proto_len = peer_session->client_ip.size();
-            peer_session->client_ip.append(" ");
-            peer_session->client_ip.append(ec_error.message());
-            peer_session->client_ip.append(" sslhandshake ec_error\n");
-            std::unique_lock<std::mutex> lock(log_mutex);
-            error_loglist.emplace_back(peer_session->client_ip);
-            lock.unlock();
-            peer_session->client_ip.resize(next_proto_len);
-            next_proto_len = 0;
-            DEBUG_LOG(" handshake ec_error ! %s\n", ec_error.message().c_str());
-}
+            if (log_enable)
+            {
+                next_proto_len = peer_session->client_ip.size();
+                peer_session->client_ip.append(" ");
+                peer_session->client_ip.append(ec_error.message());
+                peer_session->client_ip.append(" sslhandshake ec_error\n");
+                std::unique_lock<std::mutex> lock(log_mutex);
+                error_loglist.emplace_back(peer_session->client_ip);
+                lock.unlock();
+                peer_session->client_ip.resize(next_proto_len);
+                next_proto_len = 0;
+                DEBUG_LOG(" handshake ec_error ! %s\n", ec_error.message().c_str());
+            }
             co_return;
         }
 
@@ -7915,13 +7965,13 @@ if(log_enable)
     }
     catch (std::exception &e)
     {
-if(log_enable)
-{
-        std::unique_lock<std::mutex> lock(log_mutex);
-        error_loglist.emplace_back(std::string(e.what()) + " " + peer_session->getremoteip() + "\n");
-        lock.unlock();
-        DEBUG_LOG(" handshake ec_error ! %s\n", e.what());
-}
+        if (log_enable)
+        {
+            std::unique_lock<std::mutex> lock(log_mutex);
+            error_loglist.emplace_back(std::string(e.what()) + " " + peer_session->getremoteip() + "\n");
+            lock.unlock();
+            DEBUG_LOG(" handshake ec_error ! %s\n", e.what());
+        }
         co_return;
     }
     catch (...)
@@ -8859,17 +8909,19 @@ struct accept_count_guard
         }
     }
     void release() { active_ = false; }
-    accept_count_guard(const accept_count_guard &) = delete;
+    accept_count_guard(const accept_count_guard &)            = delete;
     accept_count_guard &operator=(const accept_count_guard &) = delete;
 
   private:
     std::atomic_uint &count_;
     bool active_ = true;
 };
-} // namespace
+}// namespace
 
 void httpserver::setupAcceptor(asio::ip::tcp::acceptor &acceptor,
-                               unsigned short port, bool ipv6, const char *tag)
+                               unsigned short port,
+                               bool ipv6,
+                               const char *tag)
 {
     asio::error_code ec;
     asio::ip::tcp::endpoint endpoint;
@@ -8980,38 +9032,38 @@ asio::awaitable<void> httpserver::acceptDispatch(
         else
             peer_session->socket->set_option(asio::ip::tcp::no_delay(true));
 
-if(log_enable)
-{
-        // 压测档没有任何读取点：访问日志、限流、错误归属都在 #ifndef BENCHMARK 内，
-        // 这里每连接付一次 getpeername + inet_ntop + string 分配却没人消费。
-        peer_session->getremoteip();
-        if (peer_session->isclose)
-            co_return;
-        peer_session->getremoteport();
-        if (peer_session->isclose)
-            co_return;
-}
+        if (log_enable)
+        {
+            // 压测档没有任何读取点：访问日志、限流、错误归属都在 #ifndef BENCHMARK 内，
+            // 这里每连接付一次 getpeername + inet_ntop + string 分配却没人消费。
+            peer_session->getremoteip();
+            if (peer_session->isclose)
+                co_return;
+            peer_session->getremoteport();
+            if (peer_session->isclose)
+                co_return;
+        }
 
         peer_session->time_begin = timeid();
         accept_count_guard count_guard(isssl ? total_http2_count : total_http1_count);
 
-if(rate_limit_status)
-{
-        unsigned int has_save_link_count = update_minute_count(peer_session->time_begin);
-        if (has_save_link_count > rate_limit_new_wait_num.load() &&
-            live_link_count.load() > rate_limit_new_wait_num.load())
+        if (rate_limit_status)
         {
-            compute_rate_from_load(has_save_link_count);
-            enqueue_rate_limited(peer_session);
-            count_guard.release();
-            co_return;
-        }
+            unsigned int has_save_link_count = update_minute_count(peer_session->time_begin);
+            if (has_save_link_count > rate_limit_new_wait_num.load() &&
+                live_link_count.load() > rate_limit_new_wait_num.load())
+            {
+                compute_rate_from_load(has_save_link_count);
+                enqueue_rate_limited(peer_session);
+                count_guard.release();
+                co_return;
+            }
 
-        {
-            std::lock_guard<std::mutex> lock(socket_session_lists_mutex);
-            socket_session_lists.push_back(peer_session);
+            {
+                std::lock_guard<std::mutex> lock(socket_session_lists_mutex);
+                socket_session_lists.push_back(peer_session);
+            }
         }
-}
 
         count_guard.release();
         if (isssl)
@@ -9052,14 +9104,15 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
             co_return;
         try
         {
-            auto idx = accept_session_ioc_cursor.fetch_add(1, std::memory_order_relaxed);
-            auto slot = idx % io_contexts.size();
+            auto idx          = accept_session_ioc_cursor.fetch_add(1, std::memory_order_relaxed);
+            auto slot         = idx % io_contexts.size();
             auto &session_ioc = *io_contexts[slot];
             auto peer_session = std::make_shared<client_session>(session_ioc, slot);
 
             asio::error_code ec;
             auto accepted = co_await acceptor->async_accept(
-                peer_session->strand_, asio::redirect_error(asio::use_awaitable, ec));
+                peer_session->strand_,
+                asio::redirect_error(asio::use_awaitable, ec));
             if (ec)
             {
                 if (isstop || ec == asio::error::operation_aborted || ec == asio::error::bad_descriptor)
@@ -9089,7 +9142,7 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
                 if ((clear_error_count_time + CONST_ERROR_COUNT_TIME) < timeid())
                 {
                     clear_error_count_time = timeid();
-                    error_count = 0;
+                    error_count            = 0;
                 }
                 need_backoff = true;
             }
@@ -9098,11 +9151,11 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
                 if (isstop)
                     co_return;
                 peer_session->socket = std::make_unique<asio::ip::tcp::socket>(std::move(accepted));
-                peer_session->isssl = false;
+                peer_session->isssl  = false;
                 peer_session->time_limit.store(timeid() + 16);
                 asio::co_spawn(peer_session->strand_, acceptDispatch(peer_session, false), asio::detached);
-                error_count = 0;
-                storm_pause = 0;
+                error_count      = 0;
+                storm_pause      = 0;
                 storm_last_pause = 0;
             }
         }
@@ -9129,7 +9182,7 @@ asio::awaitable<void> httpserver::acceptHttpLoop(
             if (storm_pause > 0)
             {
                 storm_last_pause = storm_pause;
-                storm_pause = 0;
+                storm_pause      = 0;
             }
         }
     }
@@ -9168,14 +9221,15 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
             co_return;
         try
         {
-            auto idx = accept_session_ioc_cursor.fetch_add(1, std::memory_order_relaxed);
-            auto slot = idx % io_contexts.size();
+            auto idx          = accept_session_ioc_cursor.fetch_add(1, std::memory_order_relaxed);
+            auto slot         = idx % io_contexts.size();
             auto &session_ioc = *io_contexts[slot];
             auto peer_session = std::make_shared<client_session>(session_ioc, slot);
 
             asio::error_code ec;
             auto accepted = co_await acceptor->async_accept(
-                peer_session->strand_, asio::redirect_error(asio::use_awaitable, ec));
+                peer_session->strand_,
+                asio::redirect_error(asio::use_awaitable, ec));
             if (ec)
             {
                 if (isstop || ec == asio::error::operation_aborted || ec == asio::error::bad_descriptor)
@@ -9205,7 +9259,7 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
                 if ((clear_error_count_time + CONST_ERROR_COUNT_TIME) < timeid())
                 {
                     clear_error_count_time = timeid();
-                    error_count = 0;
+                    error_count            = 0;
                 }
                 need_backoff = true;
             }
@@ -9216,12 +9270,13 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
                 asio::ip::tcp::socket peer_socket(std::move(accepted));
                 peer_session->sslsocket =
                     std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(
-                        std::move(peer_socket), *ssl_ctx);
+                        std::move(peer_socket),
+                        *ssl_ctx);
                 peer_session->isssl = true;
                 peer_session->time_limit.store(timeid() + 16);
                 asio::co_spawn(peer_session->strand_, acceptDispatch(peer_session, true), asio::detached);
-                error_count = 0;
-                storm_pause = 0;
+                error_count      = 0;
+                storm_pause      = 0;
                 storm_last_pause = 0;
             }
         }
@@ -9248,7 +9303,7 @@ asio::awaitable<void> httpserver::acceptHttpsLoop(
             if (storm_pause > 0)
             {
                 storm_last_pause = storm_pause;
-                storm_pause = 0;
+                storm_pause      = 0;
             }
         }
     }
@@ -9279,12 +9334,12 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
 
     try
     {
- 
+
         // 压测首批连接前移走对象构造与复位成本；正式模式仍按需创建。
         // 按槽分别预热：每槽各预热 prewarm_count / slot_count 个，让它们自然析构进槽。
         {
             constexpr std::size_t prewarm_count = 1024;
-            const std::size_t slot_count = peer_pool_slots.size();
+            const std::size_t slot_count        = peer_pool_slots.size();
             // run() 尚未填槽时 acquire_peer 只会造裸对象并立刻销毁，跳过预热。
             if (slot_count > 0)
             {
@@ -9300,7 +9355,6 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
                 }
             }
         }
- 
 
         struct accept_listener_t
         {
@@ -9363,8 +9417,7 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
                                                  }
                                                  if (isstop)
                                                      break;
-                                             }
-                                         });
+                                             } });
         }
 #if defined(_WIN32)
         for (auto &thread : accept_threads_)
@@ -9397,8 +9450,7 @@ bool httpserver::start_accept_pool(unsigned int accept_num)
                                }
                                std::lock_guard<std::mutex> accept_state_lock(accept_pool_mutex);
                                accept_loop_count--;
-                               accept_stopped_condition.notify_all();
-                           });
+                               accept_stopped_condition.notify_all(); });
         };
 
         for (const auto &listener : listeners)
@@ -9468,8 +9520,7 @@ void httpserver::stop_accept_pool()
 
         std::lock_guard<std::mutex> lock(accept_pool_mutex);
         accept_threads_.clear();
-        accept_iocs_.clear();
-    });
+        accept_iocs_.clear(); });
 }
 
 void httpserver::add_runsocketthread()
@@ -10750,20 +10801,19 @@ void httpserver::httpwatch()
 
     DEBUG_LOG("httpwatch run");
 
-
-if(!http_watch_enable)
-{
-    //压力测试时候关闭异常检测，以免把压力测试流量当异常然后自杀进程。
-    for (;;)
+    if (!http_watch_enable)
     {
-        std::this_thread::sleep_for(std::chrono::seconds(10));
-        if (isstop)
+        //压力测试时候关闭异常检测，以免把压力测试流量当异常然后自杀进程。
+        for (;;)
         {
-            return;
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            if (isstop)
+            {
+                return;
+            }
+            DEBUG_LOG("httpwatch run");
         }
-        DEBUG_LOG("httpwatch run");
     }
-}
 
     // 5. Main event loop
     for (;;)
@@ -11697,7 +11747,7 @@ void httpserver::run(const std::string &sysconfpath)
 
         // 静态文件内存缓存上限：serverconfig 已保证 global >=512 且 local <= global。
         // 必须在任何请求线程/acceptor 启动前装载，之后运行期只读。
-        STATIC_MEM_MAX_ENTRIES      = sysconfigpath.static_file_cache_numtotal;
+        STATIC_MEM_MAX_ENTRIES       = sysconfigpath.static_file_cache_numtotal;
         STATIC_MEM_LOCAL_MAX_ENTRIES = sysconfigpath.static_file_threadcachenum;
         // 静态文件进内存缓存（L1）的单文件上限：server.conf [default]
         // static_cache_file_size(KB)，缺键 512K 保持旧行为，解析期已钳在 [512, 8192]。
@@ -11918,7 +11968,7 @@ void httpserver::run(const std::string &sysconfpath)
         // 而不是等这 100ms 过去才提优先级（那段窗口内它按默认优先级运行）。
         // macOS 由各线程入口函数里的 QoS 负责，set_thread_priority 在该平台是空操作。
 #if !defined(_WIN32)
-        if(http_watch_enable)
+        if (http_watch_enable)
         {
             set_thread_priority(httpwatch, 50);
         }
@@ -12020,8 +12070,8 @@ void httpserver::run(const std::string &sysconfpath)
         // 线程启动是毫秒级，5s 上限纯兜底——超时不拦启动，只留痕。
         {
             std::unique_lock<std::mutex> arrived_lock(arrived_mu);
-            if (!arrived_cv.wait_for(arrived_lock, std::chrono::seconds(5),
-                                     [&]() { return runthreads_arrived >= runthreads_expected || isstop.load(); }))
+            if (!arrived_cv.wait_for(arrived_lock, std::chrono::seconds(5), [&]()
+                                     { return runthreads_arrived >= runthreads_expected || isstop.load(); }))
             {
                 std::cerr << "paozhu warn: only " << runthreads_arrived << "/" << runthreads_expected
                           << " frame threads reported within 5s" << std::endl;
@@ -12032,7 +12082,8 @@ void httpserver::run(const std::string &sysconfpath)
         if (start_accept_pool(sysconfigpath.socket_accept_num))
         {
             std::unique_lock<std::mutex> stop_lock(stop_mutex);
-            stop_condition.wait(stop_lock, [this]() { return isstop.load(); });
+            stop_condition.wait(stop_lock, [this]()
+                                { return isstop.load(); });
         }
         stop();
 
@@ -12116,7 +12167,7 @@ void httpserver::stop()
                        websocketcondition.notify_all();
                        clientrunpool.stop();
 #ifdef ENABLE_REDIS
-                       // 现在共用框架 io_context，进程退出时 io_context.stop() 自然收掉所有协程，无需单独 stop redis pool
+        // 现在共用框架 io_context，进程退出时 io_context.stop() 自然收掉所有协程，无需单独 stop redis pool
 #endif
                        // 每个 ioc 都要停：工作线程的 run() 靠这个返回，漏一个那条槽上的协程就不散场。
                        for (auto &one_ioc : io_contexts)
@@ -12128,8 +12179,7 @@ void httpserver::stop()
                        {
                            std::unique_lock<std::mutex> lock(log_mutex);
                            error_loglist.emplace_back("-- httpserver stopped\n");
-                       }
-                   });
+                       } });
 }
 
 unsigned int http::httpserver::socket_broadcast(unsigned int groupid, std::string_view payload)

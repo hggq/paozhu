@@ -84,6 +84,7 @@ struct site_host_info_t
     bool is_proxy          = false;
     bool is_acme           = false;
     bool is_usehtmlcache   = false;
+    bool is_host_log       = false;
 
     /// @brief 依据本站点 CORS 配置，算出应写入 Access-Control-Allow-Origin 的值。
     /// @param request_origin 请求头 Origin 的原值，无该头时传空串
@@ -166,6 +167,10 @@ class serverconfig
     // 请求日志开关（server.conf [default] log_enable，缺键=关闭）。
     // 关闭后 access log / error log 等写盘路径全部跳过。
     bool log_enable = false;
+    // host_log_enable：每站 URL 访问日志入库 cms.sitelog 的总开关
+    // （server.conf [default] host_log_enable，缺键=关闭）。
+    // Per-site URL visit log into cms.sitelog; off unless explicitly enabled.
+    bool host_log_enable = false;
     // httpwatch 定时任务总开关（server.conf [default] http_watch_open，缺键=开启）。
     // 关闭后 server.cpp 里的 httpwatch 定时协程不启动。
     bool http_watch_enable = true;

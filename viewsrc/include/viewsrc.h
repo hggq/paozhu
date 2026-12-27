@@ -45,6 +45,8 @@ namespace  admin{
 	std::string fileupload(const struct view_param &vinfo,http::obj_val &obj);
 	std::string footscript(const struct view_param &vinfo,http::obj_val &obj);
 	std::string homedesign(const struct view_param &vinfo,http::obj_val &obj);
+	std::string hostlog(const struct view_param &vinfo,http::obj_val &obj);
+	std::string hostlogstats(const struct view_param &vinfo,http::obj_val &obj);
 	std::string jstimetest(const struct view_param &vinfo,http::obj_val &obj);
 	std::string listarticle(const struct view_param &vinfo,http::obj_val &obj);
 	std::string listproduct(const struct view_param &vinfo,http::obj_val &obj);

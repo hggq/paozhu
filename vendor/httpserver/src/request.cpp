@@ -26,6 +26,7 @@
 #include <charconv>
 #include <system_error>
 #include "request.h"
+#include "cost_define.h"
 
 namespace http
 {
@@ -2410,11 +2411,21 @@ void obj_val::from_json(const std::string &json_str)
         throw json_parse_error("JSON size exceeds maximum allowed");
     clear();
     unsigned int offset = 0;
-    // 先跳过 leading whitespace；如果跳过之后已经到末尾 → 纯空白非法 JSON
+    // 先跳过 leading whitespace；如果跳过之后已经到末尾 → 纯空白
     while (offset < json_str.size() && (json_str[offset] == ' ' || json_str[offset] == '\t' || json_str[offset] == '\r' || json_str[offset] == '\n'))
         offset++;
     if (offset >= json_str.size())
+    {
+#ifdef JSON_EMPTY_TOLERANT
+        // 宽容档（-DJSON_EMPTY_TOLERANT）：空/纯空白当 NIL 返回，兼容读数据库空列/session 文件的调用方
+        // Tolerant mode: empty/whitespace-only input silently yields NIL.
+        return;
+#else
+        // 默认严格档：空/纯空白不是合法 JSON text（RFC 8259），抛异常
+        // Default strict mode: empty/whitespace-only input is not a valid JSON text per RFC 8259.
         throw json_parse_error("Empty or whitespace-only JSON");
+#endif
+    }
     from_json_internal(json_str, *this, offset, 0);
     while (offset < json_str.size() && (json_str[offset] == ' ' || json_str[offset] == '\t' || json_str[offset] == '\r' || json_str[offset] == '\n'))
         offset++;

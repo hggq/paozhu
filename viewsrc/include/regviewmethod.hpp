@@ -47,6 +47,8 @@ namespace http
 	_viewmetholdreg.emplace("admin/fileupload",http::view::admin::fileupload);
 	_viewmetholdreg.emplace("admin/footscript",http::view::admin::footscript);
 	_viewmetholdreg.emplace("admin/homedesign",http::view::admin::homedesign);
+	_viewmetholdreg.emplace("admin/hostlog",http::view::admin::hostlog);
+	_viewmetholdreg.emplace("admin/hostlogstats",http::view::admin::hostlogstats);
 	_viewmetholdreg.emplace("admin/jstimetest",http::view::admin::jstimetest);
 	_viewmetholdreg.emplace("admin/listarticle",http::view::admin::listarticle);
 	_viewmetholdreg.emplace("admin/listproduct",http::view::admin::listproduct);

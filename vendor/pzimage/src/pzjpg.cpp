@@ -1554,8 +1554,7 @@ bool jpg::read(const std::string& filename) {
 
         if (marker == 0xD9) break; // EOI
         if (marker == 0xDA) { // SOS
-            ScanInfo si;
-            memset(&si, 0, sizeof(si));
+            ScanInfo si{};
             readU16(); // seg_len
             si.ns = readU8();
             if (si.ns < 1 || si.ns > 4) return false;

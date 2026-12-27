@@ -173,14 +173,21 @@ class viewtemplatefile
                     int sz = ftell(fp);
                     fseek(fp, 0, SEEK_SET);
                     std::string buf(sz, '\0');
-                    (void)fread(&buf[0], 1, sz, fp);
+                    size_t nread = fread(&buf[0], 1, sz, fp);
                     fclose(fp);
-                    auto nl = buf.find('\n');
-                    if (nl != std::string::npos)
+                    if (nread != (size_t)sz)
                     {
-                        auto line_end = nl;
-                        if (line_end > 0 && buf[line_end - 1] == '\r') line_end--;
-                        htm_params = buf.substr(0, line_end);
+                        std::cerr << "templateparsefile: short read on " << filename_a << "\n";
+                    }
+                    else
+                    {
+                        auto nl = buf.find('\n');
+                        if (nl != std::string::npos)
+                        {
+                            auto line_end = nl;
+                            if (line_end > 0 && buf[line_end - 1] == '\r') line_end--;
+                            htm_params = buf.substr(0, line_end);
+                        }
                     }
                 }
             }
@@ -286,7 +293,14 @@ namespace http
                 FILE *fp = fopen(iter->first.c_str(), "rb");
                 if (!fp) continue;
                 fseek(fp, 0, SEEK_END); int sz = ftell(fp); fseek(fp, 0, SEEK_SET);
-                std::string buf(sz, '\0'); (void)fread(&buf[0], 1, sz, fp); fclose(fp);
+                std::string buf(sz, '\0');
+                size_t nread = fread(&buf[0], 1, sz, fp);
+                fclose(fp);
+                if (nread != (size_t)sz)
+                {
+                    std::cerr << "templateparsefile: short read on " << iter->first << "\n";
+                    continue;
+                }
                 std::size_t pos = 0;
                 while ((pos = buf.find("<%c", pos)) != std::string::npos)
                 {

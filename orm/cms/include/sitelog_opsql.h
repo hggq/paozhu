@@ -7,7 +7,7 @@
  *  @update 2026-06-14 add xxx_fetch_to, leftjoin
  *  @dest ORM MySQL中间连接层
  *  本文件自动生成 This document is automatically generated.
- *  Creation time Tue, 17 Nov 2026 02:59:34 GMT
+ *  Creation time Sat, 26 Dec 2026 04:01:22 GMT
  */
 #include <iostream>
 #include <mutex>
@@ -1531,30 +1531,78 @@ namespace cms
             }
             break;
                 case 5:
-            data_temp.ipaddress.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+             {
+               data_temp.seqnum = 0;
+            
+                    auto result = std::from_chars(
+                            reinterpret_cast<const char*>(result_temp_data),
+                            reinterpret_cast<const char*>(result_temp_data) + value_size,
+                            data_temp.seqnum);
+                        if (result.ec == std::errc()) {
+
+                        }
+                        else{
+                            data_temp.seqnum = 0;
+                        }
+            }
             break;
                 case 6:
-            data_temp.visittime.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            data_temp.ipaddress.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
             break;
                 case 7:
-            data_temp.useragent.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+             {
+               data_temp.visittime = 0;
+            
+                    auto result = std::from_chars(
+                            reinterpret_cast<const char*>(result_temp_data),
+                            reinterpret_cast<const char*>(result_temp_data) + value_size,
+                            data_temp.visittime);
+                        if (result.ec == std::errc()) {
+
+                        }
+                        else{
+                            data_temp.visittime = 0;
+                        }
+            }
             break;
                 case 8:
-            data_temp.referer.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+             {
+               data_temp.dateid = 0;
+            
+                    auto result = std::from_chars(
+                            reinterpret_cast<const char*>(result_temp_data),
+                            reinterpret_cast<const char*>(result_temp_data) + value_size,
+                            data_temp.dateid);
+                        if (result.ec == std::errc()) {
+
+                        }
+                        else{
+                            data_temp.dateid = 0;
+                        }
+            }
             break;
                 case 9:
-            data_temp.cururl.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            data_temp.useragent.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
             break;
                 case 10:
-            data_temp.address.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            data_temp.referer.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
             break;
                 case 11:
-            data_temp.hostname.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            data_temp.cururl.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
             break;
                 case 12:
-            data_temp.derefererurl.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            data_temp.keywords.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
             break;
                 case 13:
+            data_temp.hostname.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            break;
+                case 14:
+            data_temp.hostsource.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            break;
+                case 15:
+            data_temp.derefererurl.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
+            break;
+                case 16:
             data_temp.deurl.assign(reinterpret_cast<const char*>(result_temp_data), value_size);
             break;
                 
@@ -1657,6 +1705,23 @@ namespace cms
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
                     {
+                        data_temp.seqnum = 0;
+                    }
+                    else if constexpr (std::is_same_v<T, int64_t>)
+                        data_temp.seqnum = static_cast<decltype(data_temp.seqnum )>(v);
+                    else if constexpr (std::is_same_v<T, uint64_t>)
+                        data_temp.seqnum = static_cast<decltype(data_temp.seqnum )>(v);
+                    else if constexpr (std::is_same_v<T, double>)
+                        data_temp.seqnum = static_cast<decltype(data_temp.seqnum )>(v);
+                    else
+                        data_temp.seqnum = 0;
+                }, val);
+            } break;
+            case 6: {
+                std::visit([&](auto&& v){
+                    using T = std::decay_t<decltype(v)>;
+                    if constexpr (std::is_same_v<T, std::monostate>)
+                    {
                         data_temp.ipaddress.clear();
                     }
                     else if constexpr (std::is_same_v<T, std::string_view>)
@@ -1665,20 +1730,41 @@ namespace cms
                         data_temp.ipaddress.clear();
                 }, val);
             } break;
-            case 6: {
+            case 7: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
                     {
-                        data_temp.visittime.clear();
+                        data_temp.visittime = 0;
                     }
-                    else if constexpr (std::is_same_v<T, std::string_view>)
-                        data_temp.visittime.assign(v.data(), v.size());
+                    else if constexpr (std::is_same_v<T, int64_t>)
+                        data_temp.visittime = static_cast<decltype(data_temp.visittime )>(v);
+                    else if constexpr (std::is_same_v<T, uint64_t>)
+                        data_temp.visittime = static_cast<decltype(data_temp.visittime )>(v);
+                    else if constexpr (std::is_same_v<T, double>)
+                        data_temp.visittime = static_cast<decltype(data_temp.visittime )>(v);
                     else
-                        data_temp.visittime.clear();
+                        data_temp.visittime = 0;
                 }, val);
             } break;
-            case 7: {
+            case 8: {
+                std::visit([&](auto&& v){
+                    using T = std::decay_t<decltype(v)>;
+                    if constexpr (std::is_same_v<T, std::monostate>)
+                    {
+                        data_temp.dateid = 0;
+                    }
+                    else if constexpr (std::is_same_v<T, int64_t>)
+                        data_temp.dateid = static_cast<decltype(data_temp.dateid )>(v);
+                    else if constexpr (std::is_same_v<T, uint64_t>)
+                        data_temp.dateid = static_cast<decltype(data_temp.dateid )>(v);
+                    else if constexpr (std::is_same_v<T, double>)
+                        data_temp.dateid = static_cast<decltype(data_temp.dateid )>(v);
+                    else
+                        data_temp.dateid = 0;
+                }, val);
+            } break;
+            case 9: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -1691,7 +1777,7 @@ namespace cms
                         data_temp.useragent.clear();
                 }, val);
             } break;
-            case 8: {
+            case 10: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -1704,7 +1790,7 @@ namespace cms
                         data_temp.referer.clear();
                 }, val);
             } break;
-            case 9: {
+            case 11: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -1717,20 +1803,20 @@ namespace cms
                         data_temp.cururl.clear();
                 }, val);
             } break;
-            case 10: {
+            case 12: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
                     {
-                        data_temp.address.clear();
+                        data_temp.keywords.clear();
                     }
                     else if constexpr (std::is_same_v<T, std::string_view>)
-                        data_temp.address.assign(v.data(), v.size());
+                        data_temp.keywords.assign(v.data(), v.size());
                     else
-                        data_temp.address.clear();
+                        data_temp.keywords.clear();
                 }, val);
             } break;
-            case 11: {
+            case 13: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -1743,7 +1829,20 @@ namespace cms
                         data_temp.hostname.clear();
                 }, val);
             } break;
-            case 12: {
+            case 14: {
+                std::visit([&](auto&& v){
+                    using T = std::decay_t<decltype(v)>;
+                    if constexpr (std::is_same_v<T, std::monostate>)
+                    {
+                        data_temp.hostsource.clear();
+                    }
+                    else if constexpr (std::is_same_v<T, std::string_view>)
+                        data_temp.hostsource.assign(v.data(), v.size());
+                    else
+                        data_temp.hostsource.clear();
+                }, val);
+            } break;
+            case 15: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -1756,7 +1855,7 @@ namespace cms
                         data_temp.derefererurl.clear();
                 }, val);
             } break;
-            case 13: {
+            case 16: {
                 std::visit([&](auto&& v){
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -1792,30 +1891,39 @@ namespace cms
                 return http::obj_val(static_cast<long long>(data_temp.httpv));
                 break;
             case 5:
-                return http::obj_val(std::string(data_temp.ipaddress));
+                return http::obj_val(static_cast<long long>(data_temp.seqnum));
                 break;
             case 6:
-                return http::obj_val(std::string(data_temp.visittime));
+                return http::obj_val(std::string(data_temp.ipaddress));
                 break;
             case 7:
-                return http::obj_val(std::string(data_temp.useragent));
+                return http::obj_val(static_cast<long long>(data_temp.visittime));
                 break;
             case 8:
-                return http::obj_val(std::string(data_temp.referer));
+                return http::obj_val(static_cast<long long>(data_temp.dateid));
                 break;
             case 9:
-                return http::obj_val(std::string(data_temp.cururl));
+                return http::obj_val(std::string(data_temp.useragent));
                 break;
             case 10:
-                return http::obj_val(std::string(data_temp.address));
+                return http::obj_val(std::string(data_temp.referer));
                 break;
             case 11:
-                return http::obj_val(std::string(data_temp.hostname));
+                return http::obj_val(std::string(data_temp.cururl));
                 break;
             case 12:
-                return http::obj_val(std::string(data_temp.derefererurl));
+                return http::obj_val(std::string(data_temp.keywords));
                 break;
             case 13:
+                return http::obj_val(std::string(data_temp.hostname));
+                break;
+            case 14:
+                return http::obj_val(std::string(data_temp.hostsource));
+                break;
+            case 15:
+                return http::obj_val(std::string(data_temp.derefererurl));
+                break;
+            case 16:
                 return http::obj_val(std::string(data_temp.deurl));
                 break;
             default:
@@ -2512,6 +2620,142 @@ M_MODEL& ornotnullHttpv()
 	{return whereOrNotNull(B_BASE::cols::httpv);
 	}
 
+M_MODEL& eqSeqnum(const std::string &val)
+	{return where(B_BASE::cols::seqnum, orm::wq::eq, val);
+	}
+
+M_MODEL& nqSeqnum(const std::string &val)
+	{return where(B_BASE::cols::seqnum, orm::wq::nq, val);
+	}
+
+M_MODEL& btSeqnum(const std::string &val)
+	{return where(B_BASE::cols::seqnum, orm::wq::bt, val);
+	}
+
+M_MODEL& beSeqnum(const std::string &val)
+	{return where(B_BASE::cols::seqnum, orm::wq::be, val);
+	}
+
+M_MODEL& ltSeqnum(const std::string &val)
+	{return where(B_BASE::cols::seqnum, orm::wq::lt, val);
+	}
+
+M_MODEL& leSeqnum(const std::string &val)
+	{return where(B_BASE::cols::seqnum, orm::wq::le, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& eqSeqnum(T val)
+	{return where(B_BASE::cols::seqnum, orm::wq::eq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& nqSeqnum(T val)
+	{return where(B_BASE::cols::seqnum, orm::wq::nq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& btSeqnum(T val)
+	{return where(B_BASE::cols::seqnum, orm::wq::bt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& beSeqnum(T val)
+	{return where(B_BASE::cols::seqnum, orm::wq::be, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& ltSeqnum(T val)
+	{return where(B_BASE::cols::seqnum, orm::wq::lt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& leSeqnum(T val)
+	{return where(B_BASE::cols::seqnum, orm::wq::le, val);
+	}
+
+M_MODEL& nullSeqnum()
+	{return whereNull(B_BASE::cols::seqnum);
+	}
+
+M_MODEL& notnullSeqnum()
+	{return whereNotNull(B_BASE::cols::seqnum);
+	}
+
+M_MODEL& oreqSeqnum(const std::string &val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::eq, val);
+	}
+
+M_MODEL& ornqSeqnum(const std::string &val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::nq, val);
+	}
+
+M_MODEL& orbtSeqnum(const std::string &val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::bt, val);
+	}
+
+M_MODEL& orbeSeqnum(const std::string &val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::be, val);
+	}
+
+M_MODEL& orltSeqnum(const std::string &val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::lt, val);
+	}
+
+M_MODEL& orleSeqnum(const std::string &val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::le, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& oreqSeqnum(T val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::eq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& ornqSeqnum(T val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::nq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orbtSeqnum(T val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::bt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orbeSeqnum(T val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::be, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orltSeqnum(T val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::lt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orleSeqnum(T val)
+	{return whereOr(B_BASE::cols::seqnum, orm::wq::le, val);
+	}
+
+M_MODEL& ornullSeqnum()
+	{return whereOrNull(B_BASE::cols::seqnum);
+	}
+
+M_MODEL& ornotnullSeqnum()
+	{return whereOrNotNull(B_BASE::cols::seqnum);
+	}
+
 M_MODEL& eqIpaddress(const std::string &val)
 	{return where(B_BASE::cols::ipaddress, orm::wq::eq, val);
 	}
@@ -2608,8 +2852,40 @@ M_MODEL& leVisittime(const std::string &val)
 	{return where(B_BASE::cols::visittime, orm::wq::le, val);
 	}
 
-M_MODEL& likeVisittime(const std::string &val)
-	{return where(B_BASE::cols::visittime, orm::wq::like, val);
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& eqVisittime(T val)
+	{return where(B_BASE::cols::visittime, orm::wq::eq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& nqVisittime(T val)
+	{return where(B_BASE::cols::visittime, orm::wq::nq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& btVisittime(T val)
+	{return where(B_BASE::cols::visittime, orm::wq::bt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& beVisittime(T val)
+	{return where(B_BASE::cols::visittime, orm::wq::be, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& ltVisittime(T val)
+	{return where(B_BASE::cols::visittime, orm::wq::lt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& leVisittime(T val)
+	{return where(B_BASE::cols::visittime, orm::wq::le, val);
 	}
 
 M_MODEL& nullVisittime()
@@ -2644,8 +2920,40 @@ M_MODEL& orleVisittime(const std::string &val)
 	{return whereOr(B_BASE::cols::visittime, orm::wq::le, val);
 	}
 
-M_MODEL& orlikeVisittime(const std::string &val)
-	{return whereOr(B_BASE::cols::visittime, orm::wq::like, val);
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& oreqVisittime(T val)
+	{return whereOr(B_BASE::cols::visittime, orm::wq::eq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& ornqVisittime(T val)
+	{return whereOr(B_BASE::cols::visittime, orm::wq::nq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orbtVisittime(T val)
+	{return whereOr(B_BASE::cols::visittime, orm::wq::bt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orbeVisittime(T val)
+	{return whereOr(B_BASE::cols::visittime, orm::wq::be, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orltVisittime(T val)
+	{return whereOr(B_BASE::cols::visittime, orm::wq::lt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orleVisittime(T val)
+	{return whereOr(B_BASE::cols::visittime, orm::wq::le, val);
 	}
 
 M_MODEL& ornullVisittime()
@@ -2654,6 +2962,142 @@ M_MODEL& ornullVisittime()
 
 M_MODEL& ornotnullVisittime()
 	{return whereOrNotNull(B_BASE::cols::visittime);
+	}
+
+M_MODEL& eqDateid(const std::string &val)
+	{return where(B_BASE::cols::dateid, orm::wq::eq, val);
+	}
+
+M_MODEL& nqDateid(const std::string &val)
+	{return where(B_BASE::cols::dateid, orm::wq::nq, val);
+	}
+
+M_MODEL& btDateid(const std::string &val)
+	{return where(B_BASE::cols::dateid, orm::wq::bt, val);
+	}
+
+M_MODEL& beDateid(const std::string &val)
+	{return where(B_BASE::cols::dateid, orm::wq::be, val);
+	}
+
+M_MODEL& ltDateid(const std::string &val)
+	{return where(B_BASE::cols::dateid, orm::wq::lt, val);
+	}
+
+M_MODEL& leDateid(const std::string &val)
+	{return where(B_BASE::cols::dateid, orm::wq::le, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& eqDateid(T val)
+	{return where(B_BASE::cols::dateid, orm::wq::eq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& nqDateid(T val)
+	{return where(B_BASE::cols::dateid, orm::wq::nq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& btDateid(T val)
+	{return where(B_BASE::cols::dateid, orm::wq::bt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& beDateid(T val)
+	{return where(B_BASE::cols::dateid, orm::wq::be, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& ltDateid(T val)
+	{return where(B_BASE::cols::dateid, orm::wq::lt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& leDateid(T val)
+	{return where(B_BASE::cols::dateid, orm::wq::le, val);
+	}
+
+M_MODEL& nullDateid()
+	{return whereNull(B_BASE::cols::dateid);
+	}
+
+M_MODEL& notnullDateid()
+	{return whereNotNull(B_BASE::cols::dateid);
+	}
+
+M_MODEL& oreqDateid(const std::string &val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::eq, val);
+	}
+
+M_MODEL& ornqDateid(const std::string &val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::nq, val);
+	}
+
+M_MODEL& orbtDateid(const std::string &val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::bt, val);
+	}
+
+M_MODEL& orbeDateid(const std::string &val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::be, val);
+	}
+
+M_MODEL& orltDateid(const std::string &val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::lt, val);
+	}
+
+M_MODEL& orleDateid(const std::string &val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::le, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& oreqDateid(T val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::eq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& ornqDateid(T val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::nq, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orbtDateid(T val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::bt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orbeDateid(T val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::be, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orltDateid(T val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::lt, val);
+	}
+
+template <typename T>
+	requires std::is_integral_v<T>
+M_MODEL& orleDateid(T val)
+	{return whereOr(B_BASE::cols::dateid, orm::wq::le, val);
+	}
+
+M_MODEL& ornullDateid()
+	{return whereOrNull(B_BASE::cols::dateid);
+	}
+
+M_MODEL& ornotnullDateid()
+	{return whereOrNotNull(B_BASE::cols::dateid);
 	}
 
 M_MODEL& eqUseragent(const std::string &val)
@@ -2872,76 +3316,76 @@ M_MODEL& ornotnullCururl()
 	{return whereOrNotNull(B_BASE::cols::cururl);
 	}
 
-M_MODEL& eqAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::eq, val);
+M_MODEL& eqKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::eq, val);
 	}
 
-M_MODEL& nqAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::nq, val);
+M_MODEL& nqKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::nq, val);
 	}
 
-M_MODEL& btAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::bt, val);
+M_MODEL& btKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::bt, val);
 	}
 
-M_MODEL& beAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::be, val);
+M_MODEL& beKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::be, val);
 	}
 
-M_MODEL& ltAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::lt, val);
+M_MODEL& ltKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::lt, val);
 	}
 
-M_MODEL& leAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::le, val);
+M_MODEL& leKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::le, val);
 	}
 
-M_MODEL& likeAddress(const std::string &val)
-	{return where(B_BASE::cols::address, orm::wq::like, val);
+M_MODEL& likeKeywords(const std::string &val)
+	{return where(B_BASE::cols::keywords, orm::wq::like, val);
 	}
 
-M_MODEL& nullAddress()
-	{return whereNull(B_BASE::cols::address);
+M_MODEL& nullKeywords()
+	{return whereNull(B_BASE::cols::keywords);
 	}
 
-M_MODEL& notnullAddress()
-	{return whereNotNull(B_BASE::cols::address);
+M_MODEL& notnullKeywords()
+	{return whereNotNull(B_BASE::cols::keywords);
 	}
 
-M_MODEL& oreqAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::eq, val);
+M_MODEL& oreqKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::eq, val);
 	}
 
-M_MODEL& ornqAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::nq, val);
+M_MODEL& ornqKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::nq, val);
 	}
 
-M_MODEL& orbtAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::bt, val);
+M_MODEL& orbtKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::bt, val);
 	}
 
-M_MODEL& orbeAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::be, val);
+M_MODEL& orbeKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::be, val);
 	}
 
-M_MODEL& orltAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::lt, val);
+M_MODEL& orltKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::lt, val);
 	}
 
-M_MODEL& orleAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::le, val);
+M_MODEL& orleKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::le, val);
 	}
 
-M_MODEL& orlikeAddress(const std::string &val)
-	{return whereOr(B_BASE::cols::address, orm::wq::like, val);
+M_MODEL& orlikeKeywords(const std::string &val)
+	{return whereOr(B_BASE::cols::keywords, orm::wq::like, val);
 	}
 
-M_MODEL& ornullAddress()
-	{return whereOrNull(B_BASE::cols::address);
+M_MODEL& ornullKeywords()
+	{return whereOrNull(B_BASE::cols::keywords);
 	}
 
-M_MODEL& ornotnullAddress()
-	{return whereOrNotNull(B_BASE::cols::address);
+M_MODEL& ornotnullKeywords()
+	{return whereOrNotNull(B_BASE::cols::keywords);
 	}
 
 M_MODEL& eqHostname(const std::string &val)
@@ -3014,6 +3458,78 @@ M_MODEL& ornullHostname()
 
 M_MODEL& ornotnullHostname()
 	{return whereOrNotNull(B_BASE::cols::hostname);
+	}
+
+M_MODEL& eqHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::eq, val);
+	}
+
+M_MODEL& nqHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::nq, val);
+	}
+
+M_MODEL& btHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::bt, val);
+	}
+
+M_MODEL& beHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::be, val);
+	}
+
+M_MODEL& ltHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::lt, val);
+	}
+
+M_MODEL& leHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::le, val);
+	}
+
+M_MODEL& likeHostsource(const std::string &val)
+	{return where(B_BASE::cols::hostsource, orm::wq::like, val);
+	}
+
+M_MODEL& nullHostsource()
+	{return whereNull(B_BASE::cols::hostsource);
+	}
+
+M_MODEL& notnullHostsource()
+	{return whereNotNull(B_BASE::cols::hostsource);
+	}
+
+M_MODEL& oreqHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::eq, val);
+	}
+
+M_MODEL& ornqHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::nq, val);
+	}
+
+M_MODEL& orbtHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::bt, val);
+	}
+
+M_MODEL& orbeHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::be, val);
+	}
+
+M_MODEL& orltHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::lt, val);
+	}
+
+M_MODEL& orleHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::le, val);
+	}
+
+M_MODEL& orlikeHostsource(const std::string &val)
+	{return whereOr(B_BASE::cols::hostsource, orm::wq::like, val);
+	}
+
+M_MODEL& ornullHostsource()
+	{return whereOrNull(B_BASE::cols::hostsource);
+	}
+
+M_MODEL& ornotnullHostsource()
+	{return whereOrNotNull(B_BASE::cols::hostsource);
 	}
 
 M_MODEL& eqDerefererurl(const std::string &val)
@@ -4207,11 +4723,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4222,11 +4744,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4263,11 +4788,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4278,11 +4809,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4328,11 +4862,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4343,11 +4883,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4378,11 +4921,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4393,11 +4942,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4448,11 +5000,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4463,11 +5021,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4504,11 +5065,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4519,11 +5086,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4554,11 +5124,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				ordersql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				ordersql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				ordersql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				ordersql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				ordersql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				ordersql.append("useragent");
@@ -4569,11 +5145,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				ordersql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				ordersql.append("address");
+			case sitelog_info::cols::keywords:
+				ordersql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				ordersql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				ordersql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				ordersql.append("derefererurl");
@@ -4652,11 +5231,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				groupsql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				groupsql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				groupsql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				groupsql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				groupsql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				groupsql.append("useragent");
@@ -4667,11 +5252,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				groupsql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				groupsql.append("address");
+			case sitelog_info::cols::keywords:
+				groupsql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				groupsql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				groupsql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				groupsql.append("derefererurl");
@@ -4707,11 +5295,17 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::httpv:
 				groupsql.append("httpv");
 				break;
+			case sitelog_info::cols::seqnum:
+				groupsql.append("seqnum");
+				break;
 			case sitelog_info::cols::ipaddress:
 				groupsql.append("ipaddress");
 				break;
 			case sitelog_info::cols::visittime:
 				groupsql.append("visittime");
+				break;
+			case sitelog_info::cols::dateid:
+				groupsql.append("dateid");
 				break;
 			case sitelog_info::cols::useragent:
 				groupsql.append("useragent");
@@ -4722,11 +5316,14 @@ M_MODEL& ornotnullDeurl()
 			case sitelog_info::cols::cururl:
 				groupsql.append("cururl");
 				break;
-			case sitelog_info::cols::address:
-				groupsql.append("address");
+			case sitelog_info::cols::keywords:
+				groupsql.append("keywords");
 				break;
 			case sitelog_info::cols::hostname:
 				groupsql.append("hostname");
+				break;
+			case sitelog_info::cols::hostsource:
+				groupsql.append("hostsource");
 				break;
 			case sitelog_info::cols::derefererurl:
 				groupsql.append("derefererurl");

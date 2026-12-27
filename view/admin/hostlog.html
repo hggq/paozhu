@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="auto">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>后台日志管理</title>
+
+  <link href="/assets/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/icons/font/bootstrap-icons.css">
+  <link href="/css/dashboard.css" rel="stylesheet">
+  <script src="/js/jquery.min.js"></script>
+</head>
+
+<body>
+
+  <div class="container-fluid">
+
+    <h5 class="card-title mt-2">后台日志管理</h5>
+    <hr>
+
+    <div class="row p-3">
+      <div class="col-10">
+        <form class="row g-2" method="post" action="/admin/hostlogclearbefore">
+          <div class="col-auto">
+            <input type="date" class="form-control" name="before_date" required>
+          </div>
+          <div class="col-auto">
+            <button type="submit" class="btn btn-outline-warning" onclick="return confirm('确定清除该日期之前的所有日志？')">清除该日期之前</button>
+          </div>
+          <div class="col-auto">
+            <a class="btn btn-outline-primary" href="/admin/hostlogstats">搜索来源分析</a>
+          </div>
+          <div class="col-auto">
+            <a class="btn btn-outline-danger" href="/admin/hostlogclearall"
+               onclick="return confirm('确定清空全部日志？此操作不可恢复！')">清空全部</a>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="row p-3">
+      <div class="col-10">
+        <table class="table table-bordered table-sm">
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">IP</th>
+              <th scope="col">Host</th>
+              <th scope="col">URL</th>
+              <th scope="col">Referer</th>
+              <th scope="col">关键词</th>
+              <th scope="col">搜索来源</th>
+              <th scope="col">User-Agent</th>
+              <th scope="col">访问时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <%c for(auto &a:obj["alist"].as_array()){ %>
+            <tr>
+              <td><%c echo<<a["logid"].to_string(); %></td>
+              <td><%c echo<<a["ip"].to_string(); %></td>
+              <td><%c echo<<a["hostname"].to_string(); %></td>
+              <td><%c echo<<a["cururl"].to_string(); %></td>
+              <td><%c echo<<a["referer"].to_string(); %></td>
+              <td><%c echo<<a["keywords"].to_string(); %></td>
+              <td><%c echo<<a["hostsource"].to_string(); %></td>
+              <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="<%c echo<<a["useragent"].to_string(); %>"><%c echo<<a["useragent"].to_string(); %></td>
+              <td><%c echo<<a["visittime"].to_string(); %></td>
+            </tr>
+            <%c } %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="row p-3">
+      <div class="col-10">
+        <nav aria-label="Page navigation">
+          <ul class="pagination">
+          <%c if(obj["pageinfo"]["min"].to_int()>1){ %>
+            <li class="page-item"><a class="page-link" href="/admin/hostlog?page=<% echo<<obj["pageinfo"]["current"].to_int(); %>">1</a></li>
+          <%c } %>
+          <%c if(obj["pageinfo"]["current"].to_int()>1){ %>
+            <li class="page-item"><a class="page-link" href="/admin/hostlog?page=<% echo<<(obj["pageinfo"]["current"].to_int()-1); %>">上一页</a></li>
+          <%c } %>
+            <%c unsigned int maxpage=obj["pageinfo"]["max"].to_int(); %>
+            <%c unsigned int currentpage=obj["pageinfo"]["current"].to_int(); %>
+            <%c for(unsigned int i=obj["pageinfo"]["min"].to_int();i<=maxpage;i++){ %>
+            <%c if(i==currentpage){ %>
+            <li class="page-item"><a class="page-link active" href="/admin/hostlog?page=<% echo<<std::to_string(i); %>"><%c echo<<std::to_string(i); %></a></li>
+            <%c }else{ %>
+            <li class="page-item"><a class="page-link" href="/admin/hostlog?page=<% echo<<std::to_string(i); %>"><%c echo<<std::to_string(i); %></a></li>
+            <%c } %>
+            <%c } %>
+            <%c if(obj["pageinfo"]["current"].to_int()<obj["pageinfo"]["total"].to_int()){ %>
+            <li class="page-item"><a class="page-link" href="/admin/hostlog?page=<% echo<<(obj["pageinfo"]["current"].to_int()+1); %>">下一页</a></li>
+            <%c } %>
+            <%c if(obj["pageinfo"]["total"].to_int()>obj["pageinfo"]["max"].to_int()){ %>
+            <li class="page-item"><a class="page-link" href="/admin/hostlog?page=<% echo<<obj["pageinfo"]["total"].to_int(); %>"><% echo<<obj["pageinfo"]["total"].to_string(); %></a></li>
+            <%c } %>
+          </ul>
+        </nav>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="/assets/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+
+</html>

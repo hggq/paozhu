@@ -11,6 +11,7 @@
 #include "admin/articles.h"
 #include "admin/attachfile.h"
 #include "admin/category.h"
+#include "admin/hostlog.h"
 #include "admin/main.h"
 #include "admin/marbrand.h"
 #include "admin/marhome.h"
@@ -176,6 +177,10 @@ namespace http
         reg_raw("", "/admin/addcataloguepost", admin_islogin, nullptr, admin_addcataloguepost, nullptr, 0, 0, 0, ""); // controller/src/admin/category.cpp:41
         reg_raw("", "/admin/editcataloguepost", admin_islogin, nullptr, admin_editcataloguepost, nullptr, 0, 0, 0, ""); // controller/src/admin/category.cpp:77
         reg_raw("", "/admin/deletecatalogue", admin_islogin, nullptr, admin_deletecatalogue, nullptr, 0, 0, 0, ""); // controller/src/admin/category.cpp:92
+        reg_raw("", "/admin/hostlog", admin_islogin, nullptr, admin_hostlog, nullptr, 0, 0, 0, ""); // controller/src/admin/hostlog.cpp:11
+        reg_raw("", "/admin/hostlogclearall", admin_islogin, nullptr, admin_hostlogclearall, nullptr, 0, 0, 0, ""); // controller/src/admin/hostlog.cpp:60
+        reg_raw("", "/admin/hostlogclearbefore", admin_islogin, nullptr, admin_hostlogclearbefore, nullptr, 0, 0, 0, ""); // controller/src/admin/hostlog.cpp:79
+        reg_raw("", "/admin/hostlogstats", admin_islogin, nullptr, admin_hostlogstats, nullptr, 0, 0, 0, ""); // controller/src/admin/hostlog.cpp:114
         reg_raw("", "/admin/login", admin_csrf_issue, nullptr, admin_login, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:50
         reg_raw("", "/admin/loginpost", admin_csrf_check, nullptr, admin_loginpost, nullptr, 0, 60, 5, ""); // controller/src/admin/main.cpp:58
         reg_raw("", "/admin/logout", nullptr, nullptr, admin_logout, nullptr, 0, 0, 0, ""); // controller/src/admin/main.cpp:176

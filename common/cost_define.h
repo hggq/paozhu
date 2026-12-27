@@ -616,4 +616,19 @@ constexpr bool http2_wu_stream_id_ok(unsigned long long sid, unsigned long long 
 #define PAOZHU_GZIP_STATIC_LEVEL 1 // 跑分档；部署档可 -D 回 6/11
 #endif
 
+// from_json 对空/纯空白输入的处置（request.cpp obj_val::from_json）。
+// 注意：按 RFC 8259 §2，空字符串/纯空白不是合法 JSON text（JSON-text = ws value ws，
+//       缺 value 即非法）。所以"空输入当 NIL 返回"不是标准行为，只是框架对
+//       "读数据库空列/空 session 文件"这类既有调用场景的兜底约定。
+//   下面这行定义：空串/纯空白当 NIL 静默返回（兼容数据库空列/session 文件的旧调用）。
+//   注释掉这行：空串/纯空白直接抛 json_parse_error("Empty or whitespace-only JSON")（严格 RFC 8259）。
+// Tolerant handling of empty/whitespace-only input in obj_val::from_json.
+// Note: per RFC 8259 §2, empty/whitespace-only input is NOT a valid JSON text
+//       (JSON-text = ws value ws; missing value is illegal). Treating empty input
+//       as NIL is NOT standards-compliant; it is only a framework fallback for
+//       legacy callers reading empty DB columns / empty session files.
+//   Defined below: empty/whitespace-only input silently yields NIL.
+//   Commented out : empty/whitespace-only input throws json_parse_error (strict RFC 8259).
+#define JSON_EMPTY_TOLERANT 1
+
 #endif

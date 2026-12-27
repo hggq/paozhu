@@ -903,6 +903,20 @@ bool serverconfig::loadserverglobalconfig()
         log_enable = true;
     }
 
+    // host_log_enable：站点级 URL 访问日志入库 cms.sitelog 开关，缺键按关闭处理。
+    // Explicit 1/T/t 开启；其余（含 0/f/F 或缺键）关闭。
+    if (map_value["default"]["host_log_enable"].size() > 0 &&
+        (map_value["default"]["host_log_enable"][0] == '1' ||
+         map_value["default"]["host_log_enable"][0] == 'T' ||
+         map_value["default"]["host_log_enable"][0] == 't'))
+    {
+        host_log_enable = true;
+    }
+    else
+    {
+        host_log_enable = false;
+    }
+
     // http_watch_open：httpwatch 定时任务总开关，缺键按开启处理（老部署默认启动）。
     // Explicit 0/f/F 关闭，其余（含 1/T/t 或缺键）开启。
     if (map_value["default"]["http_watch_open"].size() > 0 &&
@@ -1086,6 +1100,7 @@ bool serverconfig::loadserverglobalconfig()
     tempinfo_default.http2_enable      = static_server_var.http2_enable;
     tempinfo_default.document_index    = map_value["default"]["index"];
     tempinfo_default.is_show_directory = false;
+    tempinfo_default.is_host_log       = host_log_enable;
 
     if (map_value["default"]["siteid"].size() > 0)
     {
@@ -1869,6 +1884,13 @@ bool serverconfig::loadserverglobalconfig()
                         {
                             tempinfo.isuse_php = false;
                         }
+                    }
+                    else if (itemname == "host_log_enable")
+                    {
+                        // 没写这一行 → 跟 [default]（上面 tempinfo = tempinfo_default 继承来的值）；
+                        // 写了以此为准，站点可单独开/关
+                        tempinfo.is_host_log = (itemval.size() > 0 &&
+                                                (itemval[0] == '1' || itemval[0] == 'T' || itemval[0] == 't'));
                     }
                     else if (itemname == "fastcgi_host")
                     {

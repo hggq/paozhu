@@ -2,7 +2,7 @@
 #define ORM_CMS_SITELOGBASEMATA_H
 /*
 *This file is auto create from paozhu_cli
-*本文件为自动生成 Tue, 17 Nov 2026 02:59:34 GMT
+*本文件为自动生成 Sat, 26 Dec 2026 04:01:22 GMT
 ***/
 #include <iostream>
 #include <charconv>
@@ -31,7 +31,7 @@ namespace orm {
 namespace sitelog_info
 {
  
-    static constexpr std::size_t col_count = 14;
+    static constexpr std::size_t col_count = 17;
     enum class cols : unsigned char 
     {
 		logid = 0,
@@ -39,15 +39,18 @@ namespace sitelog_info
 		memberid = 2,
 		ipport = 3,
 		httpv = 4,
-		ipaddress = 5,
-		visittime = 6,
-		useragent = 7,
-		referer = 8,
-		cururl = 9,
-		address = 10,
-		hostname = 11,
-		derefererurl = 12,
-		deurl = 13,
+		seqnum = 5,
+		ipaddress = 6,
+		visittime = 7,
+		dateid = 8,
+		useragent = 9,
+		referer = 10,
+		cururl = 11,
+		keywords = 12,
+		hostname = 13,
+		hostsource = 14,
+		derefererurl = 15,
+		deurl = 16,
 
     };
 
@@ -58,13 +61,16 @@ namespace sitelog_info
 		 unsigned  int  memberid = 0; ///**/
 		 unsigned  int  ipport = 0; ///**/
 		 unsigned  char  httpv = 0; ///*https http2*/
+		 unsigned  int  seqnum = 0; ///**/
 		 std::string  ipaddress = ""; ///**/
-		 std::string  visittime = ""; ///**/
+		 unsigned  int  visittime = 0; ///**/
+		 unsigned  int  dateid = 0; ///**/
 		 std::string  useragent = ""; ///**/
 		 std::string  referer = ""; ///**/
 		 std::string  cururl = ""; ///**/
-		 std::string  address = ""; ///**/
+		 std::string  keywords = ""; ///**/
 		 std::string  hostname = ""; ///**/
+		 std::string  hostsource = ""; ///**/
 		 std::string  derefererurl = ""; ///**/
 		 std::string  deurl = ""; ///**/
 	};
@@ -76,13 +82,16 @@ namespace sitelog_info
 		 unsigned  int  memberid = 0; ///**/
 		 unsigned  int  ipport = 0; ///**/
 		 unsigned  char  httpv = 0; ///*https http2*/
+		 unsigned  int  seqnum = 0; ///**/
 		 std::string  ipaddress = ""; ///**/
-		 std::string  visittime = ""; ///**/
+		 unsigned  int  visittime = 0; ///**/
+		 unsigned  int  dateid = 0; ///**/
 		 std::string  useragent = ""; ///**/
 		 std::string  referer = ""; ///**/
 		 std::string  cururl = ""; ///**/
-		 std::string  address = ""; ///**/
+		 std::string  keywords = ""; ///**/
 		 std::string  hostname = ""; ///**/
+		 std::string  hostsource = ""; ///**/
 		 std::string  derefererurl = ""; ///**/
 		 std::string  deurl = ""; ///**/
 
@@ -96,13 +105,16 @@ namespace sitelog_info
 		 unsigned  int  memberid = 0; ///**/
 		 unsigned  int  ipport = 0; ///**/
 		 unsigned  char  httpv = 0; ///*https http2*/
+		 unsigned  int  seqnum = 0; ///**/
 		 std::string  ipaddress = ""; ///**/
-		 std::string  visittime = ""; ///**/
+		 unsigned  int  visittime = 0; ///**/
+		 unsigned  int  dateid = 0; ///**/
 		 std::string  useragent = ""; ///**/
 		 std::string  referer = ""; ///**/
 		 std::string  cururl = ""; ///**/
-		 std::string  address = ""; ///**/
+		 std::string  keywords = ""; ///**/
 		 std::string  hostname = ""; ///**/
+		 std::string  hostsource = ""; ///**/
 		 std::string  derefererurl = ""; ///**/
 		 std::string  deurl = ""; ///**/
 
@@ -122,20 +134,26 @@ namespace sitelog_info
 		 return m.ipport;
 		} else if constexpr (Col == cols::httpv) { 
 		 return m.httpv;
+		} else if constexpr (Col == cols::seqnum) { 
+		 return m.seqnum;
 		} else if constexpr (Col == cols::ipaddress) { 
 		 return m.ipaddress;
 		} else if constexpr (Col == cols::visittime) { 
 		 return m.visittime;
+		} else if constexpr (Col == cols::dateid) { 
+		 return m.dateid;
 		} else if constexpr (Col == cols::useragent) { 
 		 return m.useragent;
 		} else if constexpr (Col == cols::referer) { 
 		 return m.referer;
 		} else if constexpr (Col == cols::cururl) { 
 		 return m.cururl;
-		} else if constexpr (Col == cols::address) { 
-		 return m.address;
+		} else if constexpr (Col == cols::keywords) { 
+		 return m.keywords;
 		} else if constexpr (Col == cols::hostname) { 
 		 return m.hostname;
+		} else if constexpr (Col == cols::hostsource) { 
+		 return m.hostsource;
 		} else if constexpr (Col == cols::derefererurl) { 
 		 return m.derefererurl;
 		} else if constexpr (Col == cols::deurl) { 
@@ -152,13 +170,16 @@ namespace sitelog_info
 		using memberid =  unsigned  int ;
 		using ipport =  unsigned  int ;
 		using httpv =  unsigned  char ;
+		using seqnum =  unsigned  int ;
 		using ipaddress =  std::string ;
-		using visittime =  std::string ;
+		using visittime =  unsigned  int ;
+		using dateid =  unsigned  int ;
 		using useragent =  std::string ;
 		using referer =  std::string ;
 		using cururl =  std::string ;
-		using address =  std::string ;
+		using keywords =  std::string ;
 		using hostname =  std::string ;
+		using hostsource =  std::string ;
 		using derefererurl =  std::string ;
 		using deurl =  std::string ;
 
@@ -674,12 +695,12 @@ namespace sitelog_info
                 return oss.str(); }\
        }
         
-    inline constexpr std::array<std::string_view,14> col_names={"logid","userid","memberid","ipport","httpv","ipaddress","visittime","useragent","referer","cururl","address","hostname","derefererurl","deurl"};
-	static constexpr std::array<unsigned char,14> col_types={3,3,3,3,1,253,253,253,253,253,253,253,253,253};
-	static constexpr std::array<unsigned int,14> col_length={0,0,0,0,0,60,30,512,512,512,120,60,512,512};
-	static constexpr std::array<unsigned char,14> col_decimals={0,0,0,0,0,0,0,0,0,0,0,0,0,0};
-	static constexpr std::array<bool,14> col_null={false,false,false,false,false,false,false,false,false,false,false,false,false,false};
-	static constexpr std::array<bool,14> col_indexed={true,true,false,false,false,false,false,false,false,false,false,false,false,false};
+    inline constexpr std::array<std::string_view,17> col_names={"logid","userid","memberid","ipport","httpv","seqnum","ipaddress","visittime","dateid","useragent","referer","cururl","keywords","hostname","hostsource","derefererurl","deurl"};
+	static constexpr std::array<unsigned char,17> col_types={3,3,3,3,1,3,253,3,3,253,252,252,253,253,253,252,252};
+	static constexpr std::array<unsigned int,17> col_length={0,0,0,0,0,0,60,0,0,512,0,0,256,72,72,0,0};
+	static constexpr std::array<unsigned char,17> col_decimals={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+	static constexpr std::array<bool,17> col_null={false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false};
+	static constexpr std::array<bool,17> col_indexed={true,true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false};
 	static constexpr std::string_view auto_pk_name ="logid";
 	static constexpr int auto_pk_index = 0;
 
@@ -698,15 +719,15 @@ std::vector<sitelog_info::meta>::const_iterator end() const{     return record.e
 std::string tablename="sitelog";
 static constexpr std::string_view org_tablename="sitelog";
 static constexpr std::string_view modelname="Sitelog";
-	static constexpr std::array<bool,14> col_need_quote={false,false,false,false,false,true,true,true,true,true,true,true,true,true};
+	static constexpr std::array<bool,17> col_need_quote={false,false,false,false,false,false,true,false,false,true,true,true,true,true,true,true,true};
 
-            std::bitset<14> dirty_bits;
+            std::bitset<17> dirty_bits;
             void clear_dirty() noexcept {
                 dirty_bits.reset();
             }
 
             void set_dirty(std::size_t idx) noexcept {
-                if(idx < 14)
+                if(idx < 17)
                 dirty_bits.set(idx);
             }
 
@@ -773,19 +794,19 @@ static constexpr std::string_view modelname="Sitelog";
 	         }
 	         switch(bi){
 
-         case 'a':
-   	 return 10;
-break;
-case 'c':
-   	 return 9;
+         case 'c':
+   	 return 11;
 break;
 case 'd':
  switch(coln.size()){  
 case 5:
-   	 return 13;
+   	 return 16;
+break;
+case 6:
+   	 return 8;
 break;
 case 12:
-   	 return 12;
+   	 return 15;
 break;
  }
  break;
@@ -795,7 +816,10 @@ case 5:
    	 return 4;
 break;
 case 8:
-   	 return 11;
+   	 return 13;
+break;
+case 10:
+   	 return 14;
 break;
  }
  break;
@@ -805,10 +829,13 @@ case 6:
    	 return 3;
 break;
 case 9:
-   	 return 5;
+   	 return 6;
 break;
  }
  break;
+case 'k':
+   	 return 12;
+break;
 case 'l':
    	 return 0;
 break;
@@ -816,7 +843,10 @@ case 'm':
    	 return 2;
 break;
 case 'r':
-   	 return 8;
+   	 return 10;
+break;
+case 's':
+   	 return 5;
 break;
 case 'u':
  switch(coln.size()){  
@@ -824,12 +854,12 @@ case 6:
    	 return 1;
 break;
 case 9:
-   	 return 7;
+   	 return 9;
 break;
  }
  break;
 case 'v':
-   	 return 6;
+   	 return 7;
 break;
 
              }
@@ -937,13 +967,28 @@ if(data.httpv==0){
  }else{ 
 	tempsql<<","<<std::to_string(data.httpv);
 }
+if(data.seqnum==0){
+	tempsql<<",0";
+ }else{ 
+	tempsql<<","<<std::to_string(data.seqnum);
+}
 tempsql<<",'"<<stringaddslash(data.ipaddress)<<"'";
-tempsql<<",'"<<stringaddslash(data.visittime)<<"'";
+if(data.visittime==0){
+	tempsql<<",0";
+ }else{ 
+	tempsql<<","<<std::to_string(data.visittime);
+}
+if(data.dateid==0){
+	tempsql<<",0";
+ }else{ 
+	tempsql<<","<<std::to_string(data.dateid);
+}
 tempsql<<",'"<<stringaddslash(data.useragent)<<"'";
 tempsql<<",'"<<stringaddslash(data.referer)<<"'";
 tempsql<<",'"<<stringaddslash(data.cururl)<<"'";
-tempsql<<",'"<<stringaddslash(data.address)<<"'";
+tempsql<<",'"<<stringaddslash(data.keywords)<<"'";
 tempsql<<",'"<<stringaddslash(data.hostname)<<"'";
+tempsql<<",'"<<stringaddslash(data.hostsource)<<"'";
 tempsql<<",'"<<stringaddslash(data.derefererurl)<<"'";
 tempsql<<",'"<<stringaddslash(data.deurl)<<"'";
 tempsql<<")";
@@ -996,13 +1041,28 @@ if(insert_data.httpv==0){
  }else{ 
 	tempsql<<","<<std::to_string(insert_data.httpv);
 }
+if(insert_data.seqnum==0){
+	tempsql<<",0";
+ }else{ 
+	tempsql<<","<<std::to_string(insert_data.seqnum);
+}
 tempsql<<",'"<<stringaddslash(insert_data.ipaddress)<<"'";
-tempsql<<",'"<<stringaddslash(insert_data.visittime)<<"'";
+if(insert_data.visittime==0){
+	tempsql<<",0";
+ }else{ 
+	tempsql<<","<<std::to_string(insert_data.visittime);
+}
+if(insert_data.dateid==0){
+	tempsql<<",0";
+ }else{ 
+	tempsql<<","<<std::to_string(insert_data.dateid);
+}
 tempsql<<",'"<<stringaddslash(insert_data.useragent)<<"'";
 tempsql<<",'"<<stringaddslash(insert_data.referer)<<"'";
 tempsql<<",'"<<stringaddslash(insert_data.cururl)<<"'";
-tempsql<<",'"<<stringaddslash(insert_data.address)<<"'";
+tempsql<<",'"<<stringaddslash(insert_data.keywords)<<"'";
 tempsql<<",'"<<stringaddslash(insert_data.hostname)<<"'";
+tempsql<<",'"<<stringaddslash(insert_data.hostsource)<<"'";
 tempsql<<",'"<<stringaddslash(insert_data.derefererurl)<<"'";
 tempsql<<",'"<<stringaddslash(insert_data.deurl)<<"'";
 tempsql<<")";
@@ -1063,13 +1123,28 @@ tempsql<<")";
 	 }else{ 
 	tempsql<<","<<std::to_string(insert_data[i].httpv);
 	}
+	if(insert_data[i].seqnum==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(insert_data[i].seqnum);
+	}
 		tempsql<<",'"<<stringaddslash(insert_data[i].ipaddress)<<"'";
-		tempsql<<",'"<<stringaddslash(insert_data[i].visittime)<<"'";
+	if(insert_data[i].visittime==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(insert_data[i].visittime);
+	}
+	if(insert_data[i].dateid==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(insert_data[i].dateid);
+	}
 		tempsql<<",'"<<stringaddslash(insert_data[i].useragent)<<"'";
 		tempsql<<",'"<<stringaddslash(insert_data[i].referer)<<"'";
 		tempsql<<",'"<<stringaddslash(insert_data[i].cururl)<<"'";
-		tempsql<<",'"<<stringaddslash(insert_data[i].address)<<"'";
+		tempsql<<",'"<<stringaddslash(insert_data[i].keywords)<<"'";
 		tempsql<<",'"<<stringaddslash(insert_data[i].hostname)<<"'";
+		tempsql<<",'"<<stringaddslash(insert_data[i].hostsource)<<"'";
 		tempsql<<",'"<<stringaddslash(insert_data[i].derefererurl)<<"'";
 		tempsql<<",'"<<stringaddslash(insert_data[i].deurl)<<"'";
 		tempsql<<")";
@@ -1116,13 +1191,28 @@ if(data.httpv==0){
  }else{ 
 	tempsql<<",httpv="<<std::to_string(data.httpv);
 }
+if(data.seqnum==0){
+	tempsql<<",seqnum=0";
+ }else{ 
+	tempsql<<",seqnum="<<std::to_string(data.seqnum);
+}
 tempsql<<",ipaddress='"<<stringaddslash(data.ipaddress)<<"'";
-tempsql<<",visittime='"<<stringaddslash(data.visittime)<<"'";
+if(data.visittime==0){
+	tempsql<<",visittime=0";
+ }else{ 
+	tempsql<<",visittime="<<std::to_string(data.visittime);
+}
+if(data.dateid==0){
+	tempsql<<",dateid=0";
+ }else{ 
+	tempsql<<",dateid="<<std::to_string(data.dateid);
+}
 tempsql<<",useragent='"<<stringaddslash(data.useragent)<<"'";
 tempsql<<",referer='"<<stringaddslash(data.referer)<<"'";
 tempsql<<",cururl='"<<stringaddslash(data.cururl)<<"'";
-tempsql<<",address='"<<stringaddslash(data.address)<<"'";
+tempsql<<",keywords='"<<stringaddslash(data.keywords)<<"'";
 tempsql<<",hostname='"<<stringaddslash(data.hostname)<<"'";
+tempsql<<",hostsource='"<<stringaddslash(data.hostsource)<<"'";
 tempsql<<",derefererurl='"<<stringaddslash(data.derefererurl)<<"'";
 tempsql<<",deurl='"<<stringaddslash(data.deurl)<<"'";
  }else{ 
@@ -1211,37 +1301,61 @@ if(data.httpv==0){
  break;
  case 5:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"ipaddress='"<<stringaddslash(data.ipaddress)<<"'";
+if(data.seqnum==0){
+	tempsql<<"seqnum=0";
+ }else{ 
+	tempsql<<"seqnum="<<std::to_string(data.seqnum);
+}
  break;
  case 6:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"visittime='"<<stringaddslash(data.visittime)<<"'";
+tempsql<<"ipaddress='"<<stringaddslash(data.ipaddress)<<"'";
  break;
  case 7:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"useragent='"<<stringaddslash(data.useragent)<<"'";
+if(data.visittime==0){
+	tempsql<<"visittime=0";
+ }else{ 
+	tempsql<<"visittime="<<std::to_string(data.visittime);
+}
  break;
  case 8:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"referer='"<<stringaddslash(data.referer)<<"'";
+if(data.dateid==0){
+	tempsql<<"dateid=0";
+ }else{ 
+	tempsql<<"dateid="<<std::to_string(data.dateid);
+}
  break;
  case 9:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"cururl='"<<stringaddslash(data.cururl)<<"'";
+tempsql<<"useragent='"<<stringaddslash(data.useragent)<<"'";
  break;
  case 10:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"address='"<<stringaddslash(data.address)<<"'";
+tempsql<<"referer='"<<stringaddslash(data.referer)<<"'";
  break;
  case 11:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"hostname='"<<stringaddslash(data.hostname)<<"'";
+tempsql<<"cururl='"<<stringaddslash(data.cururl)<<"'";
  break;
  case 12:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"derefererurl='"<<stringaddslash(data.derefererurl)<<"'";
+tempsql<<"keywords='"<<stringaddslash(data.keywords)<<"'";
  break;
  case 13:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"hostname='"<<stringaddslash(data.hostname)<<"'";
+ break;
+ case 14:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"hostsource='"<<stringaddslash(data.hostsource)<<"'";
+ break;
+ case 15:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"derefererurl='"<<stringaddslash(data.derefererurl)<<"'";
+ break;
+ case 16:
  if(jj>0){ tempsql<<","; } 
 tempsql<<"deurl='"<<stringaddslash(data.deurl)<<"'";
  break;
@@ -1306,30 +1420,51 @@ tempsql<<"deurl='"<<stringaddslash(data.deurl)<<"'";
                         }
                         break;
                     case 5:
-                        tempsql<<"ipaddress='"<<stringaddslash(data.ipaddress)<<"'";
+                        if(data.seqnum==0){
+                            tempsql<<"seqnum=0";
+                        }else{ 
+                            tempsql<<"seqnum="<<std::to_string(data.seqnum);
+                        }
                         break;
                     case 6:
-                        tempsql<<"visittime='"<<stringaddslash(data.visittime)<<"'";
+                        tempsql<<"ipaddress='"<<stringaddslash(data.ipaddress)<<"'";
                         break;
                     case 7:
-                        tempsql<<"useragent='"<<stringaddslash(data.useragent)<<"'";
+                        if(data.visittime==0){
+                            tempsql<<"visittime=0";
+                        }else{ 
+                            tempsql<<"visittime="<<std::to_string(data.visittime);
+                        }
                         break;
                     case 8:
-                        tempsql<<"referer='"<<stringaddslash(data.referer)<<"'";
+                        if(data.dateid==0){
+                            tempsql<<"dateid=0";
+                        }else{ 
+                            tempsql<<"dateid="<<std::to_string(data.dateid);
+                        }
                         break;
                     case 9:
-                        tempsql<<"cururl='"<<stringaddslash(data.cururl)<<"'";
+                        tempsql<<"useragent='"<<stringaddslash(data.useragent)<<"'";
                         break;
                     case 10:
-                        tempsql<<"address='"<<stringaddslash(data.address)<<"'";
+                        tempsql<<"referer='"<<stringaddslash(data.referer)<<"'";
                         break;
                     case 11:
-                        tempsql<<"hostname='"<<stringaddslash(data.hostname)<<"'";
+                        tempsql<<"cururl='"<<stringaddslash(data.cururl)<<"'";
                         break;
                     case 12:
-                        tempsql<<"derefererurl='"<<stringaddslash(data.derefererurl)<<"'";
+                        tempsql<<"keywords='"<<stringaddslash(data.keywords)<<"'";
                         break;
                     case 13:
+                        tempsql<<"hostname='"<<stringaddslash(data.hostname)<<"'";
+                        break;
+                    case 14:
+                        tempsql<<"hostsource='"<<stringaddslash(data.hostsource)<<"'";
+                        break;
+                    case 15:
+                        tempsql<<"derefererurl='"<<stringaddslash(data.derefererurl)<<"'";
+                        break;
+                    case 16:
                         tempsql<<"deurl='"<<stringaddslash(data.deurl)<<"'";
                         break;
                 }
@@ -1398,13 +1533,28 @@ tempsql<<"deurl='"<<stringaddslash(data.deurl)<<"'";
 	 }else{ 
 	tempsql<<","<<std::to_string(record[i].httpv);
 	}
+	if(record[i].seqnum==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(record[i].seqnum);
+	}
 	tempsql<<",'"<<stringaddslash(record[i].ipaddress)<<"'";
-	tempsql<<",'"<<stringaddslash(record[i].visittime)<<"'";
+	if(record[i].visittime==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(record[i].visittime);
+	}
+	if(record[i].dateid==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(record[i].dateid);
+	}
 	tempsql<<",'"<<stringaddslash(record[i].useragent)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].referer)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].cururl)<<"'";
-	tempsql<<",'"<<stringaddslash(record[i].address)<<"'";
+	tempsql<<",'"<<stringaddslash(record[i].keywords)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].hostname)<<"'";
+	tempsql<<",'"<<stringaddslash(record[i].hostsource)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].derefererurl)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].deurl)<<"'";
 	tempsql<<")";
@@ -1470,13 +1620,28 @@ tempsql<<"deurl='"<<stringaddslash(data.deurl)<<"'";
 	 }else{ 
 	tempsql<<","<<std::to_string(record[i].httpv);
 	}
+	if(record[i].seqnum==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(record[i].seqnum);
+	}
 	tempsql<<",'"<<stringaddslash(record[i].ipaddress)<<"'";
-	tempsql<<",'"<<stringaddslash(record[i].visittime)<<"'";
+	if(record[i].visittime==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(record[i].visittime);
+	}
+	if(record[i].dateid==0){
+	tempsql<<",0";
+	 }else{ 
+	tempsql<<","<<std::to_string(record[i].dateid);
+	}
 	tempsql<<",'"<<stringaddslash(record[i].useragent)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].referer)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].cururl)<<"'";
-	tempsql<<",'"<<stringaddslash(record[i].address)<<"'";
+	tempsql<<",'"<<stringaddslash(record[i].keywords)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].hostname)<<"'";
+	tempsql<<",'"<<stringaddslash(record[i].hostsource)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].derefererurl)<<"'";
 	tempsql<<",'"<<stringaddslash(record[i].deurl)<<"'";
 	tempsql<<")";
@@ -1600,30 +1765,51 @@ if(data.httpv==0){
 }
  break;
  case 5:
-	temparray.push_back(data.ipaddress);
+if(data.seqnum==0){
+	temparray.push_back("0");
+ }else{ 
+	temparray.push_back(std::to_string(data.seqnum));
+}
  break;
  case 6:
-	temparray.push_back(data.visittime);
+	temparray.push_back(data.ipaddress);
  break;
  case 7:
-	temparray.push_back(data.useragent);
+if(data.visittime==0){
+	temparray.push_back("0");
+ }else{ 
+	temparray.push_back(std::to_string(data.visittime));
+}
  break;
  case 8:
-	temparray.push_back(data.referer);
+if(data.dateid==0){
+	temparray.push_back("0");
+ }else{ 
+	temparray.push_back(std::to_string(data.dateid));
+}
  break;
  case 9:
-	temparray.push_back(data.cururl);
+	temparray.push_back(data.useragent);
  break;
  case 10:
-	temparray.push_back(data.address);
+	temparray.push_back(data.referer);
  break;
  case 11:
-	temparray.push_back(data.hostname);
+	temparray.push_back(data.cururl);
  break;
  case 12:
-	temparray.push_back(data.derefererurl);
+	temparray.push_back(data.keywords);
  break;
  case 13:
+	temparray.push_back(data.hostname);
+ break;
+ case 14:
+	temparray.push_back(data.hostsource);
+ break;
+ case 15:
+	temparray.push_back(data.derefererurl);
+ break;
+ case 16:
 	temparray.push_back(data.deurl);
  break;
 
@@ -1708,30 +1894,51 @@ if(data.httpv==0){
 }
  break;
  case 5:
-	tempsql.insert({"ipaddress",data.ipaddress});
+if(data.seqnum==0){
+	tempsql.insert({"seqnum","0"});
+ }else{ 
+	tempsql.insert({"seqnum",std::to_string(data.seqnum)});
+}
  break;
  case 6:
-	tempsql.insert({"visittime",data.visittime});
+	tempsql.insert({"ipaddress",data.ipaddress});
  break;
  case 7:
-	tempsql.insert({"useragent",data.useragent});
+if(data.visittime==0){
+	tempsql.insert({"visittime","0"});
+ }else{ 
+	tempsql.insert({"visittime",std::to_string(data.visittime)});
+}
  break;
  case 8:
-	tempsql.insert({"referer",data.referer});
+if(data.dateid==0){
+	tempsql.insert({"dateid","0"});
+ }else{ 
+	tempsql.insert({"dateid",std::to_string(data.dateid)});
+}
  break;
  case 9:
-	tempsql.insert({"cururl",data.cururl});
+	tempsql.insert({"useragent",data.useragent});
  break;
  case 10:
-	tempsql.insert({"address",data.address});
+	tempsql.insert({"referer",data.referer});
  break;
  case 11:
-	tempsql.insert({"hostname",data.hostname});
+	tempsql.insert({"cururl",data.cururl});
  break;
  case 12:
-	tempsql.insert({"derefererurl",data.derefererurl});
+	tempsql.insert({"keywords",data.keywords});
  break;
  case 13:
+	tempsql.insert({"hostname",data.hostname});
+ break;
+ case 14:
+	tempsql.insert({"hostsource",data.hostsource});
+ break;
+ case 15:
+	tempsql.insert({"derefererurl",data.derefererurl});
+ break;
+ case 16:
 	tempsql.insert({"deurl",data.deurl});
  break;
 
@@ -1772,19 +1979,34 @@ if(data.httpv==0){
  }else{ 
 	tempsql<<",\"httpv\":"<<std::to_string(data.httpv);
 }
+if(data.seqnum==0){
+	tempsql<<",\"seqnum\":0";
+ }else{ 
+	tempsql<<",\"seqnum\":"<<std::to_string(data.seqnum);
+}
 tempsql<<",\"ipaddress\":\""<<http::utf8_to_jsonstring(data.ipaddress);
 tempsql<<"\"";
-tempsql<<",\"visittime\":\""<<http::utf8_to_jsonstring(data.visittime);
-tempsql<<"\"";
+if(data.visittime==0){
+	tempsql<<",\"visittime\":0";
+ }else{ 
+	tempsql<<",\"visittime\":"<<std::to_string(data.visittime);
+}
+if(data.dateid==0){
+	tempsql<<",\"dateid\":0";
+ }else{ 
+	tempsql<<",\"dateid\":"<<std::to_string(data.dateid);
+}
 tempsql<<",\"useragent\":\""<<http::utf8_to_jsonstring(data.useragent);
 tempsql<<"\"";
 tempsql<<",\"referer\":\""<<http::utf8_to_jsonstring(data.referer);
 tempsql<<"\"";
 tempsql<<",\"cururl\":\""<<http::utf8_to_jsonstring(data.cururl);
 tempsql<<"\"";
-tempsql<<",\"address\":\""<<http::utf8_to_jsonstring(data.address);
+tempsql<<",\"keywords\":\""<<http::utf8_to_jsonstring(data.keywords);
 tempsql<<"\"";
 tempsql<<",\"hostname\":\""<<http::utf8_to_jsonstring(data.hostname);
+tempsql<<"\"";
+tempsql<<",\"hostsource\":\""<<http::utf8_to_jsonstring(data.hostsource);
 tempsql<<"\"";
 tempsql<<",\"derefererurl\":\""<<http::utf8_to_jsonstring(data.derefererurl);
 tempsql<<"\"";
@@ -1875,37 +2097,61 @@ if(data.httpv==0){
  break;
  case 5:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(data.ipaddress)<<"\"";
+if(data.seqnum==0){
+	tempsql<<"\"seqnum\":0";
+ }else{ 
+	tempsql<<"\"seqnum\":"<<std::to_string(data.seqnum);
+}
  break;
  case 6:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"visittime\":\""<<http::utf8_to_jsonstring(data.visittime)<<"\"";
+tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(data.ipaddress)<<"\"";
  break;
  case 7:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(data.useragent)<<"\"";
+if(data.visittime==0){
+	tempsql<<"\"visittime\":0";
+ }else{ 
+	tempsql<<"\"visittime\":"<<std::to_string(data.visittime);
+}
  break;
  case 8:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(data.referer)<<"\"";
+if(data.dateid==0){
+	tempsql<<"\"dateid\":0";
+ }else{ 
+	tempsql<<"\"dateid\":"<<std::to_string(data.dateid);
+}
  break;
  case 9:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(data.cururl)<<"\"";
+tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(data.useragent)<<"\"";
  break;
  case 10:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"address\":\""<<http::utf8_to_jsonstring(data.address)<<"\"";
+tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(data.referer)<<"\"";
  break;
  case 11:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(data.hostname)<<"\"";
+tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(data.cururl)<<"\"";
  break;
  case 12:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(data.derefererurl)<<"\"";
+tempsql<<"\"keywords\":\""<<http::utf8_to_jsonstring(data.keywords)<<"\"";
  break;
  case 13:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(data.hostname)<<"\"";
+ break;
+ case 14:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostsource\":\""<<http::utf8_to_jsonstring(data.hostsource)<<"\"";
+ break;
+ case 15:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(data.derefererurl)<<"\"";
+ break;
+ case 16:
  if(jj>0){ tempsql<<","; } 
 tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(data.deurl)<<"\"";
  break;
@@ -2186,38 +2432,50 @@ tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(data.deurl)<<"\"";
 		 break;
 		
 		case 5:
-		  http::json_set_val(data.ipaddress,set_value_name);
+		  http::json_set_val(data.seqnum,set_value_name);
 		 break;
 		
 		case 6:
-		  http::json_set_val(data.visittime,set_value_name);
+		  http::json_set_val(data.ipaddress,set_value_name);
 		 break;
 		
 		case 7:
-		  http::json_set_val(data.useragent,set_value_name);
+		  http::json_set_val(data.visittime,set_value_name);
 		 break;
 		
 		case 8:
-		  http::json_set_val(data.referer,set_value_name);
+		  http::json_set_val(data.dateid,set_value_name);
 		 break;
 		
 		case 9:
-		  http::json_set_val(data.cururl,set_value_name);
+		  http::json_set_val(data.useragent,set_value_name);
 		 break;
 		
 		case 10:
-		  http::json_set_val(data.address,set_value_name);
+		  http::json_set_val(data.referer,set_value_name);
 		 break;
 		
 		case 11:
-		  http::json_set_val(data.hostname,set_value_name);
+		  http::json_set_val(data.cururl,set_value_name);
 		 break;
 		
 		case 12:
-		  http::json_set_val(data.derefererurl,set_value_name);
+		  http::json_set_val(data.keywords,set_value_name);
 		 break;
 		
 		case 13:
+		  http::json_set_val(data.hostname,set_value_name);
+		 break;
+		
+		case 14:
+		  http::json_set_val(data.hostsource,set_value_name);
+		 break;
+		
+		case 15:
+		  http::json_set_val(data.derefererurl,set_value_name);
+		 break;
+		
+		case 16:
 		  http::json_set_val(data.deurl,set_value_name);
 		 break;
 		
@@ -2315,37 +2573,61 @@ if(record[n].httpv==0){
  break;
  case 5:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(record[n].ipaddress)<<"\"";
+if(record[n].seqnum==0){
+	tempsql<<"\"seqnum\":0";
+ }else{ 
+	tempsql<<"\"seqnum\":"<<std::to_string(record[n].seqnum);
+}
  break;
  case 6:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"visittime\":\""<<http::utf8_to_jsonstring(record[n].visittime)<<"\"";
+tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(record[n].ipaddress)<<"\"";
  break;
  case 7:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(record[n].useragent)<<"\"";
+if(record[n].visittime==0){
+	tempsql<<"\"visittime\":0";
+ }else{ 
+	tempsql<<"\"visittime\":"<<std::to_string(record[n].visittime);
+}
  break;
  case 8:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(record[n].referer)<<"\"";
+if(record[n].dateid==0){
+	tempsql<<"\"dateid\":0";
+ }else{ 
+	tempsql<<"\"dateid\":"<<std::to_string(record[n].dateid);
+}
  break;
  case 9:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(record[n].cururl)<<"\"";
+tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(record[n].useragent)<<"\"";
  break;
  case 10:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"address\":\""<<http::utf8_to_jsonstring(record[n].address)<<"\"";
+tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(record[n].referer)<<"\"";
  break;
  case 11:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(record[n].hostname)<<"\"";
+tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(record[n].cururl)<<"\"";
  break;
  case 12:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(record[n].derefererurl)<<"\"";
+tempsql<<"\"keywords\":\""<<http::utf8_to_jsonstring(record[n].keywords)<<"\"";
  break;
  case 13:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(record[n].hostname)<<"\"";
+ break;
+ case 14:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostsource\":\""<<http::utf8_to_jsonstring(record[n].hostsource)<<"\"";
+ break;
+ case 15:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(record[n].derefererurl)<<"\"";
+ break;
+ case 16:
  if(jj>0){ tempsql<<","; } 
 tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(record[n].deurl)<<"\"";
  break;
@@ -2453,37 +2735,61 @@ if(record[n].httpv==0){
  break;
  case 5:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(record[n].ipaddress)<<"\"";
+if(record[n].seqnum==0){
+	tempsql<<"\"seqnum\":0";
+ }else{ 
+	tempsql<<"\"seqnum\":"<<std::to_string(record[n].seqnum);
+}
  break;
  case 6:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"visittime\":\""<<http::utf8_to_jsonstring(record[n].visittime)<<"\"";
+tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(record[n].ipaddress)<<"\"";
  break;
  case 7:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(record[n].useragent)<<"\"";
+if(record[n].visittime==0){
+	tempsql<<"\"visittime\":0";
+ }else{ 
+	tempsql<<"\"visittime\":"<<std::to_string(record[n].visittime);
+}
  break;
  case 8:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(record[n].referer)<<"\"";
+if(record[n].dateid==0){
+	tempsql<<"\"dateid\":0";
+ }else{ 
+	tempsql<<"\"dateid\":"<<std::to_string(record[n].dateid);
+}
  break;
  case 9:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(record[n].cururl)<<"\"";
+tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(record[n].useragent)<<"\"";
  break;
  case 10:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"address\":\""<<http::utf8_to_jsonstring(record[n].address)<<"\"";
+tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(record[n].referer)<<"\"";
  break;
  case 11:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(record[n].hostname)<<"\"";
+tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(record[n].cururl)<<"\"";
  break;
  case 12:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(record[n].derefererurl)<<"\"";
+tempsql<<"\"keywords\":\""<<http::utf8_to_jsonstring(record[n].keywords)<<"\"";
  break;
  case 13:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(record[n].hostname)<<"\"";
+ break;
+ case 14:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostsource\":\""<<http::utf8_to_jsonstring(record[n].hostsource)<<"\"";
+ break;
+ case 15:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(record[n].derefererurl)<<"\"";
+ break;
+ case 16:
  if(jj>0){ tempsql<<","; } 
 tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(record[n].deurl)<<"\"";
  break;
@@ -2518,68 +2824,80 @@ tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(record[n].deurl)<<"\"";
  void setHttpv( unsigned  char  val){  data.httpv=val;
 		 set_dirty(4);  }
 
+ unsigned  int  getSeqnum(){  return data.seqnum; } 
+ void setSeqnum( unsigned  int  val){  data.seqnum=val;
+		 set_dirty(5);  }
+
  std::string  getIpaddress(){  return data.ipaddress; } 
  std::string & getRefIpaddress(){  return std::ref(data.ipaddress); } 
  void setIpaddress( std::string  &val){  data.ipaddress=val;
-		 set_dirty(5);  }
+		 set_dirty(6);  }
  void setIpaddress(std::string_view val){  data.ipaddress=val;
-		 set_dirty(5);  }
+		 set_dirty(6);  }
 
- std::string  getVisittime(){  return data.visittime; } 
- std::string & getRefVisittime(){  return std::ref(data.visittime); } 
- void setVisittime( std::string  &val){  data.visittime=val;
-		 set_dirty(6);  }
- void setVisittime(std::string_view val){  data.visittime=val;
-		 set_dirty(6);  }
+ unsigned  int  getVisittime(){  return data.visittime; } 
+ void setVisittime( unsigned  int  val){  data.visittime=val;
+		 set_dirty(7);  }
+
+ unsigned  int  getDateid(){  return data.dateid; } 
+ void setDateid( unsigned  int  val){  data.dateid=val;
+		 set_dirty(8);  }
 
  std::string  getUseragent(){  return data.useragent; } 
  std::string & getRefUseragent(){  return std::ref(data.useragent); } 
  void setUseragent( std::string  &val){  data.useragent=val;
-		 set_dirty(7);  }
+		 set_dirty(9);  }
  void setUseragent(std::string_view val){  data.useragent=val;
-		 set_dirty(7);  }
+		 set_dirty(9);  }
 
  std::string  getReferer(){  return data.referer; } 
  std::string & getRefReferer(){  return std::ref(data.referer); } 
  void setReferer( std::string  &val){  data.referer=val;
-		 set_dirty(8);  }
+		 set_dirty(10);  }
  void setReferer(std::string_view val){  data.referer=val;
-		 set_dirty(8);  }
+		 set_dirty(10);  }
 
  std::string  getCururl(){  return data.cururl; } 
  std::string & getRefCururl(){  return std::ref(data.cururl); } 
  void setCururl( std::string  &val){  data.cururl=val;
-		 set_dirty(9);  }
+		 set_dirty(11);  }
  void setCururl(std::string_view val){  data.cururl=val;
-		 set_dirty(9);  }
+		 set_dirty(11);  }
 
- std::string  getAddress(){  return data.address; } 
- std::string & getRefAddress(){  return std::ref(data.address); } 
- void setAddress( std::string  &val){  data.address=val;
-		 set_dirty(10);  }
- void setAddress(std::string_view val){  data.address=val;
-		 set_dirty(10);  }
+ std::string  getKeywords(){  return data.keywords; } 
+ std::string & getRefKeywords(){  return std::ref(data.keywords); } 
+ void setKeywords( std::string  &val){  data.keywords=val;
+		 set_dirty(12);  }
+ void setKeywords(std::string_view val){  data.keywords=val;
+		 set_dirty(12);  }
 
  std::string  getHostname(){  return data.hostname; } 
  std::string & getRefHostname(){  return std::ref(data.hostname); } 
  void setHostname( std::string  &val){  data.hostname=val;
-		 set_dirty(11);  }
+		 set_dirty(13);  }
  void setHostname(std::string_view val){  data.hostname=val;
-		 set_dirty(11);  }
+		 set_dirty(13);  }
+
+ std::string  getHostsource(){  return data.hostsource; } 
+ std::string & getRefHostsource(){  return std::ref(data.hostsource); } 
+ void setHostsource( std::string  &val){  data.hostsource=val;
+		 set_dirty(14);  }
+ void setHostsource(std::string_view val){  data.hostsource=val;
+		 set_dirty(14);  }
 
  std::string  getDerefererurl(){  return data.derefererurl; } 
  std::string & getRefDerefererurl(){  return std::ref(data.derefererurl); } 
  void setDerefererurl( std::string  &val){  data.derefererurl=val;
-		 set_dirty(12);  }
+		 set_dirty(15);  }
  void setDerefererurl(std::string_view val){  data.derefererurl=val;
-		 set_dirty(12);  }
+		 set_dirty(15);  }
 
  std::string  getDeurl(){  return data.deurl; } 
  std::string & getRefDeurl(){  return std::ref(data.deurl); } 
  void setDeurl( std::string  &val){  data.deurl=val;
-		 set_dirty(13);  }
+		 set_dirty(16);  }
  void setDeurl(std::string_view val){  data.deurl=val;
-		 set_dirty(13);  }
+		 set_dirty(16);  }
 
 sitelog_info::meta getnewData(){
  	 struct sitelog_info::meta newdata;
@@ -2678,37 +2996,61 @@ if(tree_data[n].httpv==0){
  break;
  case 5:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(tree_data[n].ipaddress)<<"\"";
+if(tree_data[n].seqnum==0){
+	tempsql<<"\"seqnum\":0";
+ }else{ 
+	tempsql<<"\"seqnum\":"<<std::to_string(tree_data[n].seqnum);
+}
  break;
  case 6:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"visittime\":\""<<http::utf8_to_jsonstring(tree_data[n].visittime)<<"\"";
+tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(tree_data[n].ipaddress)<<"\"";
  break;
  case 7:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(tree_data[n].useragent)<<"\"";
+if(tree_data[n].visittime==0){
+	tempsql<<"\"visittime\":0";
+ }else{ 
+	tempsql<<"\"visittime\":"<<std::to_string(tree_data[n].visittime);
+}
  break;
  case 8:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(tree_data[n].referer)<<"\"";
+if(tree_data[n].dateid==0){
+	tempsql<<"\"dateid\":0";
+ }else{ 
+	tempsql<<"\"dateid\":"<<std::to_string(tree_data[n].dateid);
+}
  break;
  case 9:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(tree_data[n].cururl)<<"\"";
+tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(tree_data[n].useragent)<<"\"";
  break;
  case 10:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"address\":\""<<http::utf8_to_jsonstring(tree_data[n].address)<<"\"";
+tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(tree_data[n].referer)<<"\"";
  break;
  case 11:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(tree_data[n].hostname)<<"\"";
+tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(tree_data[n].cururl)<<"\"";
  break;
  case 12:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(tree_data[n].derefererurl)<<"\"";
+tempsql<<"\"keywords\":\""<<http::utf8_to_jsonstring(tree_data[n].keywords)<<"\"";
  break;
  case 13:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(tree_data[n].hostname)<<"\"";
+ break;
+ case 14:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostsource\":\""<<http::utf8_to_jsonstring(tree_data[n].hostsource)<<"\"";
+ break;
+ case 15:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(tree_data[n].derefererurl)<<"\"";
+ break;
+ case 16:
  if(jj>0){ tempsql<<","; } 
 tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(tree_data[n].deurl)<<"\"";
  break;
@@ -2819,37 +3161,61 @@ if(tree_data[n].httpv==0){
  break;
  case 5:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(tree_data[n].ipaddress)<<"\"";
+if(tree_data[n].seqnum==0){
+	tempsql<<"\"seqnum\":0";
+ }else{ 
+	tempsql<<"\"seqnum\":"<<std::to_string(tree_data[n].seqnum);
+}
  break;
  case 6:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"visittime\":\""<<http::utf8_to_jsonstring(tree_data[n].visittime)<<"\"";
+tempsql<<"\"ipaddress\":\""<<http::utf8_to_jsonstring(tree_data[n].ipaddress)<<"\"";
  break;
  case 7:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(tree_data[n].useragent)<<"\"";
+if(tree_data[n].visittime==0){
+	tempsql<<"\"visittime\":0";
+ }else{ 
+	tempsql<<"\"visittime\":"<<std::to_string(tree_data[n].visittime);
+}
  break;
  case 8:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(tree_data[n].referer)<<"\"";
+if(tree_data[n].dateid==0){
+	tempsql<<"\"dateid\":0";
+ }else{ 
+	tempsql<<"\"dateid\":"<<std::to_string(tree_data[n].dateid);
+}
  break;
  case 9:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(tree_data[n].cururl)<<"\"";
+tempsql<<"\"useragent\":\""<<http::utf8_to_jsonstring(tree_data[n].useragent)<<"\"";
  break;
  case 10:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"address\":\""<<http::utf8_to_jsonstring(tree_data[n].address)<<"\"";
+tempsql<<"\"referer\":\""<<http::utf8_to_jsonstring(tree_data[n].referer)<<"\"";
  break;
  case 11:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(tree_data[n].hostname)<<"\"";
+tempsql<<"\"cururl\":\""<<http::utf8_to_jsonstring(tree_data[n].cururl)<<"\"";
  break;
  case 12:
  if(jj>0){ tempsql<<","; } 
-tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(tree_data[n].derefererurl)<<"\"";
+tempsql<<"\"keywords\":\""<<http::utf8_to_jsonstring(tree_data[n].keywords)<<"\"";
  break;
  case 13:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostname\":\""<<http::utf8_to_jsonstring(tree_data[n].hostname)<<"\"";
+ break;
+ case 14:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"hostsource\":\""<<http::utf8_to_jsonstring(tree_data[n].hostsource)<<"\"";
+ break;
+ case 15:
+ if(jj>0){ tempsql<<","; } 
+tempsql<<"\"derefererurl\":\""<<http::utf8_to_jsonstring(tree_data[n].derefererurl)<<"\"";
+ break;
+ case 16:
  if(jj>0){ tempsql<<","; } 
 tempsql<<"\"deurl\":\""<<http::utf8_to_jsonstring(tree_data[n].deurl)<<"\"";
  break;
