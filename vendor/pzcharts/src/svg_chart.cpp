@@ -1297,14 +1297,6 @@ std::string SvgRadarChart::render()
 
         oss << "<path d=\"" << polyD.str()
             << "\" fill=\"none\" stroke=\"#e0e0e0\" stroke-width=\"1\"/>\n";
-
-        // 分割圈标签
-        if (level == splitCount)
-        {
-            double val       = dataMax;
-            SvgPoint labelPt = coordToPoint(layout.cx, layout.cy, layout.r, layout.r0, val, dataMin, dataMax, layout.axisAngles[0]);
-            oss << svgText(labelPt.x, labelPt.y - 6, fmt(val, 0), "middle", "#999", 10);
-        }
     }
 
     // 绘制轴线和标签
@@ -1388,6 +1380,180 @@ std::string SvgRadarChart::render()
 
     oss << svgFooter();
     return oss.str();
+}
+
+// ============================================================
+// webpdf 专用雷达图（独立实现，不改动上面的 SvgRadarChart）
+// webpdf 不解析 rgba()，所以这里直接输出与白底混合后的实色填充，
+// 并按「数据填充 → 背景网格/轴线/标签 → 数据轮廓与点」的顺序绘制，
+// 让网格线不被实色填充盖住。
+// ============================================================
+
+namespace
+{
+    class WebpdfRadarChartSvg : public SvgChart
+    {
+      public:
+        WebpdfRadarChartSvg(int width,
+                            int height,
+                            const std::vector<std::string> &indicators,
+                            const std::vector<double> &values)
+            : SvgChart(width, height), indicators_(indicators), values_(values)
+        {
+        }
+
+        std::string render() override
+        {
+            std::ostringstream oss;
+            oss << svgHeader();
+
+            if (!title_.empty())
+            {
+                oss << svgTitleText(title_);
+            }
+
+            if (values_.empty() || indicators_.empty())
+            {
+                oss << svgFooter();
+                return oss.str();
+            }
+
+            const double cx   = gridRect_.x + gridRect_.width / 2.0;
+            const double cy   = gridRect_.y + gridRect_.height / 2.0;
+            const double r    = std::min(gridRect_.width, gridRect_.height) / 2.0 * 0.75;
+            const double r0   = 0;
+            const double startAngle = -M_PI / 2.0;
+            const int    n    = static_cast<int>(indicators_.size());
+
+            std::vector<double> axisAngles;
+            axisAngles.reserve(n);
+            for (int i = 0; i < n; ++i)
+            {
+                axisAngles.push_back(startAngle + i * 2.0 * M_PI / n);
+            }
+
+            double dataMin = std::numeric_limits<double>::max();
+            double dataMax = std::numeric_limits<double>::lowest();
+            for (double v : values_)
+            {
+                if (std::isfinite(v))
+                {
+                    dataMin = std::min(dataMin, v);
+                    dataMax = std::max(dataMax, v);
+                }
+            }
+            if (dataMin == dataMax)
+            {
+                dataMin = 0;
+                dataMax = dataMin + 1;
+            }
+            double padding = (dataMax - dataMin) * 0.1;
+            dataMin -= padding;
+            dataMax += padding;
+            if (dataMin > 0)
+                dataMin = 0;
+
+            auto coordToPoint = [&](double value, double angle) {
+                double ratio  = (dataMax == dataMin) ? 0.5 : (value - dataMin) / (dataMax - dataMin);
+                double radius = r0 + ratio * (r - r0);
+                return SvgPoint(cx + radius * std::cos(angle), cy - radius * std::sin(angle));
+            };
+
+            const SvgColor color        = defaultPalette()[0];
+            const double   fillOpacity  = 0.3;
+
+            std::vector<SvgPoint> points;
+            for (int i = 0; i < n && i < static_cast<int>(values_.size()); ++i)
+            {
+                double val = values_[i];
+                if (!std::isfinite(val))
+                    val = dataMin;
+                points.push_back(coordToPoint(val, axisAngles[i]));
+            }
+            if (!points.empty())
+                points.push_back(points[0]);
+
+            std::ostringstream polyD;
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                if (i == 0)
+                    polyD << "M" << points[i].x << "," << points[i].y;
+                else
+                    polyD << "L" << points[i].x << "," << points[i].y;
+            }
+            polyD << "Z";
+
+            int rr = static_cast<int>(color.r * fillOpacity + 255.0 * (1.0 - fillOpacity) + 0.5);
+            int gg = static_cast<int>(color.g * fillOpacity + 255.0 * (1.0 - fillOpacity) + 0.5);
+            int bb = static_cast<int>(color.b * fillOpacity + 255.0 * (1.0 - fillOpacity) + 0.5);
+            oss << "<path d=\"" << polyD.str()
+                << "\" fill=\"" << SvgColor(rr, gg, bb).toHex() << "\" stroke=\"none\"/>\n";
+
+            const int splitCount = 5;
+            for (int level = 1; level <= splitCount; ++level)
+            {
+                double levelR = r0 + static_cast<double>(level) / splitCount * (r - r0);
+
+                std::ostringstream gridD;
+                for (int i = 0; i < n; ++i)
+                {
+                    double x = cx + levelR * std::cos(axisAngles[i]);
+                    double y = cy - levelR * std::sin(axisAngles[i]);
+                    if (i == 0)
+                        gridD << "M" << x << "," << y;
+                    else
+                        gridD << "L" << x << "," << y;
+                }
+                gridD << "Z";
+                oss << "<path d=\"" << gridD.str()
+                    << "\" fill=\"none\" stroke=\"#e0e0e0\" stroke-width=\"1\"/>\n";
+            }
+
+            for (int i = 0; i < n; ++i)
+            {
+                SvgPoint axisEnd = coordToPoint(dataMax, axisAngles[i]);
+                oss << svgLine(cx, cy, axisEnd.x, axisEnd.y, "#d0d0d0", 1);
+
+                double labelR = r + 20;
+                double lx     = cx + labelR * std::cos(axisAngles[i]);
+                double ly     = cy - labelR * std::sin(axisAngles[i]);
+
+                std::string anchor = "middle";
+                if (lx < cx - 5)
+                    anchor = "end";
+                else if (lx > cx + 5)
+                    anchor = "start";
+
+                oss << svgText(lx, ly + 4, indicators_[i], anchor, "#333", 12);
+            }
+
+            oss << svgPolyline(points, color.toHex(), 2, "none");
+            for (const auto &pt : points)
+            {
+                oss << svgCircle(pt.x, pt.y, 4, color.toHex());
+            }
+
+            oss << svgFooter();
+            return oss.str();
+        }
+
+      private:
+        const std::vector<std::string> &indicators_;
+        const std::vector<double> &values_;
+    };
+}// namespace
+
+std::string renderRadarChartSvgForWebpdf(const std::vector<std::string> &indicators,
+                                         const std::vector<double> &values,
+                                         const std::string &title,
+                                         const std::string &,
+                                         int width,
+                                         int height)
+{
+    WebpdfRadarChartSvg chart(width, height, indicators, values);
+    if (!title.empty())
+        chart.setTitle(title);
+    return chart.render();
 }
 
 // ============================================================

@@ -448,7 +448,7 @@ std::map<std::string, CSSStyle> CSSParser::parse_stylesheet(const std::string& c
             while (std::getline(ss, sel, ',')) {
                 std::string s2 = _trim(sel);
                 if (!s2.empty())
-                    styles[s2] = style;
+                    merge_style(styles[s2], style);
             }
         }
         pos = cb + 1;

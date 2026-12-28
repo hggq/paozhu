@@ -70,6 +70,51 @@ static bool is_safe_file_path(const std::string& path) {
     return is_safe_document_image_path(path);
 }
 
+static void set_draw_color_from_style(webpdf* pdf, const std::string& color) {
+    int r = 0, g = 0, b = 0;
+    if (!color.empty()) {
+        std::istringstream iss(color);
+        iss >> r >> g >> b;
+    }
+    pdf->SetDrawColor(r, g, b);
+}
+
+static void draw_css_cell_border(webpdf* pdf, double x, double y, double w, double h,
+                                 const CSSStyle& cs, double scale) {
+    bool full = cs.border_width > 0 && cs.border_style != "none";
+    bool has_side = cs.border_left_w > 0 || cs.border_right_w > 0 ||
+                    cs.border_top_w > 0 || cs.border_bottom_w > 0;
+    if (!full && !has_side) return;
+
+    if (full) {
+        pdf->SetLineWidth(cs.border_width / scale);
+        set_draw_color_from_style(pdf, cs.border_color);
+        if (cs.border_style == "dashed") {
+            pdf->SetDash("3 3", 0);
+        } else if (cs.border_style == "dotted") {
+            pdf->SetDash("1 2", 0);
+        } else {
+            pdf->SetDash("");
+        }
+        pdf->Rect(x, y, w, h, "D");
+    }
+
+    if (has_side) {
+        auto draw_side = [&](double side_w, const std::string& side_color,
+                             double x1, double y1, double x2, double y2) {
+            if (side_w <= 0) return;
+            pdf->SetLineWidth(side_w / scale);
+            set_draw_color_from_style(pdf, side_color.empty() ? cs.border_color : side_color);
+            pdf->SetDash("");
+            pdf->Line(x1, y1, x2, y2);
+        };
+        draw_side(cs.border_left_w, cs.border_left_color, x, y, x, y + h);
+        draw_side(cs.border_right_w, cs.border_right_color, x + w, y, x + w, y + h);
+        draw_side(cs.border_top_w, cs.border_top_color, x, y, x + w, y);
+        draw_side(cs.border_bottom_w, cs.border_bottom_color, x, y + h, x + w, y + h);
+    }
+}
+
 HTMLRenderer::HTMLRenderer(webpdf* p) : pdf(p) {}
 
 HTMLRenderer::~HTMLRenderer() {
@@ -351,6 +396,41 @@ void HTMLRenderer::draw_rounded_rect(double x, double y, double w, double h, dou
     pdf->_out("Q");
 }
 
+void HTMLRenderer::clip_rounded_rect(double x, double y, double w, double h, double r) {
+    r = std::min(r, std::min(w / 2, h / 2));
+    double x0 = x * pdf->k;
+    double y0 = (pdf->h - (y + h)) * pdf->k;
+    double wpt = w * pdf->k;
+    double hpt = h * pdf->k;
+    double rpt = r * pdf->k;
+    double kb = 0.5522847498 * rpt;
+    double x1 = x0 + wpt;
+    double y1 = y0 + hpt;
+
+    std::string path;
+    path += fmt(x0 + rpt) + " " + fmt(y0) + " m ";
+    path += fmt(x1 - rpt) + " " + fmt(y0) + " l ";
+    path += fmt(x1 - rpt + kb) + " " + fmt(y0) + " " +
+            fmt(x1) + " " + fmt(y0 + rpt - kb) + " " +
+            fmt(x1) + " " + fmt(y0 + rpt) + " c ";
+    path += fmt(x1) + " " + fmt(y1 - rpt) + " l ";
+    path += fmt(x1) + " " + fmt(y1 - rpt + kb) + " " +
+            fmt(x1 - rpt + kb) + " " + fmt(y1) + " " +
+            fmt(x1 - rpt) + " " + fmt(y1) + " c ";
+    path += fmt(x0 + rpt) + " " + fmt(y1) + " l ";
+    path += fmt(x0 + rpt - kb) + " " + fmt(y1) + " " +
+            fmt(x0) + " " + fmt(y1 - rpt + kb) + " " +
+            fmt(x0) + " " + fmt(y1 - rpt) + " c ";
+    path += fmt(x0) + " " + fmt(y0 + rpt) + " l ";
+    path += fmt(x0) + " " + fmt(y0 + rpt - kb) + " " +
+            fmt(x0 + rpt - kb) + " " + fmt(y0) + " " +
+            fmt(x0 + rpt) + " " + fmt(y0) + " c ";
+    path += "h";
+
+    pdf->_out(path);
+    pdf->_out("W n");
+}
+
 void HTMLRenderer::apply_style(const CSSStyle& style) {
     std::string family;
     std::string st;
@@ -478,7 +558,15 @@ void HTMLRenderer::flush_line_buffer(bool new_line_after, bool dry_run) {
                         }
                     }
                 } else {
-                    pdf->Image(seg.img_src, img_x, img_y, img_w, img_h);
+                    double seg_radius = seg.style.border_radius > 0 ? seg.style.border_radius / pdf->k : 0;
+                    if (seg_radius > 0) {
+                        pdf->_out("q");
+                        clip_rounded_rect(img_x, img_y, img_w, img_h, seg_radius);
+                        pdf->Image(seg.img_src, img_x, img_y, img_w, img_h);
+                        pdf->_out("Q");
+                    } else {
+                        pdf->Image(seg.img_src, img_x, img_y, img_w, img_h);
+                    }
                 }
             }
         }
@@ -1344,11 +1432,11 @@ void HTMLRenderer::render_table(const std::shared_ptr<HTMLNode>& table_node, con
     pdf->SetX(table_x);
 
     std::string saved_draw_color = pdf->DrawColor;
+    double saved_line_width = pdf->LineWidth;
+    std::string saved_dash = pdf->DashPattern;
+    double saved_dash_phase = pdf->DashPhase;
     if (has_border && !style.border_color.empty()) {
-        std::istringstream iss(style.border_color);
-        int r = 0, g = 0, b = 0;
-        iss >> r >> g >> b;
-        pdf->SetDrawColor(r, g, b);
+        set_draw_color_from_style(pdf, style.border_color);
     }
 
     // Find thead rows
@@ -1545,8 +1633,17 @@ void HTMLRenderer::render_table(const std::shared_ptr<HTMLNode>& table_node, con
                 pdf->_out(saved_fill);
             }
             if (has_border) {
+                pdf->SetDash("");
+                pdf->SetLineWidth(saved_line_width);
+                if (!style.border_color.empty()) {
+                    set_draw_color_from_style(pdf, style.border_color);
+                } else {
+                    pdf->DrawColor = saved_draw_color;
+                    pdf->_out(saved_draw_color);
+                }
                 pdf->Rect(x, y_start, col_widths[i], row_h);
             }
+            draw_css_cell_border(pdf, x, y_start, col_widths[i], row_h, cell_style, pdf->k);
 
             // Calculate text height for vertical alignment
             double cell_w = col_widths[i] - pad_l - pad_r;
@@ -1805,10 +1902,10 @@ void HTMLRenderer::render_table(const std::shared_ptr<HTMLNode>& table_node, con
         render_row(row);
     }
 
-    if (has_border && !style.border_color.empty()) {
-        pdf->DrawColor = saved_draw_color;
-        pdf->_out(saved_draw_color);
-    }
+    pdf->DrawColor = saved_draw_color;
+    pdf->_out(saved_draw_color);
+    pdf->SetLineWidth(saved_line_width);
+    pdf->SetDash(saved_dash, saved_dash_phase);
 
     apply_style(style);
     pdf->Ln(lh * 0.3);
@@ -2088,10 +2185,11 @@ void HTMLRenderer::render_table_spanned(const std::shared_ptr<HTMLNode>& table_n
     bool has_border = (border_it != table_node->attrs.end() && border_it->second != "0");
 
     std::string saved_draw_color = pdf->DrawColor;
+    double saved_line_width = pdf->LineWidth;
+    std::string saved_dash = pdf->DashPattern;
+    double saved_dash_phase = pdf->DashPhase;
     if (has_border && !style.border_color.empty()) {
-        std::istringstream iss(style.border_color);
-        int r = 0, g = 0, b = 0; iss >> r >> g >> b;
-        pdf->SetDrawColor(r, g, b);
+        set_draw_color_from_style(pdf, style.border_color);
     }
 
     bool is_fixed = (style.position == "fixed");
@@ -2145,7 +2243,18 @@ void HTMLRenderer::render_table_spanned(const std::shared_ptr<HTMLNode>& table_n
                 pdf->FillColor = saved_fill;
                 pdf->_out(saved_fill);
             }
-            if (has_border) pdf->Rect(x, y_top, w, h);
+            if (has_border) {
+                pdf->SetDash("");
+                pdf->SetLineWidth(saved_line_width);
+                if (!style.border_color.empty()) {
+                    set_draw_color_from_style(pdf, style.border_color);
+                } else {
+                    pdf->DrawColor = saved_draw_color;
+                    pdf->_out(saved_draw_color);
+                }
+                pdf->Rect(x, y_top, w, h);
+            }
+            draw_css_cell_border(pdf, x, y_top, w, h, cs, pdf->k);
 
             double cell_w = w - pad_l - pad_r;
             if (cell_w < min_col_w - default_pad * 2) cell_w = min_col_w - default_pad * 2;
@@ -2238,10 +2347,10 @@ void HTMLRenderer::render_table_spanned(const std::shared_ptr<HTMLNode>& table_n
     pdf->SetXY(table_x, y);
     pdf->SetAutoPageBreak(old_auto, old_bm);
 
-    if (has_border && !style.border_color.empty()) {
-        pdf->DrawColor = saved_draw_color;
-        pdf->_out(saved_draw_color);
-    }
+    pdf->DrawColor = saved_draw_color;
+    pdf->_out(saved_draw_color);
+    pdf->SetLineWidth(saved_line_width);
+    pdf->SetDash(saved_dash, saved_dash_phase);
 
     apply_style(style);
     pdf->Ln(lh * 0.3);
@@ -2992,6 +3101,15 @@ void HTMLRenderer::render_nodes(const std::vector<std::shared_ptr<HTMLNode>>& no
                         line_buf_fs_mm_ = 0;
                         line_buf_align_.clear();
 
+                        double base_x = pdf->lMargin;
+                        double full_w = img_w + pad_left + pad_right;
+                        if (new_style.text_align == "center") {
+                            base_x = pdf->lMargin + (content_w - full_w) / 2.0;
+                        } else if (new_style.text_align == "right") {
+                            base_x = pdf->lMargin + content_w - full_w;
+                        }
+                        if (base_x < pdf->lMargin) base_x = pdf->lMargin;
+
                         if (is_svg) {
                             std::ifstream svg_file(pdf->_resolve_image_path(src));
                             if (svg_file.is_open()) {
@@ -3001,12 +3119,12 @@ void HTMLRenderer::render_nodes(const std::vector<std::shared_ptr<HTMLNode>>& no
                                 auto svg_nodes = parse_html(svg_content);
                                 for (auto& n : svg_nodes) {
                                     if (n->type == HTMLNodeType::ELEMENT && n->tag == "svg") {
-                                        double svg_x = pdf->GetX();
+                                        double svg_x = base_x;
                                         double svg_y = pdf->GetY();
                                         double avail_h = pdf->GetPageHeight() - svg_y - pdf->bMargin;
                                         if (img_h > avail_h) {
                                             pdf->AddPage();
-                                            svg_x = pdf->GetX();
+                                            svg_x = base_x;
                                             svg_y = pdf->GetY();
                                         }
                                         SVGRenderer svg_renderer(pdf);
@@ -3018,7 +3136,7 @@ void HTMLRenderer::render_nodes(const std::vector<std::shared_ptr<HTMLNode>>& no
                                 }
                             }
                         } else {
-                            double x = pdf->lMargin;
+                            double x = base_x;
                             double remaining_h = img_h;
                             double offset_y = 0;
                             
@@ -3032,13 +3150,17 @@ void HTMLRenderer::render_nodes(const std::vector<std::shared_ptr<HTMLNode>>& no
                                 double draw_h = std::min(remaining_h, avail_h);
                                 double y = pdf->GetY();
                                 
-                                double clip_x = x * pdf->k;
-                                double clip_y = (pdf->h - (y + draw_h)) * pdf->k;
-                                double clip_w = img_w * pdf->k;
-                                double clip_h = draw_h * pdf->k;
-                                
                                 pdf->_out("q");
-                                pdf->_out(fmt(clip_x) + " " + fmt(clip_y) + " " + fmt(clip_w) + " " + fmt(clip_h) + " re W n");
+                                double img_radius = new_style.border_radius > 0 ? new_style.border_radius / pdf->k : 0;
+                                if (img_radius > 0) {
+                                    clip_rounded_rect(x, y, img_w, draw_h, img_radius);
+                                } else {
+                                    double clip_x = x * pdf->k;
+                                    double clip_y = (pdf->h - (y + draw_h)) * pdf->k;
+                                    double clip_w = img_w * pdf->k;
+                                    double clip_h = draw_h * pdf->k;
+                                    pdf->_out(fmt(clip_x) + " " + fmt(clip_y) + " " + fmt(clip_w) + " " + fmt(clip_h) + " re W n");
+                                }
                                 pdf->Image(src, x, y - offset_y, img_w, img_h);
                                 pdf->_out("Q");
                                 

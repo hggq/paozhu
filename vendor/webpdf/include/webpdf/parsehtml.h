@@ -125,6 +125,7 @@ private:
                         double pad_l, double pad_r, double pad_t, double pad_b,
                         const CSSStyle& style);
     void draw_rounded_rect(double x, double y, double w, double h, double r, bool fill, bool stroke, double line_width);
+    void clip_rounded_rect(double x, double y, double w, double h, double r);
 
     // TOC methods
     void collect_toc_entries(const std::vector<std::shared_ptr<HTMLNode>>& nodes, const CSSStyle& style);

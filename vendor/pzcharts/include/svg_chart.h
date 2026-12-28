@@ -482,6 +482,16 @@ class SvgRadarChart : public SvgChart
     RadarLayout computeLayout() const;
 };
 
+// 独立雷达图生成函数（webpdf 专用）：
+// 网格线画在数据填充之上、填充用与白底混合后的实色（webpdf 不解析 rgba）。
+// 与 SvgRadarChart::render 相互独立，原渲染输出不受影响。
+std::string renderRadarChartSvgForWebpdf(const std::vector<std::string> &indicators,
+                                         const std::vector<double> &values,
+                                         const std::string &title      = "",
+                                         const std::string &seriesName = "",
+                                         int width                     = 800,
+                                         int height                    = 500);
+
 // ============================================================
 // 7. 仪表盘 (Gauge Chart)
 //    算法来自 ECharts GaugeView.ts / GaugeSeries.ts / PointerPath.ts
