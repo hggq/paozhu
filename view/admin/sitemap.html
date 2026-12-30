@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="auto">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sitemap生成</title>
+
+  <link href="/assets/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/icons/font/bootstrap-icons.css">
+  <link href="/css/dashboard.css" rel="stylesheet">
+</head>
+
+<body>
+
+  <div class="container-fluid">
+    <h5 class="card-title mt-2">Sitemap.xml 生成</h5>
+    <hr>
+    <div class="row p-3">
+      <div class="col-12">
+        <table class="table table-bordered">
+          <tbody>
+            <tr>
+              <th scope="row" style="width:180px">文件路径</th>
+              <td><%c echo<<obj["filepath"].to_string(); %></td>
+            </tr>
+            <tr>
+              <th scope="row">访问地址</th>
+              <td>
+                <a href="<%c echo<<obj["baseurl"].to_string(); %>/sitemap.xml" target="_blank"><%c echo<<obj["baseurl"].to_string(); %>/sitemap.xml</a>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">文件状态</th>
+              <td><%c if(obj["exists"].to_int()==1){ %>已存在<%c }else{ %>未生成<%c } %></td>
+            </tr>
+            <tr>
+              <th scope="row">文件大小</th>
+              <td><%c echo<<obj["filesize"].to_string(); %></td>
+            </tr>
+            <tr>
+              <th scope="row">修改时间</th>
+              <td><%c echo<<obj["filemtime"].to_string(); %></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <form action="/admin/sitemapcreate" method="post">
+          <button type="submit" class="btn btn-primary">生成 Sitemap</button>
+        </form>
+
+        <p class="mt-3 text-muted">生成内容来自数据库，包含网站首页、所有展示中的栏目页，以及新闻/产品栏目下已发布的文章地址。</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+
+</html>

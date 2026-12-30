@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>llms.txt 编辑</title>
+  <link href="/assets/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/icons/font/bootstrap-icons.css">
+  <link href="/css/dashboard.css" rel="stylesheet">
+</head>
+<body>
+
+  <div class="container-fluid">
+    <h5 class="card-title mt-2">llms.txt 编辑</h5>
+    <p class="text-muted">保存在 wwwpath/llms.txt，对外访问地址：/llms.txt</p>
+    <hr>
+    <div class="row">
+      <div class="col-12">
+        <form id="form" action="/admin/llmstxtpost" method="post">
+          <div class="row mb-3">
+            <div class="col-sm-12">
+              <textarea class="form-control font-monospace" name="content" id="content" rows="24"><% echo << obj["info"]["content"].to_string(); %></textarea>
+            </div>
+          </div>
+
+          <div class="row mb-3">
+            <div class="col-sm-10 offset-sm-1">
+              <button type="submit" class="btn btn-primary">保存</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="/assets/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+
+</html>

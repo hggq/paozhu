@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>编辑主题文件</title>
+  <link href="/assets/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/icons/font/bootstrap-icons.css">
+  <link href="/css/dashboard.css" rel="stylesheet">
+
+  <%c if(obj["info"]["israw"].to_int()!=1){ %>
+  <script type="text/javascript" charset="utf-8" src="/ueditor/ueditor.config.js"></script>
+  <script type="text/javascript" charset="utf-8" src="/ueditor/ueditor.admin.all.js"></script>
+  <script type="text/javascript" charset="utf-8" src="/ueditor/lang/zh-cn/zh-cn.js"></script>
+
+  <style type="text/css">
+    .edui-editor {
+      width: 1082px !important;
+      min-height: 300px;
+      height: auto;
+    }
+    #edui1_iframeholder {
+      min-height: 200px;
+    }
+    body {
+      background-color: #FFFFFF;
+    }
+  </style>
+  <%c } %>
+</head>
+<body>
+
+  <div class="container-fluid">
+    <%c if(obj["info"]["isnew"].to_int()==1){ %>
+    <h5 class="card-title mt-2">添加主题文件</h5>
+    <%c }else if(obj["info"]["israw"].to_int()==1){ %>
+    <h5 class="card-title mt-2">编辑主题文件（RawHTML）</h5>
+    <p class="text-muted">该文件没有 &lt;!--editbegin--&gt; 标记，按完整 HTML 原样编辑，保存时不套模板。</p>
+    <%c }else{ %>
+    <h5 class="card-title mt-2">编辑主题文件</h5>
+    <%c } %>
+    <hr>
+    <div class="row">
+      <div class="col-12">
+        <form id="form" action="/admin/subjectpost" method="post">
+          <input type="hidden" name="israw" value="<%c echo << obj["info"]["israw"].to_int(); %>">
+          <div class="row mb-3">
+            <label for="filename" class="col-sm-2 col-form-label text-sm-end">文件名</label>
+            <div class="col-sm-8">
+              <input type="text" class="form-control" id="filename" name="filename"
+                value="<% echo << obj["info"]["filename"].to_string(); %>"
+                placeholder="例如 about，可不带后缀自动补 .html；只允许英文数字下划线中划线" required>
+            </div>
+          </div>
+
+          <%c if(obj["info"]["israw"].to_int()!=1){ %>
+          <div class="row mb-3">
+            <label for="title" class="col-sm-2 col-form-label text-sm-end">页面标题</label>
+            <div class="col-sm-8">
+              <input type="text" class="form-control" id="title" name="title"
+                value="<% echo << obj["info"]["title"].to_string(); %>"
+                placeholder="写入 HTML 的 &lt;title&gt; 标签">
+            </div>
+          </div>
+
+          <div class="row mb-3">
+            <label for="keywords" class="col-sm-2 col-form-label text-sm-end">Keywords</label>
+            <div class="col-sm-8">
+              <input type="text" class="form-control" id="keywords" name="keywords"
+                value="<% echo << obj["info"]["keywords"].to_string(); %>"
+                placeholder="写入 &lt;meta name=&quot;keywords&quot;&gt;，多个用英文逗号分隔">
+            </div>
+          </div>
+
+          <div class="row mb-3">
+            <label for="description" class="col-sm-2 col-form-label text-sm-end">Description</label>
+            <div class="col-sm-8">
+              <input type="text" class="form-control" id="description" name="description"
+                value="<% echo << obj["info"]["description"].to_string(); %>"
+                placeholder="写入 &lt;meta name=&quot;description&quot;&gt;">
+            </div>
+          </div>
+
+          <div class="row mb-3">
+            <label for="content" class="col-sm-2 col-form-label text-sm-end">内容</label>
+            <div class="col-sm-10">
+              <textarea name="content" id="content" rows="20"><% echo << obj["info"]["content"].to_string(); %></textarea>
+            </div>
+          </div>
+          <%c }else{ %>
+          <div class="row mb-3">
+            <label for="content" class="col-sm-2 col-form-label text-sm-end">HTML 源码</label>
+            <div class="col-sm-10">
+              <textarea name="content" id="content" rows="24" class="form-control font-monospace"><% echo << obj["info"]["content"].to_string(); %></textarea>
+            </div>
+          </div>
+          <%c } %>
+
+          <div class="row mb-3">
+            <div class="col-sm-8 offset-sm-2">
+              <button type="submit" class="btn btn-primary">保存</button>
+              <a href="/admin/subjects" class="btn btn-link rounded-pill px-3">返回列表</a>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="/assets/dist/js/bootstrap.bundle.min.js"></script>
+  <%c if(obj["info"]["israw"].to_int()!=1){ %>
+  <script lang="javascript">
+    var ue = UE.getEditor('content', { initialFrameWidth: 1080 });
+  </script>
+  <%c } %>
+</body>
+
+</html>

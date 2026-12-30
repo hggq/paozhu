@@ -17,6 +17,8 @@
 #include "admin/marhome.h"
 #include "admin/marproduct.h"
 #include "admin/menu.h"
+#include "admin/sitemap.h"
+#include "admin/subjects.h"
 #include "admin/topics.h"
 #include "apicrudtest.h"
 #include "devcors.h"
@@ -242,6 +244,16 @@ namespace http
         reg_raw("", "/admin/jstimetest", nullptr, nullptr, admin_jstimetest, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:39
         reg_raw("", "/admin/testelementplus", nullptr, nullptr, admin_testelementplus, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:48
         reg_raw("", "/admin/testgetjson", nullptr, nullptr, admin_testgetjson, nullptr, 0, 0, 0, ""); // controller/src/admin/menu.cpp:58
+        reg_raw("", "/admin/sitemap", admin_islogin, nullptr, admin_sitemap, nullptr, 0, 0, 0, ""); // controller/src/admin/sitemap.cpp:199
+        reg_raw("", "/admin/sitemapcreate", admin_islogin, nullptr, admin_sitemapcreate, nullptr, 0, 0, 0, ""); // controller/src/admin/sitemap.cpp:255
+        reg_raw("", "/admin/subjects", admin_islogin, nullptr, admin_subjects, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:204
+        reg_raw("", "/admin/subjectedit", admin_islogin, nullptr, admin_subjectedit, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:245
+        reg_raw("", "/admin/subjectpost", admin_islogin, nullptr, admin_subjectpost, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:325
+        reg_raw("", "/admin/subjectraw", admin_islogin, nullptr, admin_subjectraw, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:417
+        reg_raw("", "/admin/subjectrawpost", admin_islogin, nullptr, admin_subjectrawpost, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:426
+        reg_raw("", "/admin/llmstxt", admin_islogin, nullptr, admin_llmstxt, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:490
+        reg_raw("", "/admin/llmstxtpost", admin_islogin, nullptr, admin_llmstxtpost, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:518
+        reg_raw("", "/admin/subjectdelete", admin_islogin, nullptr, admin_subjectdelete, nullptr, 0, 0, 0, ""); // controller/src/admin/subjects.cpp:547
         reg_raw("", "/admin/addtopic", admin_islogin, nullptr, admin_addtopic, nullptr, 0, 0, 0, ""); // controller/src/admin/topics.cpp:12
         reg_raw("", "/admin/edittopic", admin_islogin, nullptr, admin_edittopic, nullptr, 0, 0, 0, ""); // controller/src/admin/topics.cpp:46
         reg_raw("", "/admin/martopic", admin_islogin, nullptr, admin_martopic, nullptr, 0, 0, 0, ""); // controller/src/admin/topics.cpp:98

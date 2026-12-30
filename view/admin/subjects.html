@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="auto">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>主题文件管理</title>
+
+  <link href="/assets/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/icons/font/bootstrap-icons.css">
+  <link href="/css/dashboard.css" rel="stylesheet">
+  <script src="/js/jquery.min.js"></script>
+</head>
+
+<body>
+
+  <div class="container-fluid">
+
+    <h5 class="card-title mt-2">主题文件管理</h5>
+    <hr>
+
+    <div class="row p-3">
+      <div class="col-10">
+        <a class="btn btn-primary" href="/admin/subjectedit">
+          <i class="bi bi-plus-lg"></i> 添加文件
+        </a>
+        <a class="btn btn-outline-primary ms-2" href="/admin/subjectraw">
+          <i class="bi bi-filetype-html"></i> 添加RawHTML
+        </a>
+        <span class="text-muted ms-2">文件保存在 wwwpath/subjects/ 目录下，仅允许 .html 后缀</span>
+      </div>
+    </div>
+
+    <div class="row p-3">
+      <div class="col-10">
+        <table class="table table-bordered table-sm">
+          <thead>
+            <tr>
+              <th scope="col">#</th>
+              <th scope="col">文件名</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <%c unsigned int rowidx = 0; %>
+            <%c for(auto &a:obj["alist"].as_array()){ rowidx++; %>
+            <tr>
+              <td><%c echo << rowidx; %></td>
+              <td><%c echo << a["filename"].to_string(); %></td>
+              <td>
+                <a href="/admin/subjectedit?file=<%c echo << a["filename"].to_string(); %>">编辑</a>｜
+                <a href="/admin/subjectdelete?file=<%c echo << a["filename"].to_string(); %>"
+                   onclick="return deletefile('<%c echo << a["filename"].to_string(); %>')">删除</a>
+              </td>
+            </tr>
+            <%c } %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="/assets/dist/js/bootstrap.bundle.min.js"></script>
+  <script lang="javascript">
+    function deletefile(name) {
+      return confirm('确定删除文件 "' + name + '" 吗？');
+    }
+  </script>
+</body>
+
+</html>
