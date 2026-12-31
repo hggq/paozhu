@@ -29,6 +29,7 @@
 #include <limits>
 
 #include "http2_frame.h"
+#include "http2_wire.h"
 #include "http2_parse.h"
 #include "client_session.h"
 #include "http2_huffman.h"
@@ -109,51 +110,11 @@ bool http2_boundary_normalize(std::string &out, std::string_view raw)
 // 不是 §8.1 的语义错，GOAWAY 带 0x1 会让对端按协议违例去处理，重发策略判错方向。
 static bool hpack_int_decode(std::string_view data, unsigned int &begin, unsigned int initial_value, int prefix_bits, unsigned int &out_result, unsigned int &error_out, unsigned int &h2_error_out, int err_code)
 {
-    unsigned int prefix_mask = (1u << prefix_bits) - 1;
-    if (initial_value != prefix_mask)
-    {
-        out_result = initial_value;
+    if (h2::integer(data, begin, initial_value, prefix_bits, out_result))
         return true;
-    }
-
-    unsigned long long acc   = initial_value;
-    unsigned long long shift = 0;
-
-    while (true)
-    {
-        if (begin >= data.size())
-        {
-            error_out    = err_code;
-            h2_error_out = 0x9;
-            return false;
-        }
-        unsigned char b = (unsigned char)data[begin];
-
-        if (shift > 56)
-        {
-            error_out    = err_code;
-            h2_error_out = 0x9;
-            return false;
-        }
-
-        acc += (unsigned long long)(b & 0x7F) * (1ULL << shift);
-        shift += 7;
-        begin += 1;
-
-        if ((b & 0x80) == 0)
-        {
-            break;
-        }
-    }
-
-    if (acc > 0xFFFFFFFFULL)
-    {
-        error_out    = err_code;
-        h2_error_out = 0x9;
-        return false;
-    }
-    out_result = (unsigned int)acc;
-    return true;
+    error_out    = err_code;
+    h2_error_out = 0x9;
+    return false;
 }
 }// namespace
 
@@ -3207,13 +3168,9 @@ void http2parse::readsetting(const HTTP2_PACK_DATA_T &temp_pack_data)
         {
             break;
         }
-        ident_type = temp_pack_data.payload[n];
-        ident_type = ident_type << 8 | (unsigned char)temp_pack_data.payload[n + 1];
-
-        ident_value = temp_pack_data.payload[n + 2];
-        ident_value = ident_value << 8 | (unsigned char)temp_pack_data.payload[n + 3];
-        ident_value = ident_value << 8 | (unsigned char)temp_pack_data.payload[n + 4];
-        ident_value = ident_value << 8 | (unsigned char)temp_pack_data.payload[n + 5];
+        const char *entry = temp_pack_data.payload.data() + n;
+        ident_type        = h2::read32(entry) >> 16;
+        ident_value       = h2::read32(entry + 2);
 
         switch (ident_type)
         {
@@ -3256,7 +3213,7 @@ void http2parse::readsetting(const HTTP2_PACK_DATA_T &temp_pack_data)
 
         case HTTP2_SETTINGS_INITIAL_WINDOW_SIZE:
         {
-            if (ident_value > CONST_HTTP2_MAX_WINDOW)
+            if (h2::setting_error(HTTP2_SETTINGS_INITIAL_WINDOW_SIZE, ident_value))
             {
                 // RFC 9113 §6.5.2: 超过 2^31-1 必须按 FLOW_CONTROL_ERROR 处理。
                 // 不校验的话客户端报 0xFFFFFFFF 就能把发送窗口直接顶到 4G。
@@ -3273,7 +3230,7 @@ void http2parse::readsetting(const HTTP2_PACK_DATA_T &temp_pack_data)
         }
 
         case HTTP2_SETTINGS_MAX_FRAME_SIZE:
-            if (ident_value < 16384 || ident_value > 16777215)
+            if (h2::setting_error(HTTP2_SETTINGS_MAX_FRAME_SIZE, ident_value))
             {
                 // RFC 9113 §6.5.2: 合法范围 [2^14, 2^24-1]
                 error = 40216;
@@ -3346,9 +3303,8 @@ static bool h2_send_window_can_grow(std::int64_t total_window,
                            static_cast<std::int64_t>(increment))
         return false;
     const auto granted = static_cast<std::uint64_t>(total_window);
-    const auto max_increment = static_cast<unsigned int>(CONST_HTTP2_MAX_WINDOW);
     if (granted >= sent_bytes)
-        return granted - sent_bytes <= max_increment - increment;
+        return h2::can_grow(static_cast<std::int64_t>(granted - sent_bytes), increment);
     return true;
 }
 
@@ -3365,21 +3321,7 @@ void http2parse::readwinupdate(const HTTP2_PACK_DATA_T &temp_pack_data)
         return;
     }
 
-    unsigned char temp_n  = 0;
-    temp_n                = temp_pack_data.payload[0] & 0x7F;
-    uint32_t ident_stream = temp_n;
-    ident_stream          = ident_stream << 8;
-
-    temp_n       = temp_pack_data.payload[1];
-    ident_stream = ident_stream + temp_n;
-    ident_stream = ident_stream << 8;
-
-    temp_n       = temp_pack_data.payload[2];
-    ident_stream = ident_stream + temp_n;
-    ident_stream = ident_stream << 8;
-
-    temp_n       = temp_pack_data.payload[3];
-    ident_stream = ident_stream + temp_n;
+    const auto ident_stream = h2::read32(temp_pack_data.payload.data()) & 0x7fffffffu;
 
     // 增量为 0 不在此处判：RFC 9113 §6.9.1 把它分成两级——连接窗口是连接级错误、
     // 流窗口是流级错误，必须等按 stream_id 分流之后各自报错。
@@ -6027,68 +5969,23 @@ void http2parse::read_pack_data(const unsigned char *buffer, unsigned int buffer
             }
         }
 
-        unsigned int j = 0;
-
-        if (pack_data.subpad.size() > 0)
+        const char *header = reinterpret_cast<const char *>(buffer + readoffset);
+        if (!pack_data.subpad.empty())
         {
-            j = pack_data.subpad.size();
-            for (; j < 9; j++)
-            {
-                // 读之前先判边界：正常流程到不了这里（截断已由上方攒包逻辑拦住），
-                // 仅作后续重构改坏攒包逻辑时的保险
-                // Check before reading: unreachable in normal flow (truncation is
-                // handled above), kept as a guard against future refactor breaks.
-                if (readoffset >= buffersize)
-                {
-                    error = 40005;
-                    return;
-                }
-                pack_data.subpad.push_back(buffer[readoffset]);
-                readoffset++;
-            }
-            j                = 0;
-            pack_data.length = (unsigned char)pack_data.subpad[j++];
-            pack_data.length = (pack_data.length << 8) | (unsigned char)pack_data.subpad[j++];
-            pack_data.length = (pack_data.length << 8) | (unsigned char)pack_data.subpad[j++];
-
-            pack_data.frame_type = pack_data.subpad[j++];
-            pack_data.flags      = pack_data.subpad[j++];
-
-            // RFC 9113 §4.1：最高位是保留位，接收方必须忽略。
-            pack_data.stream_id = pack_data.subpad[j++] & 0x7F;
-            pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)pack_data.subpad[j++];
-            pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)pack_data.subpad[j++];
-            pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)pack_data.subpad[j++];
-            j                   = readoffset;
+            const auto need = 9 - pack_data.subpad.size();
+            pack_data.subpad.append(header, need);
+            readoffset += static_cast<unsigned int>(need);
+            header = pack_data.subpad.data();
         }
         else
-        {
-            j = readoffset;
-            if ((j + 5) > buffersize)
-            {
-                error = 40003;
-                return;
-            }
+            readoffset += 9;
 
-            pack_data.length = buffer[j++];
-            pack_data.length = (pack_data.length << 8) | (unsigned char)buffer[j++];
-            pack_data.length = (pack_data.length << 8) | (unsigned char)buffer[j++];
-
-            pack_data.frame_type = buffer[j++];
-            pack_data.flags      = buffer[j++];
-
-            // RFC 9113 §4.1：最高位是保留位，接收方必须忽略。
-            if ((j + 4) > buffersize)
-            {
-                error = 40004;
-                return;
-            }
-
-            pack_data.stream_id = buffer[j++] & 0x7F;
-            pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)buffer[j++];
-            pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)buffer[j++];
-            pack_data.stream_id = (pack_data.stream_id << 8) | (unsigned char)buffer[j++];
-        }
+        const auto parsed    = h2::parse_frame(header);
+        pack_data.length     = parsed.length;
+        pack_data.frame_type = parsed.type;
+        pack_data.flags      = parsed.flags;
+        pack_data.stream_id  = parsed.sid;
+        unsigned int j       = readoffset;
 
         // 任何帧（含 DATA）按帧头声明的 length 当场拒绝，不必等 payload 逐字节灌满。
         // 帧类型与长度不匹配属连接级 FRAME_SIZE_ERROR(0x6)，不是 PROTOCOL_ERROR——
