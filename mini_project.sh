@@ -318,12 +318,44 @@ inline void _initmqttsubpubregto(http::MQTT_SUBPUB_REG &reg)
 #endif // ENABLE_MQTT_CLIENT
 EOF
 
-echo "  OK cleaned 11 registration files:"
+# hook_host_log.cpp — the per-request host access log writer. vendor/httpserver
+# declares it in httphook.h and server.cpp co_awaits it at the h1/h2 hook points,
+# so the signature must stay; the body and the anonymous-namespace helpers
+# (search-engine referer parsing) go, along with every include they needed.
+# The kept includes are the ones its own types compile against: <string_view>,
+# <memory> for the parameters and httppeer.h / httphook.h for asio::awaitable.
+cat > common/hook_host_log.cpp << 'EOF'
+#include <iostream>
+#include <list>
+#include <map>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <thread>
+#include <memory>
+#include <string_view>
+#include <regex>
+#include "httppeer.h"
+#include "client_session.h"
+#include "httphook.h"
+#include "serverconfig.h"
+#include "datetime.h"
+#include "orm.h"
+
+namespace http
+{
+asio::awaitable<void> hook_host_log(std::shared_ptr<httppeer> peer, std::string_view host, unsigned int host_index)
+{ co_return; }
+}// namespace http
+EOF
+
+echo "  OK cleaned 11 registration files + common/hook_host_log.cpp:"
 echo "    http:    autocontrolmethod / autorestfulpaths / reghttpmethod /"
 echo "             reghttpmethod_pre"
 echo "    inbound: sockets_method_reg / websockets_method_reg / mqtt_method_reg"
 echo "    resident: redis_regmethod / ws_client_regmethod / sock_client_regmethod /"
 echo "              mqtt_client_regmethod"
+echo "    hook:    hook_host_log.cpp (body emptied, signature kept)"
 
 # ============================================================
 # Step 2 — Remove resident-client and business demo code

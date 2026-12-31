@@ -91,7 +91,7 @@ std::string admin_hostlogclearbefore(std::shared_ptr<httppeer> peer)
             return "";
         }
         // get_date("%Y-%m-%d", ts) 反过来：手动解析 YYYY-MM-DD 成 unix 秒
-        std::tm tm{0};
+        std::tm tm{};
         tm.tm_year = std::stoi(before_date.substr(0, 4)) - 1900;
         tm.tm_mon  = std::stoi(before_date.substr(5, 2)) - 1;
         tm.tm_mday = std::stoi(before_date.substr(8, 2));
